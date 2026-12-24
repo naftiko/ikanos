@@ -60,6 +60,8 @@ public class McpServerToolSpec {
     private final AtomicReference<String> title = new AtomicReference<>();
     private final AtomicReference<String> description = new AtomicReference<>();
     private final AtomicReference<String> ref = new AtomicReference<>();
+    private final AtomicReference<String> schedule = new AtomicReference<>();
+    private final AtomicReference<String> scheduleAction = new AtomicReference<>();
     private final AtomicReference<ServerCallSpec> call = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
     private final AtomicReference<McpToolHintsSpec> hints = new AtomicReference<>();
@@ -265,4 +267,22 @@ public class McpServerToolSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getRef() { return ref.get(); }
     public void setRef(String ref) { this.ref.set(ref); }
+
+    /**
+     * @return the schedulable aggregate flow this tool creates schedules on
+     *         ({@code namespace.flow}), or {@code null} for a tool that runs something
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getSchedule() { return schedule.get(); }
+    public void setSchedule(String schedule) { this.schedule.set(schedule); }
+
+    /**
+     * @return {@code list} or {@code cancel} for the tool the engine generates from the
+     *         adapter's {@code schedules}, {@code null} for a declared tool. Never read from, nor
+     *         written to, a capability document.
+     */
+    @JsonIgnore
+    public String getScheduleAction() { return scheduleAction.get(); }
+    @JsonIgnore
+    public void setScheduleAction(String action) { this.scheduleAction.set(action); }
 }

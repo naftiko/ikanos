@@ -249,6 +249,11 @@ public final class CapabilityValidation {
                 ? DefinitionsExpander.expandAll(spec)
                 : new DefinitionsExpander.Result(List.of(), List.of());
 
+        // The tools that list and cancel the schedules callers create are generated, as at load
+        if (spec != null) {
+            SchedulableValidator.expand(spec);
+        }
+
         // An MCP tool without call, steps, ref or mock outputs calls the consumed operation
         // named like the tool: exactly one consumed namespace must have it (#988). Checked on
         // the expanded tools, in the engine's order.

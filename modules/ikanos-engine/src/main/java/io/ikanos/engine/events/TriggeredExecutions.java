@@ -318,6 +318,46 @@ final class TriggeredExecutions {
     }
 
     /**
+     * Starts the flow for a scheduled time of a schedule a caller created, once for the
+     * envelope's event ID, with the inputs the schedule keeps; what the trigger's {@code with}
+     * reads from the envelope replaces an input of the same name. Recorded when this returns.
+     *
+     * @return whether an execution was started; {@code false} for a time already started
+     */
+    boolean startScheduled(FlowTrigger trigger, EventEnvelope event,
+            Map<String, Object> inputs) {
+        if (draining.get()) {
+            throw new IllegalStateException("The capability is stopping: no execution starts");
+        }
+        if (runner == null) {
+            throw new IllegalStateException("A schedule created at run time needs a durability"
+                    + " store");
+        }
+        Map<String, Object> merged = new LinkedHashMap<>(inputs);
+        merged.putAll(trigger.inputs(event));
+        return startRecorded(trigger, trigger.key(event), trigger.keyTtl(true), event, merged,
+                null, List.of());
+    }
+
+    /** Whether the store keeps an execution of the trigger's flow started for {@code key}. */
+    boolean wasStarted(FlowTrigger trigger, String key) {
+        return runner != null
+                && runner.record(new ExecutionId(baseId(trigger.ref(), key))).isPresent();
+    }
+
+    /**
+     * Whether an execution the schedule {@code scheduleId} started is still going: one that
+     * runs, waits for its next attempt or is parked on an {@code await} step, on any replica.
+     */
+    boolean isScheduleRunning(String scheduleId) {
+        return runner != null
+                && (!runner.listLabelled(ExecutionStatus.RUNNING, AgentSchedules.LABEL,
+                        scheduleId, null, 1).isEmpty()
+                        || !runner.listLabelled(ExecutionStatus.SUSPENDED, AgentSchedules.LABEL,
+                                scheduleId, null, 1).isEmpty());
+    }
+
+    /**
      * What the execution {@link #startCollected} started for {@code key} recorded it collected;
      * empty when there is none, or it recorded nothing.
      */
@@ -519,6 +559,12 @@ final class TriggeredExecutions {
         }
         if (lane != null) {
             labels.put(LANE, digest(lane));
+        }
+        JsonNode schedule = event.data() == null ? null : event.data().get("scheduleId");
+        if (schedule != null && schedule.isString()
+                && event.name().equals(FlowTrigger.scheduleName(trigger.ref()))) {
+            // A schedule a caller created: its runs are found by it, for overlap
+            labels.put(AgentSchedules.LABEL, schedule.asString());
         }
         return Map.copyOf(labels);
     }

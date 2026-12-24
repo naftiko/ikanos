@@ -121,6 +121,8 @@ export default function events(document, options) {
     checkAwaitDurability(document, options.mode === "memory" ? "memory" : "none", results);
   } else if (typeof check === "string" && check.startsWith("schedule-")) {
     checkSchedules(document, check, results);
+  } else if (typeof check === "string" && check.startsWith("schedulable-")) {
+    checkSchedulable(document, check, results);
   } else if (check === "webhook-secret-binds") {
     webhooks(document, (hooks, path) => secrets(hooks).forEach((secret, index) => {
       if (typeof secret === "string" && secret.replace(TAG, "").trim() !== "") {
@@ -1170,4 +1172,344 @@ function checkSchedules(document, check, results) {
       }
     }
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// schedulable-*: the schedules callers create at run time (schedulable flows, schedule tools)
+// ---------------------------------------------------------------------------------------------
+
+const SCHEDULABLE_BOUNDS = ["minIntervalMs", "maxPerPrincipal", "maxLifetimeMs"];
+const SCHEDULABLE_FORMS = ["at", "cron", "everyMs"];
+/** A read of the caller's validated token, in a template, a guard or a body marker. */
+const CALLER_CLAIMS = /(^|[^A-Za-z0-9_.$-])auth\.claims\b/;
+/** The fields whose text describes rather than runs. */
+const PROSE = ["description", "title", "summary", "examples", "tags"];
+
+/** Whether a declaration reads the caller's token in anything but its prose. */
+function readsCaller(node, skipped) {
+  if (typeof node === "string") {
+    return CALLER_CLAIMS.test(node);
+  }
+  if (Array.isArray(node)) {
+    return node.some((item) => readsCaller(item, []));
+  }
+  if (isObject(node)) {
+    return Object.entries(node).some(([key, value]) => CALLER_CLAIMS.test(key)
+      || (!PROSE.includes(key) && !skipped.includes(key) && readsCaller(value, [])));
+  }
+  return false;
+}
+
+/** The consumed adapters, by namespace. */
+function consumedByNamespace(document) {
+  const adapters = new Map();
+  consumed(document, (adapter) => {
+    if (typeof adapter.namespace === "string") {
+      adapters.set(adapter.namespace, adapter);
+    }
+  });
+  return adapters;
+}
+
+/** Whether a call of `operation` on a consumed adapter reads the caller's token. */
+function consumedReadsCaller(adapter, operation) {
+  let listed = false;
+  let reads = false;
+  if (adapter.resources !== undefined) {
+    listed = true;
+    entries(adapter.resources).forEach(({ value: resource }) => {
+      if (!isObject(resource)) {
+        return;
+      }
+      entries(resource.operations).forEach(({ key, value: declared }) => {
+        const name = isObject(declared) && typeof declared.name === "string" ? declared.name : key;
+        if (name === operation && (readsCaller(declared, []) || readsCaller(resource, ["operations"]))) {
+          reads = true;
+        }
+      });
+    });
+  }
+  if (adapter.tools !== undefined) {
+    listed = true;
+    entries(adapter.tools).forEach(({ key, value: tool }) => {
+      const name = isObject(tool) && typeof tool.name === "string" ? tool.name : key;
+      if (name === operation && readsCaller(tool, [])) {
+        reads = true;
+      }
+    });
+  }
+  // What the adapter sets on every call; all of it when its operations are not listed
+  return reads || readsCaller(adapter, listed ? ["resources", "tools", "events", "webhooks"] : []);
+}
+
+/** What a flow calls: its own `call`, and the `what` of its call steps, nested ones included. */
+function calledBy(flow, path) {
+  const called = [];
+  if (typeof flow.call === "string") {
+    called.push({ what: flow.call, path: path.concat("call") });
+  }
+  allSteps(flow.steps, path.concat("steps"), [])
+    .filter(({ step }) => step.type === "call" && typeof step.what === "string")
+    .forEach(({ step, path: stepPath }) => called.push({ what: step.what, path: stepPath.concat("what") }));
+  return called;
+}
+
+/** What a flow reaches that reads the caller's token, or null. */
+function reachesCaller(flowName, all, adapters, visited) {
+  const found = all.get(flowName);
+  if (!found || visited.has(flowName)) {
+    return null;
+  }
+  visited.add(flowName);
+  if (readsCaller(found.flow, [])) {
+    return "flow '" + flowName + "'";
+  }
+  for (const { what } of calledBy(found.flow, found.path)) {
+    if (all.has(what)) {
+      const deeper = reachesCaller(what, all, adapters, visited);
+      if (deeper !== null) {
+        return deeper;
+      }
+      continue;
+    }
+    const dot = what.indexOf(".");
+    const adapter = dot > 0 ? adapters.get(what.substring(0, dot)) : undefined;
+    if (adapter && !visited.has("consumed:" + what)) {
+      visited.add("consumed:" + what);
+      if (consumedReadsCaller(adapter, what.substring(dot + 1))) {
+        return "consumed operation '" + what + "'";
+      }
+    }
+  }
+  return null;
+}
+
+/** The first step that asks a caller which a flow reaches, itself or through a flow it calls. */
+function reachesAsking(flowName, all, visited) {
+  const found = all.get(flowName);
+  if (!found || visited.has(flowName)) {
+    return null;
+  }
+  visited.add(flowName);
+  const asking = allSteps(found.flow.steps, found.path.concat("steps"), [])
+    .find(({ step }) => ["elicit", "sample", "roots"].includes(step.type));
+  if (asking) {
+    return asking.step.type + " step '" + asking.step.name + "' of flow '" + flowName + "'";
+  }
+  for (const { what } of calledBy(found.flow, found.path)) {
+    const deeper = all.has(what) ? reachesAsking(what, all, visited) : null;
+    if (deeper !== null) {
+      return deeper;
+    }
+  }
+  return null;
+}
+
+/** Each exposed MCP adapter, with its path. */
+function mcpAdapters(document, visit) {
+  const scan = (exposes, basePath) => entries(exposes).forEach(({ key, value }) => {
+    if (isObject(value) && value.type === "mcp") {
+      visit(value, basePath.concat(key));
+    }
+  });
+  scan(document.exposes, ["exposes"]);
+  scan(document.capability && document.capability.exposes, ["capability", "exposes"]);
+}
+
+function controlDurability(document) {
+  const scan = (exposes) => entries(exposes).map(({ value }) => value)
+    .find((adapter) => isObject(adapter) && adapter.type === "control");
+  const control = scan(document.exposes) || scan(document.capability && document.capability.exposes);
+  return control && isObject(control.durability) ? control.durability : {};
+}
+
+function checkSchedulable(document, check, results) {
+  const all = new Map();
+  namedFlows(document, (name, flow, path) => all.set(name, { flow, path }));
+  const schedulable = [...all.entries()].filter(([, { flow }]) => isObject(flow.schedulable));
+  if (check === "schedulable-bounds-declared") {
+    schedulable.forEach(([name, { flow, path }]) => {
+      const at = path.concat("schedulable");
+      const missing = SCHEDULABLE_BOUNDS.filter((bound) => !Number.isInteger(flow.schedulable[bound]));
+      if (missing.length > 0) {
+        results.push({
+          message: "Flow '" + name + "' is schedulable without " + missing.join(", ")
+            + ": the three bounds (minIntervalMs, maxPerPrincipal, maxLifetimeMs) are required, so "
+            + "that a caller never creates more, more frequent or longer-lived schedules than you "
+            + "allow.",
+          path: at,
+        });
+      }
+      const forms = flow.schedulable.forms;
+      if (!Array.isArray(forms) || forms.length === 0
+          || forms.some((form) => !SCHEDULABLE_FORMS.includes(form))) {
+        results.push({
+          message: "Flow '" + name + "' is schedulable without the forms a schedule may take: "
+            + "list one or more of at, cron and everyMs in schedulable.forms.",
+          path: Array.isArray(forms) ? at.concat("forms") : at,
+        });
+      }
+    });
+  } else if (check === "schedulable-needs-durability") {
+    const durability = controlDurability(document);
+    const mode = typeof durability.mode === "string" ? durability.mode : "none";
+    const sealed = typeof durability.sealingKey === "string" && durability.sealingKey.trim() !== "";
+    schedulable.forEach(([name, { path }]) => {
+      if (mode !== "local" && mode !== "distributed") {
+        results.push({
+          message: "Flow '" + name + "' is schedulable, and the schedules callers create are kept "
+            + "in the durability store, which mode '" + mode + "' does not keep across a restart. "
+            + "Declare durability.mode 'local', or 'distributed' for several replicas.",
+          path: path.concat("schedulable"),
+        });
+      } else if (!sealed) {
+        results.push({
+          message: "Flow '" + name + "' is schedulable, and the inputs of the schedules callers "
+            + "create are stored encrypted under durability.sealingKey, which is not declared: the "
+            + "next start could not open them. Declare durability.sealingKey from a binding.",
+          path: path.concat("schedulable"),
+        });
+      }
+    });
+  } else if (check === "schedulable-needs-service-identity") {
+    const adapters = consumedByNamespace(document);
+    schedulable.forEach(([name, { path }]) => {
+      const reading = reachesCaller(name, all, adapters, new Set());
+      if (reading !== null) {
+        results.push({
+          message: "Flow '" + name + "' is schedulable, and a scheduled run has no caller, but "
+            + reading + " reads the caller's token (auth.claims). A scheduled run calls upstream "
+            + "with the consumed adapter's own credentials: bind who created the schedule with "
+            + "schedulable.with ($.data.principal.subject) instead.",
+          path: path.concat("schedulable"),
+        });
+      }
+      const asking = reachesAsking(name, all, new Set());
+      if (asking !== null) {
+        results.push({
+          message: "Flow '" + name + "' is schedulable, and a scheduled run has no caller, but it "
+            + "reaches " + asking + ", which asks the caller: ask in a flow an exposed tool calls.",
+          path: path.concat("schedulable"),
+        });
+      }
+    });
+  } else if (check === "schedulable-inputs") {
+    schedulable.forEach(([name, { flow, path }]) => {
+      const declared = inputs(flow);
+      const bound = isObject(flow.schedulable.with) ? Object.keys(flow.schedulable.with) : [];
+      bound.filter((key) => !declared.some((input) => input.name === key)).forEach((key) => {
+        results.push({
+          message: "The schedulable.with of flow '" + name + "' binds '" + key + "', which is not "
+            + "an input of the flow. Declare it in inputParameters or remove it.",
+          path: path.concat("schedulable", "with", key),
+        });
+      });
+      declared.forEach((input) => {
+        if (input.name === "schedule" && !bound.includes("schedule")) {
+          results.push({
+            message: "Flow '" + name + "' is schedulable and has an input named 'schedule', the "
+              + "name of the argument that says when it runs. Rename the input.",
+            path: path.concat("inputParameters", input.name),
+          });
+        }
+        if (input.value.type === "file") {
+          results.push({
+            message: "Flow '" + name + "' is schedulable and takes a file ('" + input.name
+              + "'): a schedule cannot keep a file.",
+            path: path.concat("inputParameters", input.name),
+          });
+        }
+      });
+    });
+  } else if (check === "schedulable-tool-target" || check === "schedulable-list-cancel"
+      || check === "schedulable-confirm-unsafe") {
+    const targets = callTargets(document);
+    mcpAdapters(document, (adapter, adapterPath) => {
+      const creating = entries(adapter.tools)
+        .filter(({ value }) => isObject(value) && typeof value.schedule === "string");
+      if (check === "schedulable-tool-target") {
+        creating.forEach(({ key, value: tool }) => {
+          const target = all.get(tool.schedule);
+          if (!target || !isObject(target.flow.schedulable)) {
+            results.push({
+              message: "MCP tool '" + key + "' schedules '" + tool.schedule + "', which is "
+                + (target ? "a flow that does not declare 'schedulable': the flow's author decides "
+                  + "whether callers may schedule it, and within which bounds."
+                  : "not an aggregate flow."),
+              path: adapterPath.concat("tools", key, "schedule"),
+            });
+          }
+        });
+      } else if (check === "schedulable-list-cancel") {
+        const schedules = adapter.schedules;
+        if (creating.length > 0 && (!isObject(schedules) || typeof schedules.list !== "string"
+            || typeof schedules.cancel !== "string")) {
+          results.push({
+            message: "MCP tool '" + creating[0].key + "' creates schedules, but its adapter does "
+              + "not declare schedules.list and schedules.cancel: a caller that can create a "
+              + "schedule must be able to see and cancel it.",
+            path: isObject(schedules) ? adapterPath.concat("schedules")
+              : adapterPath.concat("tools", creating[0].key, "schedule"),
+          });
+        } else if (isObject(schedules)) {
+          const declared = isObject(adapter.tools) ? Object.keys(adapter.tools) : [];
+          if (schedules.list === schedules.cancel) {
+            results.push({
+              message: "schedules.list and schedules.cancel name the same tool '" + schedules.list
+                + "'. Give each a name of its own.",
+              path: adapterPath.concat("schedules", "cancel"),
+            });
+          }
+          ["list", "cancel"].forEach((field) => {
+            if (declared.includes(schedules[field])) {
+              results.push({
+                message: "schedules." + field + " names the tool '" + schedules[field] + "', which "
+                  + "'tools' already declares: the list and cancel tools are generated, under "
+                  + "names of their own.",
+                path: adapterPath.concat("schedules", field),
+              });
+            }
+          });
+          if (typeof schedules.adminScope === "string" && !(isObject(adapter.authentication)
+              && adapter.authentication.type === "oauth2")) {
+            results.push({
+              message: "schedules.adminScope needs 'authentication: oauth2' on the adapter: a "
+                + "scope is read from the caller's validated token.",
+              path: adapterPath.concat("schedules", "adminScope"),
+            });
+          }
+          if (creating.length === 0) {
+            results.push({
+              message: "The adapter declares 'schedules', but none of its tools creates one: give "
+                + "a tool 'schedule: <namespace>.<flow>', or remove 'schedules'.",
+              path: adapterPath.concat("schedules"),
+            });
+          }
+        }
+      } else {
+        creating.forEach(({ key, value: tool }) => {
+          const target = all.get(tool.schedule);
+          if (!target || !isObject(target.flow.schedulable)
+              || (isObject(tool.hints) && tool.hints.destructive === true)
+              || (isObject(target.flow.semantics) && target.flow.semantics.safe === true)) {
+            return;
+          }
+          const unsafe = calledBy(target.flow, target.path).find(({ what }) => {
+            const known = targets.get(what);
+            return known && known.known !== false && !known.safe;
+          });
+          if (unsafe) {
+            results.push({
+              message: "MCP tool '" + key + "' lets a caller schedule flow '" + tool.schedule
+                + "', which calls '" + unsafe.what + "', not a safe operation ("
+                + targets.get(unsafe.what).how + "), and nothing asks a person first. Declare "
+                + "hints.destructive: true on the tool so the client asks for confirmation, or "
+                + "semantics.safe on the flow if its runs change nothing.",
+              path: adapterPath.concat("tools", key),
+            });
+          }
+        });
+      }
+    });
+  }
 }

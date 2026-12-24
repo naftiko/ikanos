@@ -190,6 +190,8 @@ public final class EventsValidator {
             }
         }
         flows.forEach((name, flow) -> checkFlow(name, flow, index, flows, findings));
+        // The schedules callers create at run time: schedulable flows and their tools
+        SchedulableValidator.check(spec, flows, findings);
         io.ikanos.spec.exposes.control.ScriptingManagementSpec scripting = scripting(spec);
         String location = scripting == null ? null : scripting.getDefaultLocation();
         String language = scripting == null ? null : scripting.getDefaultLanguage();
@@ -1061,7 +1063,7 @@ public final class EventsValidator {
      * steps or in the flows it calls at any depth, as {@code <type> step '<name>' of flow
      * '<flow>'}; {@code null} when none.
      */
-    private static String asksCaller(String flowName, Map<String, AggregateFlowSpec> flows,
+    static String asksCaller(String flowName, Map<String, AggregateFlowSpec> flows,
             Set<String> visited) {
         AggregateFlowSpec flow = flows.get(flowName);
         if (flow == null || !visited.add(flowName)) {

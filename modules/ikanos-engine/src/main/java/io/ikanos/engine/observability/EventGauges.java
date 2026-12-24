@@ -37,6 +37,11 @@ public final class EventGauges {
 
         /** The stored webhook subscriptions, by exposed event name. */
         Map<String, Long> subscriptions();
+
+        /** The schedules callers created at run time that are still to run, by flow. */
+        default Map<String, Long> activeSchedules() {
+            return Map.of();
+        }
     }
 
     private static final Set<Source> SOURCES = ConcurrentHashMap.newKeySet();

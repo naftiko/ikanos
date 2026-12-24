@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import io.ikanos.spec.exposes.control.DurabilitySpec;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -203,6 +204,10 @@ public final class EventsRuntime {
     /** The schedules ({@code on.schedule}), by flow: check sources too. */
     private final Map<String, ScheduleSource> schedules = new LinkedHashMap<>();
     private final AtomicReference<SourceCheckpoints> sourceCheckpoints = new AtomicReference<>();
+    /** The schedules callers create at run time ({@code schedulable}), or {@code null}. */
+    private volatile AgentSchedules agentSchedules;
+    /** The store's schedules, when it keeps any: purged even once no flow takes schedules. */
+    private final io.ikanos.durable.store.ScheduleStore scheduleStore;
     private final List<WebSocketClient> webSocketClients =
             java.util.Collections.synchronizedList(new ArrayList<>());
     private final DeadLetters deadLetters;
@@ -245,6 +250,8 @@ public final class EventsRuntime {
         this.followFrom = runner == null ? log.head() : 0L;
         this.caughtUpAt = log.head();
         this.ownStores = ownStores;
+        this.scheduleStore = stores == null || stores.schedules().features().isEmpty() ? null
+                : stores.schedules();
         this.clock = clock;
         this.triggers = triggers;
         this.contracts = Set.copyOf(contractSpecs.keySet());
@@ -304,6 +311,7 @@ public final class EventsRuntime {
         Set<String> awaitingFlows = new LinkedHashSet<>();
         Map<String, String> sourceTypes = new LinkedHashMap<>();
         List<FlowTrigger> scheduled = new ArrayList<>();
+        List<AgentSchedules.Target> schedulable = new ArrayList<>();
         long limit = capability.getGuardEvaluationLimit();
         for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
             aggregate.getEvents().forEach((key, contract) -> contractSpecs.put(
@@ -312,10 +320,10 @@ public final class EventsRuntime {
                 continue;
             }
             for (AggregateFlowSpec flowSpec : aggregate.getFlows().values()) {
-                if (flowSpec.getOn() == null) {
+                if (flowSpec.getOn() == null && flowSpec.getSchedulable() == null) {
                     continue;
                 }
-                if (flowSpec.getOn().getStatefulOption() != null
+                if (flowSpec.getOn() != null && flowSpec.getOn().getStatefulOption() != null
                         && durability.stores() == null) {
                     throw new IllegalArgumentException("The trigger (on) of flow '"
                             + aggregate.getNamespace() + "." + flowSpec.getName() + "' keeps "
@@ -339,6 +347,18 @@ public final class EventsRuntime {
                 }
                 AggregateFlow flow = capability.findFlow(aggregate.getNamespace(),
                         flowSpec.getName());
+                if (flowSpec.getSchedulable() != null) {
+                    // Each time of each schedule a caller creates is an event of the flow's own
+                    // name, as the times of a declared schedule are
+                    requireScheduleStore(flow.getRef(), capability, durability);
+                    FlowTrigger created = FlowTrigger.schedulable(flow,
+                            flowSpec.getSchedulable(), limit);
+                    triggers.computeIfAbsent(FlowTrigger.scheduleName(created.ref()),
+                            e -> new ArrayList<>()).add(created);
+                    schedulable.add(new AgentSchedules.Target(created.ref(),
+                            flowSpec.getSchedulable(), created, flow.getInputParameters()));
+                    continue;
+                }
                 FlowTrigger trigger = new FlowTrigger(flow, flowSpec.getOn(), limit);
                 for (String event : flowSpec.getOn().getEventNames()) {
                     triggers.computeIfAbsent(event, e -> new ArrayList<>()).add(trigger);
@@ -418,6 +438,7 @@ public final class EventsRuntime {
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
             runtime.buildCheckSources(capability, durability, checked, scheduled, limit);
+            runtime.buildAgentSchedules(capability, durability, schedulable);
             runtime.serve(capability, durability, served,
                     callbackOrigins(System::getenv, System::getProperty));
         } catch (RuntimeException e) {
@@ -635,6 +656,95 @@ public final class EventsRuntime {
                 : OnFailureSpec.Retry.DEFAULT_MULTIPLIER;
         return new RetryPolicy(retry.getMaxAttempts(), Duration.ofMillis(initial), multiplier,
                 Duration.ofMillis(Math.max(max, initial)));
+    }
+
+    /**
+     * Refuses a flow agents create schedules on ({@code schedulable}) when nothing keeps the
+     * schedules across a restart, or nothing the next process can open: it needs
+     * {@code durability.mode: local} or {@code distributed}, and a declared sealing key.
+     */
+    private static void requireScheduleStore(String ref, Capability capability,
+            Durability durability) {
+        String mode = durability.mode();
+        if (durability.stores() == null || durability.runner() == null
+                || !(DurabilitySpec.MODE_LOCAL.equals(mode)
+                        || DurabilitySpec.MODE_DISTRIBUTED.equals(mode))) {
+            throw new IllegalArgumentException("Flow '" + ref + "' is schedulable: the schedules"
+                    + " callers create are kept in the durability store, which durability mode '"
+                    + mode + "' does not keep across a restart: declare 'local' or"
+                    + " 'distributed'");
+        }
+        if (durability.stores().schedules().features().isEmpty()) {
+            throw new IllegalArgumentException("Flow '" + ref + "' is schedulable, and the"
+                    + " durability store keeps no schedules");
+        }
+        if (!capability.hasDeclaredSealingKey()) {
+            throw new IllegalArgumentException("Flow '" + ref + "' is schedulable: the inputs of"
+                    + " the schedules callers create are stored encrypted under"
+                    + " durability.sealingKey, which is not declared, so the next start could"
+                    + " not open them");
+        }
+    }
+
+    /**
+     * The schedules callers create at run time on the flows that declare {@code schedulable},
+     * read from the store by one replica at a time, under a lease, as a check source is.
+     */
+    private void buildAgentSchedules(Capability capability, Durability durability,
+            List<AgentSchedules.Target> schedulable) {
+        if (schedulable.isEmpty()) {
+            return;
+        }
+        AgentSchedules created = new AgentSchedules(durability.stores().schedules(),
+                new io.ikanos.engine.execution.JsonPayloadCodec(), capability.getSealingKey(),
+                clock, schedulable, new AgentSchedules.Starter() {
+                    @Override
+                    public boolean start(FlowTrigger trigger, EventEnvelope event,
+                            Map<String, Object> inputs) {
+                        boolean started = executions.startScheduled(trigger, event, inputs);
+                        operations.received(event.name(), started ? EventOperations.STARTED
+                                : EventOperations.REPEATED, clock.instant());
+                        return started;
+                    }
+
+                    @Override
+                    public boolean wasStarted(FlowTrigger trigger, String eventId) {
+                        return executions.wasStarted(trigger, eventId);
+                    }
+
+                    @Override
+                    public boolean isRunning(String scheduleId) {
+                        return executions.isScheduleRunning(scheduleId);
+                    }
+                });
+        agentSchedules = created;
+        operations.schedules(created::active);
+        SourceCheckpoints checkpoints = sourceCheckpoints.get();
+        if (checkpoints == null) {
+            checkpoints = new SourceCheckpoints(durability.subscriptions(), clock,
+                    UUID.randomUUID().toString());
+            sourceCheckpoints.set(checkpoints);
+        }
+        CheckSource reader = new CheckSource(AgentSchedules.READER, checkpoints) {
+            @Override
+            Duration read(java.util.Optional<java.util.Optional<String>> cursor) {
+                return created.fireDue();
+            }
+
+            @Override
+            EventEnvelope envelope(ObjectNode delivery, Map<String, Object> roots) {
+                throw new IllegalArgumentException("Schedules have no delivery to map");
+            }
+        };
+        checkSources.put(reader.name(), reader);
+    }
+
+    /**
+     * The schedules callers create at run time on the flows that declare {@code schedulable},
+     * or {@code null} when no flow does.
+     */
+    public AgentSchedules agentSchedules() {
+        return agentSchedules;
     }
 
     /**
@@ -940,10 +1050,32 @@ public final class EventsRuntime {
                         + " the next purge tries again", e);
             }
         }
+        long expired = 0;
+        AgentSchedules created = agentSchedules;
+        if (created != null) {
+            try {
+                // The schedules callers created on a flow that takes them no more
+                expired = created.purge();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Purging the expired schedules failed; the next purge"
+                        + " tries again", e);
+            }
+        } else if (scheduleStore != null) {
+            try {
+                // No flow takes schedules any more: those callers created earlier go once
+                // they expired, as nothing reads them
+                expired = scheduleStore.purgeExpired(now.minus(AgentSchedules.PURGE_AFTER),
+                        Set.of());
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Purging the expired schedules failed; the next purge"
+                        + " tries again", e);
+            }
+        }
         ObjectNode purged = IkanosMappers.json().createObjectNode();
         purged.put("waits", waits);
         purged.put("bufferedEvents", buffered);
         purged.put("schedules", pruned);
+        purged.put("expiredSchedules", expired);
         purged.put("at", now.toString());
         return purged;
     }
@@ -966,6 +1098,11 @@ public final class EventsRuntime {
         ObjectNode root = IkanosMappers.json().createObjectNode();
         ArrayNode list = root.putArray("schedules");
         schedules.values().forEach(schedule -> list.add(schedule.view()));
+        AgentSchedules created = agentSchedules;
+        if (created != null) {
+            // Those callers created, after the declared ones: kind "agent"
+            list.addAll(created.operatorView());
+        }
         return root;
     }
 
@@ -995,6 +1132,24 @@ public final class EventsRuntime {
      */
     public ObjectNode runSchedule(String flow) {
         return scheduleOf(flow).runNow();
+    }
+
+    /**
+     * Cancels a schedule a caller created at run time, as an operator asks.
+     *
+     * @return {@code {"scheduleId", "cancelled": true}}
+     * @throws java.util.NoSuchElementException when there is no such schedule
+     */
+    public ObjectNode cancelSchedule(String scheduleId) {
+        AgentSchedules created = agentSchedules;
+        if (created == null || !created.cancelByOperator(scheduleId)) {
+            throw new java.util.NoSuchElementException("No schedule '"
+                    + AgentSchedules.printable(scheduleId) + "'");
+        }
+        ObjectNode answer = IkanosMappers.json().createObjectNode();
+        answer.put("scheduleId", scheduleId);
+        answer.put("cancelled", true);
+        return answer;
     }
 
     private ScheduleSource scheduleOf(String flow) {
@@ -1051,6 +1206,16 @@ public final class EventsRuntime {
             return;
         }
         operations.backlog(waits, buffered, subscribed);
+        AgentSchedules created = agentSchedules;
+        if (created != null) {
+            try {
+                // Counted on every replica: the one that reads the schedules is only one
+                created.refreshActive();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.FINE, "Counting the schedules failed; the gauge keeps the"
+                        + " previous counts", e);
+            }
+        }
     }
 
     /**

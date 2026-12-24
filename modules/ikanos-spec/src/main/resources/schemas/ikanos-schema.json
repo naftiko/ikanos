@@ -1434,6 +1434,9 @@
         "on": {
           "$ref": "#/$defs/FlowTrigger"
         },
+        "schedulable": {
+          "$ref": "#/$defs/Schedulable"
+        },
         "upload": {
           "$ref": "#/$defs/FlowUpload"
         },
@@ -1482,6 +1485,14 @@
       "required": [
         "description"
       ],
+      "dependentSchemas": {
+        "schedulable": {
+          "properties": {
+            "on": false,
+            "upload": false
+          }
+        }
+      },
       "anyOf": [
         {
           "required": [
@@ -1937,6 +1948,9 @@
           },
           "description": "Agent Skills served by this server through the MCP Skills Extension (SEP-2640), keyed by skill name. Each skill is exposed as skill://<name>/SKILL.md plus its supporting files.",
           "minProperties": 1
+        },
+        "schedules": {
+          "$ref": "#/$defs/McpSchedules"
         },
         "events": {
           "type": "object",
@@ -2416,6 +2430,11 @@
           "description": "Reference to an aggregate flow. Format: {aggregate-namespace}.{flow-name}. The flow provides the execution, so `call`, `steps` and `mappings` are not allowed next to `ref`; `inputParameters`, `with` and `outputParameters` adapt the flow, and an explicit `description` or `hints` overrides the inherited one. A tool that declares no `inputParameters` advertises and accepts the flow's; own inputs replace them.",
           "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$"
         },
+        "schedule": {
+          "type": "string",
+          "description": "Makes this tool the one that creates schedules on an aggregate flow that declares `schedulable`. Format: {aggregate-namespace}.{flow-name}. A call does not run the flow: it stores a schedule that runs it later, once or repeatedly, with the arguments given now. The tool's input schema is generated: the flow's `inputParameters` (those its `schedulable.with` binds left out), plus a required `schedule` object with one of the forms the flow allows (`at`, `cron` with an optional `timezone`, `everyMs`) and an optional `endAt`. The arguments are checked when the schedule is created. The result carries `scheduleId`, `nextAt` and `expiresAt`. A scheduled run has no caller: its upstream calls use the consumed adapters' own credentials, and the caller who created the schedule is recorded, never their token. Needs `schedules` on the adapter. Nothing that defines an execution or a result goes with it (`ref`, `call`, `steps`, `with`, `mappings`, inputs, outputs, `content`, `download`, `ui`); `authorization`, `hints`, `tags` and `title` apply as on any tool. Declare `hints.destructive: true` when the flow has effects a person should confirm, so the client asks before creating the schedule.",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$"
+        },
         "call": {
           "type": "string",
           "description": "For simple cases, the reference to the consumed operation. Format: {namespace}.{operationId}. When omitted on a tool without `steps`, `ref` or mock `outputParameters`, it defaults to the consumed operation named like the tool, in the one consumed namespace that has it.",
@@ -2465,6 +2484,24 @@
       },
       "required": [],
       "dependentSchemas": {
+        "schedule": {
+          "required": [
+            "description"
+          ],
+          "properties": {
+            "ref": false,
+            "call": false,
+            "steps": false,
+            "with": false,
+            "mappings": false,
+            "inputParameters": false,
+            "inputParameterSets": false,
+            "outputParameters": false,
+            "content": false,
+            "download": false,
+            "ui": false
+          }
+        },
         "ref": {
           "not": {
             "anyOf": [
@@ -2530,6 +2567,13 @@
           ]
         },
         {
+          "description": "A tool that creates schedules on a `schedulable` aggregate flow.",
+          "required": [
+            "description",
+            "schedule"
+          ]
+        },
+        {
           "required": [
             "description",
             "outputParameters"
@@ -2579,6 +2623,11 @@
               {
                 "required": [
                   "ref"
+                ]
+              },
+              {
+                "required": [
+                  "schedule"
                 ]
               }
             ]
@@ -5762,6 +5811,87 @@
           ]
         }
       },
+      "additionalProperties": false
+    },
+    "Schedulable": {
+      "type": "object",
+      "description": "Lets agents create schedules on this flow at run time, through an MCP tool that names it with `schedule`. Each schedule runs the flow once (`at`) or repeatedly (`cron`, `everyMs`) with the inputs given when it was created, until it expires. The three bounds are required: an agent can never create more, or more frequent, or longer-lived schedules than the author allows. A schedule is a record in the durability store, so the capability needs `durability.mode: local` or `distributed`, with a `sealingKey`: the inputs are stored encrypted under it. A scheduled time fires once: a time missed while nothing ran fires once on restart (the latest), and a time that comes while the previous run of the same schedule is going is skipped. A scheduled run has no caller: its upstream calls use the consumed adapters' own credentials, so the flow cannot read `auth.claims`. The caller who created the schedule is recorded with it and given to the flow through `with`; their token is never stored. Not allowed beside `on` or `upload`, nor on a flow that takes a file.",
+      "properties": {
+        "forms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "at",
+              "cron",
+              "everyMs"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "The forms a schedule may take: `at` (once, at an RFC 3339 time), `cron` (five fields, read in the schedule's `timezone`) and `everyMs` (a fixed period). Only these appear in the create tool's input schema."
+        },
+        "minIntervalMs": {
+          "type": "integer",
+          "minimum": 60000,
+          "maximum": 315360000000,
+          "description": "The shortest time allowed between two runs of one schedule, in milliseconds. An `everyMs` under it, or a `cron` whose two closest times are nearer than it, is refused when the schedule is created. The time is real time, not clock time: in a zone with daylight saving, a daily `cron` has two runs 23 hours apart on the day the clocks go forward, so declare 82800000 (23 h) rather than 86400000 to let callers schedule a daily run there."
+        },
+        "maxPerPrincipal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "description": "The most schedules of this flow one caller may hold at a time, counted per MCP adapter: a caller who reaches the flow through two adapters holds as many through each. One more is refused until one is cancelled, has run (`at`) or has expired."
+        },
+        "maxLifetimeMs": {
+          "type": "integer",
+          "minimum": 60000,
+          "maximum": 315360000000,
+          "description": "How long a schedule lives at most, ten years at the longest, in milliseconds from its creation. The caller may shorten it with `endAt`; an `at` beyond it is refused. An expired schedule is removed."
+        },
+        "with": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_*]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[$]"
+          },
+          "description": "Binds inputs of the flow to JSONPaths over the envelope of a firing, such as `scheduleId: \"$.data.scheduleId\"` or `owner: \"$.data.principal.subject\"`. The envelope's `data` carries `scheduleId`, `scheduledAt`, `previousScheduledAt`, `missed`, `manual` and `principal` (`subject`, `clientId`). An input bound here is set by the engine at each run: it is left out of the create tool's input schema, and a caller cannot give it."
+        }
+      },
+      "required": [
+        "forms",
+        "minIntervalMs",
+        "maxPerPrincipal",
+        "maxLifetimeMs"
+      ],
+      "additionalProperties": false
+    },
+    "McpSchedules": {
+      "type": "object",
+      "description": "The tools through which a caller manages the schedules it created with this adapter's `schedule` tools. Required as soon as one tool declares `schedule`: an agent that can create a schedule must be able to see and cancel it. Both tools are generated: `list` takes no argument and returns the caller's schedules (`scheduleId`, `flow`, `form`, `nextAt`, `expiresAt`, `createdAt`, their `inputs`, and the last run's time and status); `cancel` takes `scheduleId` and answers the same whether the schedule was still there, already gone or another caller's. A caller only ever sees and cancels its own schedules, unless its token carries `adminScope`. A caller is who the adapter's authentication names (the issuer and `sub`, or `client_id`, of an `oauth2` token); under an authentication that names nobody, every caller shares one set of schedules.",
+      "properties": {
+        "list": {
+          "$ref": "#/$defs/McpToolName",
+          "description": "Name of the generated tool that lists the caller's schedules. Not the name of a tool in `tools`."
+        },
+        "cancel": {
+          "$ref": "#/$defs/McpToolName",
+          "description": "Name of the generated tool that cancels one schedule by `scheduleId`. Not the name of a tool in `tools`."
+        },
+        "adminScope": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$",
+          "description": "A scope that lets a caller list and cancel every schedule on the flows this adapter's tools schedule, whoever created it; such a list carries who created each schedule, not the other callers' inputs. Needs `authentication: oauth2` on the adapter. Without it, nobody acts on another caller's schedules through MCP; operators use the control port."
+        }
+      },
+      "required": [
+        "list",
+        "cancel"
+      ],
       "additionalProperties": false
     },
     "Schedule": {

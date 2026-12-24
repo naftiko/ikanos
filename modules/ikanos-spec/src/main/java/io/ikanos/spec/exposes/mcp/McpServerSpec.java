@@ -89,6 +89,10 @@ public class McpServerSpec extends ServerSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<McpFilesSpec> files = new AtomicReference<>();
 
+    /** The tools that list and cancel the schedules callers created, or {@code null}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<McpSchedulesSpec> schedules = new AtomicReference<>();
+
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = McpServerToolMapDeserializer.class)
     private final Map<String, McpServerToolSpec> tools =
@@ -278,6 +282,18 @@ public class McpServerSpec extends ServerSpec {
 
     public void setFiles(McpFilesSpec files) {
         this.files.set(files);
+    }
+
+    /**
+     * @return the tools that list and cancel the schedules callers created through this
+     *         adapter's {@code schedule} tools, or {@code null}
+     */
+    public McpSchedulesSpec getSchedules() {
+        return schedules.get();
+    }
+
+    public void setSchedules(McpSchedulesSpec schedules) {
+        this.schedules.set(schedules);
     }
 
     /**

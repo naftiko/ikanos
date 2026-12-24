@@ -62,6 +62,10 @@ public class AggregateFlowSpec {
     /** The events that start the flow ({@code on:}), MCP Events, not run yet. */
     private final AtomicReference<FlowTriggerSpec> on = new AtomicReference<>();
 
+    /** What lets agents create schedules on the flow ({@code schedulable:}). */
+    private final AtomicReference<io.ikanos.spec.events.SchedulableSpec> schedulable =
+            new AtomicReference<>();
+
     /** Out-of-band uploads of the flow's file inputs through presigned URLs (experimental). */
     private final AtomicReference<FlowUploadSpec> upload = new AtomicReference<>();
     private final AtomicReference<ServerCallSpec> call = new AtomicReference<>();
@@ -101,6 +105,13 @@ public class AggregateFlowSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public FlowTriggerSpec getOn() { return on.get(); }
     public void setOn(FlowTriggerSpec on) { this.on.set(on); }
+
+    /** @return what lets agents create schedules on the flow ({@code schedulable:}), or null */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public io.ikanos.spec.events.SchedulableSpec getSchedulable() { return schedulable.get(); }
+    public void setSchedulable(io.ikanos.spec.events.SchedulableSpec schedulable) {
+        this.schedulable.set(schedulable);
+    }
 
     /**
      * @return how the flow's file inputs are uploaded out of band, through an upstream that issues
