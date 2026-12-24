@@ -3,13 +3,21 @@
 # only where nothing depends on the caller (`trust: none`, an input with a literal
 # `value`, a set's header input replaced whole by an own query input) or nothing
 # is cached (no REST ttlMs, MCP's default ttlMs of 0), and ttlFromUpstream only on
-# a single HTTP call.
+# a single HTTP call or a consumed MCP resource.
 ikanos: "1.0.0-beta12"
 info:
   title: "Cache hints compliant"
   description: "Capability whose cache settings match what it declares."
 capability:
   consumes:
+    - type: "mcp"
+      namespace: "docs"
+      description: "Docs MCP server, whose resource reads carry a ttlMs."
+      endpoint: "https://docs.example.org/mcp"
+      resources:
+        page:
+          uri: "docs://pages/main"
+          description: "The main page."
     - type: "http"
       namespace: "shop"
       description: "Shop API."
@@ -111,6 +119,12 @@ capability:
           description: "Rates from one HTTP call."
           ttlFromUpstream: true
           call: "shop.list-items"
+        page:
+          title: "Page"
+          uri: "data://page"
+          description: "A consumed MCP resource, read with its upstream ttlMs."
+          ttlFromUpstream: true
+          call: "docs.page"
     - type: "rest"
       port: 8084
       namespace: "fixed-tenant-rest"

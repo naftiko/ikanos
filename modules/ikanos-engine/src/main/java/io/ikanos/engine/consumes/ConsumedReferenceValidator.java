@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.exposes.rest.ForwardResponseHeaders;
 import io.ikanos.validation.QualifiedName;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
@@ -25,6 +26,8 @@ import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -133,6 +136,86 @@ public final class ConsumedReferenceValidator {
                         + mcp.getNamespace() + "'";
                 checkCall(resource.getValue().getCall(), where, clientAdapters);
                 checkSteps(resource.getValue().getSteps(), where, clientAdapters);
+                checkResourceVariables(resource.getValue(), where, clientAdapters);
+            }
+        }
+        if (mcp.getPrompts() != null) {
+            for (McpServerPromptSpec prompt : mcp.getPrompts().values()) {
+                checkPromptCall(prompt, "MCP prompt '" + prompt.getName() + "' in '"
+                        + mcp.getNamespace() + "'", clientAdapters);
+            }
+        }
+    }
+
+    /**
+     * A resource whose {@code call} names a consumed MCP resource with a URI template must give
+     * each of its variables, from its own URI or its {@code with}: a read would fail otherwise.
+     */
+    private static void checkResourceVariables(McpServerResourceSpec resource, String where,
+            List<ClientAdapter> clientAdapters) {
+        if (resource.getCall() == null || !resource.getSteps().isEmpty()) {
+            return;
+        }
+        QualifiedName target = QualifiedName.parse(resource.getCall().getOperation());
+        ClientAdapter adapter = target == null ? null
+                : adapterFor(target.namespace(), clientAdapters);
+        if (!(adapter instanceof McpClientAdapter mcp)) {
+            return;
+        }
+        List<String> needed = mcp.resourceTemplateVariables(target.name());
+        if (needed == null) {
+            return;
+        }
+        java.util.Set<String> given = new java.util.HashSet<>();
+        java.util.regex.Matcher own =
+                McpServerResourceSpec.TEMPLATE_VARIABLE.matcher(resource.getUri());
+        while (own.find()) {
+            given.add(own.group(1));
+        }
+        if (resource.getWith() != null) {
+            given.addAll(resource.getWith().keySet());
+        }
+        if (resource.getCall().getWith() != null) {
+            given.addAll(resource.getCall().getWith().keySet());
+        }
+        for (String variable : needed) {
+            if (!given.contains(variable)) {
+                throw new IllegalArgumentException(where + " calls '" + resource.getCall()
+                        .getOperation() + "', whose URI needs '" + variable + "', which neither"
+                        + " its own URI nor its with gives");
+            }
+        }
+    }
+
+    /**
+     * A prompt's {@code call} must name a prompt a {@code consumes: type: mcp} adapter declares,
+     * and the prompt then has neither template, location nor steps.
+     */
+    private static void checkPromptCall(McpServerPromptSpec prompt, String where,
+            List<ClientAdapter> clientAdapters) {
+        if (prompt == null || prompt.getCall() == null) {
+            return;
+        }
+        if (!prompt.getTemplate().isEmpty() || prompt.getLocation() != null
+                || !prompt.getSteps().isEmpty()) {
+            throw new IllegalArgumentException(where + " declares call with template, location"
+                    + " or steps: a prompt that calls a consumed prompt has its messages");
+        }
+        QualifiedName target = QualifiedName.parse(prompt.getCall());
+        ClientAdapter adapter = target == null ? null
+                : adapterFor(target.namespace(), clientAdapters);
+        if (!(adapter instanceof McpClientAdapter mcp) || !mcp.declaresPrompt(target.name())) {
+            throw new IllegalArgumentException(where + " calls '" + prompt.getCall()
+                    + "', which is not a prompt of a consumes type mcp adapter");
+        }
+        // Only the prompt's own arguments are passed on: each one the consumed prompt
+        // requires must be among them, required too, or a prompts/get without it would fail
+        for (String required : mcp.requiredPromptArguments(target.name())) {
+            McpPromptArgumentSpec own = prompt.getArguments().get(required);
+            if (own == null || !own.isRequired()) {
+                throw new IllegalArgumentException(where + " calls '" + prompt.getCall()
+                        + "', which requires argument '" + required + "', which it does not"
+                        + " declare as required");
             }
         }
     }

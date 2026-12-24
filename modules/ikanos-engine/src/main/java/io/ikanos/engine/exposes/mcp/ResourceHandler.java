@@ -32,6 +32,9 @@ import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Freshness;
+import io.ikanos.engine.consumes.mcp.McpClientException;
+import io.ikanos.engine.consumes.mcp.McpReadResult;
+import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.validation.BinarySize;
 import io.ikanos.engine.util.FileLocations;
 import io.ikanos.engine.exposes.CallerClaims;
@@ -523,14 +526,29 @@ public class ResourceHandler {
             return readFlow(spec, uri, flow, flowInputs(flow, parameters));
         }
 
-        ConsumedResult found =
-                stepExecutor.execute(spec.getCall(), spec.getSteps(), parameters,
-                        "Resource '" + spec.getName() + "'");
+        ConsumedResult found;
+        try {
+            found = stepExecutor.execute(spec.getCall(), spec.getSteps(), parameters,
+                    "Resource '" + spec.getName() + "'");
+        } catch (McpClientException e) {
+            if (spec.getCall() != null && spec.getSteps().isEmpty()
+                    && StepOutcomes.NOT_FOUND.equals(e.stepOutcome())) {
+                // The consumed MCP resource does not exist upstream: neither does this one
+                throw new ResourceNotFoundException(uri, e.getMessage());
+            }
+            throw e;
+        }
 
         // resources/read has no isError: an upstream error, or no answer at all, fails it with a
         // reference, as in steps: mode, rather than return the error body as contents (#873, #879)
         if (found != null) {
             OperationStepExecutor.failIfUnsuccessful(spec.getName(), found);
+        }
+
+        if (found instanceof McpReadResult read && read.isResource()
+                && spec.getSteps().isEmpty() && isEmpty(spec.getOutputParameters())
+                && isEmpty(read.operation().outputParameters())) {
+            return passThrough(spec, uri, read);
         }
 
         // Binary path: the consumed operation declared `outputRawFormat: binary`. Buffer the raw
@@ -604,14 +622,49 @@ public class ResourceHandler {
         return List.of(ResourceContent.text(uri, mimeType, extractContent(spec, found, parameters)));
     }
 
+    private static boolean isEmpty(List<?> list) {
+        return list == null || list.isEmpty();
+    }
+
+    /**
+     * The contents of a consumed MCP resource, passed through as the upstream gave them, each
+     * under the requested URI: no URI of the upstream reaches the caller. The resource's own
+     * {@code mimeType}, when declared, replaces the upstream's. The upstream's {@code ttlMs} is
+     * capped by the resource's own {@code ttlMs}, and only applies with {@code ttlFromUpstream}.
+     */
+    private static List<ResourceContent> passThrough(McpServerResourceSpec spec, String uri,
+            McpReadResult read) {
+        Freshness freshness = freshness(spec, read);
+        List<ResourceContent> contents = new ArrayList<>();
+        for (tools.jackson.databind.JsonNode content : read.contents()) {
+            String mimeType = spec.getMimeType() != null ? spec.getMimeType()
+                    : content.path("mimeType").asString("application/octet-stream");
+            ResourceContent item = content.has("blob")
+                    ? ResourceContent.binary(uri, mimeType, content.path("blob").asString())
+                    : ResourceContent.text(uri, mimeType, content.path("text").asString(""));
+            contents.add(item.withFreshness(freshness));
+        }
+        return contents;
+    }
+
     /**
      * The upstream freshness of a read, asked once the body is read so that the download time is
      * deducted. It is only meaningful for a single call: with steps, several upstreams contribute
-     * and no one answer speaks for the result (#1019).
+     * and no one answer speaks for the result (#1019). The {@code ttlMs} of a consumed MCP
+     * resource is capped by the resource's own {@code ttlMs}, whether its contents pass through
+     * or are mapped.
      */
-    private static Freshness freshness(McpServerResourceSpec spec, ConsumedResult found) {
-        return found != null && spec.getCall() != null && spec.getSteps().isEmpty()
-                ? found.freshness() : Freshness.UNKNOWN;
+    static Freshness freshness(McpServerResourceSpec spec, ConsumedResult found) {
+        if (found == null || spec.getCall() == null || !spec.getSteps().isEmpty()) {
+            return Freshness.UNKNOWN;
+        }
+        Freshness upstream = found.freshness();
+        if (found instanceof McpReadResult && upstream.ttlMs() != null
+                && spec.getTtlMs() != null) {
+            return new Freshness(Math.min(upstream.ttlMs(), spec.getTtlMs().longValue()),
+                    upstream.privateOnly());
+        }
+        return upstream;
     }
 
     private String extractContent(McpServerResourceSpec spec,

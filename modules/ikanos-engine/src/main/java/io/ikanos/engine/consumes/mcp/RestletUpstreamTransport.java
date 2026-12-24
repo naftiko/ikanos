@@ -13,51 +13,51 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
-import java.io.IOException;
 import java.time.Duration;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import org.restlet.Client;
 import org.restlet.ext.mcp.McpProtocol;
-import org.restlet.ext.mcp.McpTask;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.util.McpClientCredentialsExtension;
-import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
-import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.modern.client.McpAsyncClient;
 import io.opentelemetry.context.Scope;
-import io.opentelemetry.context.propagation.TextMapSetter;
 import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
-import reactor.util.context.Context;
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The upstream transport of a consumed MCP adapter, on Restlet's {@code org.restlet.ext.mcp}
- * client (#1256). It speaks the {@code 2026-07-28} revision only.
+ * client (#1256): its lifecycle, its credentials and the revision it speaks. What each MCP method
+ * sends is {@link UpstreamMethods}'.
  *
- * <p>It serves {@code tools/list} and {@code tools/call}. A call's credential, rendered from its
- * own parameters, and the caller's trace context travel with the call as a Reactor context
- * ({@code contextWrite}), which Restlet hands to {@code setCallCustomizer} on the worker that sends
- * the request. What it serves and how it behaves:</p>
+ * <p>The revision is {@code protocolVersion}'s: {@code 2026-07-28} ({@code modern}), the legacy
+ * revisions ({@code legacy}, {@code 2025-11-25} and earlier, with an {@code initialize} handshake
+ * and the session the server opens), or whichever the server speaks ({@code auto}: Restlet probes
+ * {@code server/discover} and falls back to the handshake, remembering the era of the endpoint
+ * until the process ends). A legacy session is kept by this transport, so by this Ikanos instance:
+ * another replica opens its own.</p>
+ *
+ * <p>A call's credential, rendered from its own parameters, and the caller's trace context travel
+ * with the call. In {@code 2026-07-28}, as a Reactor context ({@code contextWrite}), which Restlet
+ * hands to {@code setCallCustomizer} on the worker that sends the request. A legacy request gets
+ * no such context, so the legacy calls of a transport are sent one at a time, the call in
+ * progress held where the request customizer reads it ({@link #legacy(CallState, Supplier)}).
+ * What it serves and how it behaves:</p>
  * <ul>
  *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
  *       {@code elicitation} declares it to the upstream, and each round, with the upstream's
@@ -71,6 +71,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       answers.</li>
  *   <li>The Restlet client is strict about a task: it needs its {@code status},
  *       {@code createdAt} and {@code lastUpdatedAt}, as the extension has them.</li>
+ *   <li>A legacy upstream serves tools, resources and prompts through Restlet's era-neutral
+ *       methods: no task, no question, no progress, and no listing of resources or prompts.</li>
  *   <li>Restlet words its own failures, and does not follow redirects.</li>
  * </ul>
  */
@@ -89,13 +91,16 @@ public final class RestletUpstreamTransport {
      */
     static final String META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo";
 
+    /** {@code _meta} key of the revision, which every {@code 2026-07-28} request carries. */
+    static final String META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
+
     /** Name the client gives itself in {@value #META_CLIENT_INFO}. */
     static final String CLIENT_NAME = "ikanos";
 
+    /** The legacy revisions' error code of a resource that does not exist. */
+    static final int LEGACY_RESOURCE_NOT_FOUND = -32002;
+
     private static final ObjectMapper JSON = IkanosMappers.json();
-    private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
-    private static final TextMapSetter<ObjectNode> META_SETTER =
-            (carrier, key, value) -> carrier.put(key, value);
 
     /** The largest message either way: the engine's 10 MiB cap, as the default transport's. */
     static final int MAX_MESSAGE_BYTES =
@@ -111,19 +116,25 @@ public final class RestletUpstreamTransport {
 
     private final Client client;
     private final String endpoint;
+    private final String namespace;
     private final AuthenticationSpec authentication;
     private final Map<String, Object> startTemplates;
     private final Duration timeout;
+    /** The revision asked of Restlet: {@code MODERN_VERSION}, {@code VERSION} or {@code AUTO}. */
+    private final String protocol;
     /** The token manager of an {@code oauth2} adapter, or {@code null}. */
     private final OAuth2TokenManager tokens;
+    /** What each MCP method sends. */
+    private final UpstreamMethods methods;
     private org.restlet.ext.mcp.McpClientAdapter restlet;
+    /** The {@code 2026-07-28} client, or {@code null} when the upstream is a legacy one. */
     private McpAsyncClient modern;
     private McpTasksClient tasks;
     /**
      * The start in flight, which the calls that come during it join, or {@code null}: they share
      * its outcome rather than each running a start of their own after it.
      */
-    private CompletableFuture<McpAsyncClient> starting;
+    private CompletableFuture<org.restlet.ext.mcp.McpClientAdapter> starting;
     /** Between {@link #open()} or {@link #start()} and {@link #stop()}: calls may connect. */
     private boolean open;
     /** The adapter whose tasks client declares {@code elicitation}, started on first use. */
@@ -137,40 +148,71 @@ public final class RestletUpstreamTransport {
      * nothing would stop.
      */
     private boolean stopped = true;
-    /**
-     * The definitions of the upstream's tools, read when a task call needs one, and kept: what a
-     * task call takes from one, the arguments a tool mirrors in headers, is the tool's shape, as
-     * the {@code outputSchema} that discovery caches at start. A tool the upstream does not list is
-     * kept as absent. A call the upstream refuses with {@code HeaderMismatch} drops the tool's
-     * entry, lists the tools again and is retried once, so a tool that gained or changed an
-     * {@code x-mcp-header} annotation since is called with the headers it now asks for.
-     */
-    private final Map<String, Optional<McpSchema.Tool>> definitions = new ConcurrentHashMap<>();
+    /** Sends the legacy calls one at a time: a legacy request carries no context of its call. */
+    private final ReentrantLock legacyLock = new ReentrantLock();
+    /** The legacy call in progress, which the request customizer reads, or {@code null}. */
+    private volatile CallState legacyCall;
 
     /**
-     * @param client the Restlet connector, started by the adapter, not following redirects
-     * @param endpoint the upstream's MCP endpoint
-     * @param authentication the consumed authentication, or {@code null}
-     * @param startTemplates what the credential's templates can read with no call: the bindings.
-     *        Restlet probes {@code server/discover} when it starts, outside any call, and that
-     *        request carries the credential only if these alone render it
-     * @param tokens the token manager of an {@code oauth2} adapter (#260), or {@code null}
-     * @param timeout the time limit of a request
+     * A transport that speaks {@code 2026-07-28} only, for an unnamed namespace.
+     *
+     * @see #RestletUpstreamTransport(Client, String, String, AuthenticationSpec, Map,
+     *      OAuth2TokenManager, Duration, String)
      */
     public RestletUpstreamTransport(Client client, String endpoint,
             AuthenticationSpec authentication, Map<String, Object> startTemplates,
             OAuth2TokenManager tokens, Duration timeout) {
+        this(client, null, endpoint, authentication, startTemplates, tokens, timeout,
+                McpProtocol.MODERN_VERSION);
+    }
+
+    /**
+     * @param client the Restlet connector, started by the adapter, not following redirects
+     * @param namespace the consumed namespace, which names the upstream in what is relayed from
+     *        it, or {@code null}
+     * @param endpoint the upstream's MCP endpoint
+     * @param authentication the consumed authentication, or {@code null}
+     * @param startTemplates what the credential's templates can read with no call: the bindings.
+     *        Restlet probes {@code server/discover} (or sends {@code initialize} to a legacy
+     *        upstream) when it starts, outside any call, and that request carries the credential
+     *        only if these alone render it
+     * @param tokens the token manager of an {@code oauth2} adapter (#260), or {@code null}
+     * @param timeout the time limit of a request
+     * @param protocol {@link McpProtocol#MODERN_VERSION}, {@link McpProtocol#VERSION} (legacy) or
+     *        {@link McpProtocol#AUTO}
+     */
+    public RestletUpstreamTransport(Client client, String namespace, String endpoint,
+            AuthenticationSpec authentication, Map<String, Object> startTemplates,
+            OAuth2TokenManager tokens, Duration timeout, String protocol) {
         this.client = client;
+        this.namespace = namespace;
         this.tokens = tokens;
         this.endpoint = endpoint;
         this.authentication = authentication;
         this.startTemplates = startTemplates;
         this.timeout = timeout;
+        this.protocol = protocol;
+        this.methods = new UpstreamMethods(this);
     }
 
     /** The upstream's endpoint, as resolved when the adapter was built. */
     public String getEndpoint() {
         return endpoint;
+    }
+
+    /** The consumed namespace, or {@code null}. */
+    String namespace() {
+        return namespace;
+    }
+
+    /** The time limit of a request. */
+    Duration timeout() {
+        return timeout;
+    }
+
+    /** What each MCP method sends, for the tests. */
+    UpstreamMethods methods() {
+        return methods;
     }
 
     /**
@@ -186,8 +228,8 @@ public final class RestletUpstreamTransport {
     }
 
     /**
-     * Starts the Restlet client now, which probes {@code server/discover}: the connector must
-     * already be started.
+     * Starts the Restlet client now, which probes {@code server/discover} (or sends
+     * {@code initialize} to a legacy upstream): the connector must already be started.
      *
      * @throws McpClientException when the upstream cannot be reached
      */
@@ -198,21 +240,21 @@ public final class RestletUpstreamTransport {
 
     /**
      * The started client, started now when no call started it yet. The start, a
-     * {@code server/discover} probe bounded by the time limit of a request, runs outside the
-     * transport's monitor, and the calls that come during it share it: they all get its failure,
-     * at once, rather than each waiting for the one before to fail its own. A start that fails is
-     * not kept: the next call tries again.
+     * {@code server/discover} probe or an {@code initialize} handshake bounded by the time limit of
+     * a request, runs outside the transport's monitor, and the calls that come during it share it:
+     * they all get its failure, at once, rather than each waiting for the one before to fail its
+     * own. A start that fails is not kept: the next call tries again.
      */
-    private McpAsyncClient connected() {
-        CompletableFuture<McpAsyncClient> attempt;
+    org.restlet.ext.mcp.McpClientAdapter connected() {
+        CompletableFuture<org.restlet.ext.mcp.McpClientAdapter> attempt;
         boolean mine = false;
         synchronized (this) {
             if (!open) {
                 throw new McpClientException("The Restlet MCP client for " + endpoint
                         + " is not started");
             }
-            if (modern != null) {
-                return modern;
+            if (restlet != null) {
+                return restlet;
             }
             if (starting == null) {
                 starting = new CompletableFuture<>();
@@ -246,15 +288,18 @@ public final class RestletUpstreamTransport {
      * Keeps a started adapter as the transport's client, unless {@link #stop()} came during its
      * start: then it is stopped, and the start fails.
      */
-    private McpAsyncClient started(org.restlet.ext.mcp.McpClientAdapter adapter,
-            CompletableFuture<McpAsyncClient> attempt) {
+    private org.restlet.ext.mcp.McpClientAdapter started(
+            org.restlet.ext.mcp.McpClientAdapter adapter,
+            CompletableFuture<org.restlet.ext.mcp.McpClientAdapter> attempt) {
         synchronized (this) {
             if (starting == attempt) {
                 starting = null;
                 restlet = adapter;
-                modern = adapter.getModernClient();
-                tasks = adapter.getTasksClient();
-                return modern;
+                if (McpProtocol.MODERN_VERSION.equals(adapter.getNegotiatedVersion())) {
+                    modern = adapter.getModernClient();
+                    tasks = adapter.getTasksClient();
+                }
+                return adapter;
             }
         }
         adapter.stop();
@@ -263,40 +308,58 @@ public final class RestletUpstreamTransport {
     }
 
     /**
+     * The {@code 2026-07-28} client, started now when no call started it yet, or {@code null} when
+     * the upstream is a legacy one.
+     */
+    McpAsyncClient modern() {
+        connected();
+        synchronized (this) {
+            return modern;
+        }
+    }
+
+    /** Whether the upstream speaks a legacy revision, starting the client when no call did. */
+    boolean isLegacy() {
+        return modern() == null;
+    }
+
+    /** The revision spoken with the upstream, once started, or {@code null}. */
+    synchronized String negotiatedVersion() {
+        return restlet == null ? null : restlet.getNegotiatedVersion();
+    }
+
+    /**
      * A started Restlet client. Its tasks client declares {@code elicitation} when it has an
      * elicitation handler, for every request it sends, so a call that may not ask goes through the
      * one without: the handler of the other never answers, as Ikanos passes the questions on
-     * itself, and a result it leaves unanswered goes back as it is.
+     * itself, and a result it leaves unanswered goes back as it is. The asking client is only
+     * started for a {@code 2026-07-28} upstream, so it speaks that revision.
      */
     private org.restlet.ext.mcp.McpClientAdapter newAdapter(boolean asking) {
         org.restlet.ext.mcp.McpClientAdapter adapter =
                 new org.restlet.ext.mcp.McpClientAdapter(connector(), endpoint);
-        adapter.setProtocolVersion(McpProtocol.MODERN_VERSION);
+        adapter.setProtocolVersion(asking ? McpProtocol.MODERN_VERSION : protocol);
+        // A legacy server may open a session on initialize: kept, sent, renewed when it expires
+        // and deleted at stop. No effect on a 2026-07-28 server
+        adapter.setLegacySessions(true);
         adapter.setRequestTimeout(timeout);
         // The engine's cap on a message, as the default transport's, not Restlet's 1 MiB
         adapter.setMaxMessageBytes(MAX_MESSAGE_BYTES);
         if (asking) {
             adapter.setFormElicitation(request -> Mono.empty());
         }
+        if (!asking && !McpProtocol.MODERN_VERSION.equals(protocol)) {
+            // Only a client that may speak the legacy revision has legacy requests to customize
+            adapter.setRequestCustomizer(this::customizeLegacy);
+        }
         adapter.setCallCustomizer((request, context) -> {
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
             if (state == null) {
                 // The probe of the start, which belongs to no call: only what the bindings fill
-                boolean credential =
-                        ConsumedAuthentication.canRender(authentication, startTemplates);
-                if (credential) {
-                    ConsumedAuthentication.apply(authentication, tokens, null, request,
-                            endpoint, startTemplates);
-                }
-                completeMeta(request, credential);
+                applyStartCredential(request);
                 return;
             }
-            ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
-                    tokens, null, request, endpoint, state.templates());
-            completeMeta(request, state.withCredential());
-            try (Scope ignored = state.telemetry().makeCurrent()) {
-                OtelRestletBridge.injectContext(request);
-            }
+            apply(request, state);
         });
         try {
             adapter.start();
@@ -317,12 +380,84 @@ public final class RestletUpstreamTransport {
         return adapter;
     }
 
+    /** What a request of a call gets: its credential, its {@code _meta} and its trace context. */
+    private void apply(org.restlet.Request request, CallState state) {
+        ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
+                tokens, null, request, endpoint, state.templates());
+        completeMeta(request, state.withCredential());
+        try (Scope ignored = state.telemetry().makeCurrent()) {
+            OtelRestletBridge.injectContext(request);
+        }
+    }
+
+    /** What a request that belongs to no call gets: the credential the bindings alone render. */
+    private void applyStartCredential(org.restlet.Request request) {
+        boolean credential = ConsumedAuthentication.canRender(authentication, startTemplates);
+        if (credential) {
+            ConsumedAuthentication.apply(authentication, tokens, null, request, endpoint,
+                    startTemplates);
+        }
+        completeMeta(request, credential);
+    }
+
+    /**
+     * Restlet's request customizer, which runs before the call customizer on a
+     * {@code 2026-07-28} request, and alone on a legacy one. A {@code 2026-07-28} request, which
+     * names its revision in its {@code _meta}, is left to the call customizer. A legacy request
+     * gets what the legacy call in progress carries ({@link #legacy}), or, outside a call (the
+     * {@code initialize} handshake of the start, the deletion of the session at stop), the
+     * credential the bindings alone render.
+     */
+    void customizeLegacy(org.restlet.Request request) {
+        if (isModern(request)) {
+            return;
+        }
+        CallState state = legacyCall;
+        if (state == null) {
+            applyStartCredential(request);
+        } else {
+            apply(request, state);
+        }
+    }
+
+    /** Whether {@code request} is a {@code 2026-07-28} one: its {@code _meta} names the revision. */
+    static boolean isModern(org.restlet.Request request) {
+        if (request.getEntity() == null) {
+            return false;
+        }
+        String text = request.getEntityAsText();
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        try {
+            return JSON.readTree(text).path("params").path("_meta").has(META_PROTOCOL_VERSION);
+        } catch (RuntimeException notJson) {
+            return false;
+        }
+    }
+
+    /**
+     * Runs a legacy call with {@code state} where the request customizer reads it. The legacy
+     * calls of a transport take turns, so each request carries its own call's credential and trace
+     * context, and so does the handshake Restlet sends again when the session expired.
+     */
+    <T> T legacy(CallState state, Supplier<T> call) {
+        legacyLock.lock();
+        try {
+            legacyCall = state;
+            return call.get();
+        } finally {
+            legacyCall = null;
+            legacyLock.unlock();
+        }
+    }
+
     /**
      * The tasks client that declares {@code elicitation}, from a second Restlet client started on
      * first use. Its start sends a request, so it runs under its own lock, not the transport's:
      * the other calls of the upstream do not wait for it. A stopped transport starts none.
      */
-    private McpTasksClient askingTasks() {
+    McpTasksClient askingTasks() {
         tasksStarted();
         synchronized (askingLock) {
             if (stopped) {
@@ -408,7 +543,7 @@ public final class RestletUpstreamTransport {
      * and the engine version) on every request, and, on a request that carries a credential
      * obtained with the {@code client_credentials} grant, the OAuth Client Credentials extension
      * (#1294) in {@code _meta["io.modelcontextprotocol/clientCapabilities"]}. A request without a
-     * JSON-RPC {@code _meta}, such as a token request, is left as it is.
+     * JSON-RPC {@code _meta}, such as a token request or a legacy request, is left as it is.
      *
      * @param request the request about to be sent
      * @param withCredential whether it carries the adapter's credential
@@ -453,22 +588,32 @@ public final class RestletUpstreamTransport {
             modern = null;
             tasks = null;
         }
-        definitions.clear();
+        methods.clear();
     }
 
     /**
      * The tasks client of the started client, started now when no call started it yet: the start
      * runs outside the transport's monitor, which the start takes to keep its client.
      */
-    private McpTasksClient tasksStarted() {
+    McpTasksClient tasksStarted() {
         connected();
         synchronized (this) {
+            if (restlet != null && modern == null) {
+                throw new McpClientException(legacyRefusal("runs no task"));
+            }
             if (tasks == null) {
                 throw new McpClientException("The Restlet MCP client for " + endpoint
                         + " is not started");
             }
             return tasks;
         }
+    }
+
+    /** Why a legacy upstream cannot serve something: {@code what} it does not do. */
+    String legacyRefusal(String what) {
+        return "Upstream MCP server at " + endpoint + " speaks the legacy revision "
+                + negotiatedVersion() + ", which " + what + " (MCP " + McpProtocol.MODERN_VERSION
+                + " only)";
     }
 
     /** {@link #call(String, String, ObjectNode, Map, boolean)} with the credential. */
@@ -481,26 +626,20 @@ public final class RestletUpstreamTransport {
      * Sends one MCP request and returns its {@code result}.
      *
      * @param method the MCP method, e.g. {@code tools/call}
-     * @param name the tool or task name, or {@code null}
+     * @param name the tool, resource, prompt or task name, or {@code null}
      * @param params the request params (a {@code _meta} object is added)
      * @param templates parameters for credential templates (already merged with bindings)
      * @param withCredential {@code false} to send the request with no authentication
      * @return the JSON-RPC {@code result}
-     * @throws McpClientException on transport, HTTP or JSON-RPC failure
+     * @throws McpClientException on transport, HTTP or JSON-RPC failure; a read of a resource the
+     *         upstream says does not exist with the {@code not-found} outcome
      */
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
         CallState state = new CallState(templates, withCredential,
                 io.opentelemetry.context.Context.current());
-        Context context = Context.of(CALL_STATE, state);
         try {
-            return switch (method) {
-                case "tools/list" -> list(params, context);
-                case "tools/call" -> callTool(params, context);
-                case "tasks/get", "tasks/update", "tasks/cancel" -> task(method, params, context);
-                default -> throw new McpClientException("Upstream MCP " + method
-                        + " is not supported by the Restlet MCP client yet (#1256)");
-            };
+            return methods.call(method, params, state);
         } catch (RuntimeException e) {
             // A missing token or an insufficient scope keeps its type: the call answers them as
             // such, not as an upstream failure (UpstreamCall)
@@ -512,165 +651,41 @@ public final class RestletUpstreamTransport {
                 throw failure;
             }
             Throwable cause = Exceptions.unwrap(e);
-            if (cause instanceof io.modelcontextprotocol.modern.McpException mcp
-                    && mcp.error() != null
-                    && Integer.valueOf(McpSchema.ErrorCodes.UNSUPPORTED_PROTOCOL_VERSION)
-                            .equals(mcp.error().code())) {
+            Integer code = errorCode(cause);
+            if (Integer.valueOf(McpSchema.ErrorCodes.UNSUPPORTED_PROTOCOL_VERSION).equals(code)) {
                 // The client already sent it once more when the upstream listed this version
                 throw new McpClientException("Upstream MCP server at " + endpoint
                         + " does not support protocol " + McpProtocol.MODERN_VERSION + " ("
-                        + mcp.error().message() + "). Only stateless upstreams are supported.",
-                        cause);
+                        + cause.getMessage() + "). Declare protocolVersion: auto or legacy to"
+                        + " reach a server of an earlier revision.", cause);
             }
             throw new McpClientException("Upstream MCP " + method + " failed: "
-                    + cause.getMessage(), cause);
+                    + cause.getMessage(), cause,
+                    UpstreamMethods.RESOURCES_READ.equals(method) && isNotFound(code)
+                            ? StepOutcomes.NOT_FOUND : StepOutcomes.FAILURE);
         }
-    }
-
-    private JsonNode list(ObjectNode params, Context context) {
-        JsonNode cursor = params.get("cursor");
-        return result(connected().tools()
-                .cursor(cursor == null || cursor.isNull() ? null : cursor.asString())
-                .meta(trace()).list().contextWrite(context).block(timeout));
     }
 
     /**
-     * One round of {@code tools/call}: Ikanos drives the rounds itself, journaling each question
-     * and passing it to its own caller, so the answers and the upstream's {@code requestState} come
-     * in the params and an {@code input_required} result goes back as it is, not answered by a
-     * handler of the Restlet client ({@code callOnce}).
+     * Whether a read failed with the error of a resource that does not exist: invalid params in
+     * {@code 2026-07-28}, whose only param is the URI, or the legacy revisions' own code.
      */
-    private JsonNode callTool(ObjectNode params, Context context) {
-        JsonNode capabilities = params.path("_meta")
-                .path(META_CLIENT_CAPABILITIES);
-        Map<String, Object> arguments = JSON.convertValue(params.path("arguments"), MAP);
-        if (capabilities.path("extensions").has(McpTask.EXTENSION_ID)) {
-            return callToolAsTask(params, arguments, capabilities.has("elicitation"), context);
-        }
-        McpAsyncClient.ToolSpec call = connected().tool(params.path("name").asString())
-                .arguments(arguments == null ? Map.of() : arguments).meta(trace());
-        JsonNode requestState = params.get("requestState");
-        if (requestState != null && requestState.isString()) {
-            call = call.requestState(requestState.asString());
-        }
-        JsonNode responses = params.get("inputResponses");
-        if (responses != null && responses.isObject()) {
-            call = call.inputResponses(JSON.convertValue(responses, MAP));
-        }
-        if (capabilities.has("elicitation")) {
-            // Declares the capability to the upstream, for this call only; a round is never
-            // answered here, so the handler is never run
-            call = call.formElicitation(request -> Mono.error(new IllegalStateException(
-                    "Ikanos answers the questions of an upstream itself, not the Restlet client")));
-        }
-        return result(call.callOnce().contextWrite(context).block(timeout));
+    static boolean isNotFound(Integer code) {
+        return code != null && (code == McpSchema.ErrorCodes.INVALID_PARAMS
+                || code == LEGACY_RESOURCE_NOT_FOUND);
     }
 
     /**
-     * One round of a {@code tools/call} the upstream may run as a task: the result is the tool's,
-     * a question left unanswered, or a task, which Ikanos polls itself.
+     * The JSON-RPC error code of an upstream's error answer, in either era, or {@code null} for
+     * any other failure.
      */
-    private JsonNode callToolAsTask(ObjectNode params, Map<String, Object> arguments,
-            boolean asks, Context context) {
-        String name = params.path("name").asString();
-        JsonNode requestState = params.get("requestState");
-        JsonNode responses = params.get("inputResponses");
-        McpSchema.CallToolRequest request = new McpSchema.CallToolRequest(name,
-                arguments == null ? Map.of() : arguments,
-                responses != null && responses.isObject() ? JSON.convertValue(responses, MAP)
-                        : null,
-                requestState != null && requestState.isString() ? requestState.asString() : null,
-                trace());
-        McpTasksClient tasksClient = asks ? askingTasks() : tasksStarted();
-        try {
-            return result(tasksClient.callTool(request, definition(name, context))
-                    .contextWrite(context).block(timeout));
-        } catch (RuntimeException e) {
-            if (!isHeaderMismatch(e)) {
-                throw e;
-            }
-            // The definition kept may predate an x-mcp-header annotation of the tool: as the
-            // Streamable HTTP transport asks of a client, list the tools again and retry once
-            definitions.remove(name);
-            return result(tasksClient.callTool(request, definition(name, context))
-                    .contextWrite(context).block(timeout));
+    static Integer errorCode(Throwable cause) {
+        if (cause instanceof io.modelcontextprotocol.modern.McpException mcp) {
+            return mcp.error() == null ? null : mcp.error().code();
         }
-    }
-
-    /** Whether the upstream refused a request with {@code HeaderMismatch} ({@code -32020}). */
-    static boolean isHeaderMismatch(Throwable error) {
-        return Exceptions.unwrap(error) instanceof io.modelcontextprotocol.modern.McpException mcp
-                && mcp.error() != null
-                && Integer.valueOf(McpSchema.ErrorCodes.HEADER_MISMATCH).equals(mcp.error().code());
-    }
-
-    /** {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} of an upstream task. */
-    private JsonNode task(String method, ObjectNode params, Context context) {
-        String taskId = params.path("taskId").asString();
-        McpTasksClient tasksClient = tasksStarted();
-        return switch (method) {
-            case "tasks/get" -> result(tasksClient.getTask(taskId).contextWrite(context)
-                    .block(timeout).toFields());
-            case "tasks/update" -> {
-                Map<String, Object> responses =
-                        JSON.convertValue(params.path("inputResponses"), MAP);
-                tasksClient.updateTask(taskId, responses == null ? Map.of() : responses)
-                        .contextWrite(context).block(timeout);
-                yield JSON.createObjectNode();
-            }
-            default -> {
-                tasksClient.cancelTask(taskId).contextWrite(context).block(timeout);
-                yield JSON.createObjectNode();
-            }
-        };
-    }
-
-    /**
-     * The definition of a tool, which the tasks client reads the {@code x-mcp-header} arguments
-     * from: listed once, then kept until a call gets {@code HeaderMismatch}. A tool the upstream
-     * does not list has none.
-     */
-    private McpSchema.Tool definition(String name, Context context) {
-        Optional<McpSchema.Tool> known = definitions.get(name);
-        if (known != null) {
-            return known.orElse(null);
+        if (cause instanceof io.modelcontextprotocol.spec.McpError legacy) {
+            return legacy.getJsonRpcError() == null ? null : legacy.getJsonRpcError().code();
         }
-        String cursor = null;
-        Set<String> seen = new HashSet<>();
-        for (int page = 0; page < McpClientAdapter.MAX_LIST_PAGES; page++) {
-            McpSchema.ListToolsResult listed = connected().tools().cursor(cursor).meta(trace())
-                    .list().contextWrite(context).block(timeout);
-            if (listed == null || listed.tools() == null) {
-                return null;
-            }
-            listed.tools().forEach(tool -> definitions.put(tool.name(), Optional.of(tool)));
-            cursor = listed.nextCursor();
-            if (definitions.containsKey(name) || cursor == null || !seen.add(cursor)) {
-                break;
-            }
-        }
-        return definitions.computeIfAbsent(name, ignored -> Optional.empty()).orElse(null);
-    }
-
-    /** The W3C trace context of the current span, as the {@code _meta} of the request. */
-    private static Map<String, Object> trace() {
-        ObjectNode meta = JSON.createObjectNode();
-        TelemetryBootstrap.get().getOpenTelemetry().getPropagators().getTextMapPropagator()
-                .inject(OtelRestletBridge.currentContext(), meta, META_SETTER);
-        Map<String, Object> carried = new LinkedHashMap<>();
-        meta.properties().forEach(entry -> carried.put(entry.getKey(), entry.getValue().asString()));
-        return carried;
-    }
-
-    /** The result as it is on the wire: written by the SDK's own mapper, read by Ikanos's. */
-    private static JsonNode result(Object value) {
-        if (value == null) {
-            throw new McpClientException("Upstream MCP returned no result");
-        }
-        try {
-            return JSON.readTree(McpJsonDefaults.getMapper().writeValueAsString(value));
-        } catch (IOException | IllegalArgumentException | JacksonException e) {
-            throw new McpClientException("Cannot read the upstream MCP result", e);
-        }
+        return null;
     }
 }
