@@ -18,11 +18,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,6 +49,8 @@ import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.store.StoreProvider;
 import io.ikanos.durable.store.StoredSubscription;
 import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.SubscriptionStore;
+import io.ikanos.durable.store.memory.MemoryStoreProvider;
 import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.events.EventPayloadParameterSpec;
@@ -62,6 +68,9 @@ class EventServingTest {
     private static final long LIMIT = 10_000;
     private static final String NAME = "shipyard.departures";
     private static final String CONTRACT = "voyages.ship-departed";
+    /** Webhook secrets built at runtime, so no literal looks like a leaked signing secret. */
+    private static final String SECRET = webhookSecret("secret-value-that-is-long");
+    private static final String REFRESHED_SECRET = webhookSecret("refreshed-secret-value-long");
 
     private final Stores stores = StoreProvider.find("memory").orElseThrow().open(Map.of());
 
@@ -267,9 +276,13 @@ class EventServingTest {
         return generator.generateKey();
     }
 
+    private static String webhookSecret(String key) {
+        return "whsec_" + Base64.getEncoder().encodeToString(key.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static McpEventSubscription subscription(String id) {
         return new McpEventSubscription(id, "principal", NAME, Map.of("imo", "IMO1"),
-                "https://hooks.example/a", "whsec_c2VjcmV0LXZhbHVlLXRoYXQtaXMtbG9uZw==", null,
+                "https://hooks.example/a", SECRET, null,
                 null, Instant.parse("2026-12-22T08:00:00Z"),
                 Instant.parse("2026-12-21T08:00:00Z"), "d.4");
     }
@@ -316,17 +329,17 @@ class EventServingTest {
     }
 
     @Test
-    void subscriptionsShouldBeListedOnlyByTheReplicaHoldingTheirLease() throws Exception {
+    void listShouldListEveryStoredSubscriptionWithoutTakingItsLease() throws Exception {
         EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
         SecretKey key = key();
         StoredSubscriptions a = new StoredSubscriptions(stores.subscriptions(), key, true, "a", access);
         StoredSubscriptions b = new StoredSubscriptions(stores.subscriptions(), key, true, "b", access);
-        a.put(subscription("s-1")).block();
+        storeUnleased(a, subscription("s-1"));
 
-        assertEquals(1, a.list(NAME).collectList().block().size());
-        assertTrue(b.list(NAME).collectList().block().isEmpty());
-        // Another replica still reads it, as a refresh it serves does
-        assertEquals(subscription("s-1"), b.get("s-1").block());
+        // Restlet claims each one before delivering it: listing takes no lease
+        assertEquals(List.of(subscription("s-1")), b.list(NAME).collectList().block());
+        assertTrue(a.claim("s-1").block());
+        assertFalse(b.claim("s-1").block());
     }
 
     @Test
@@ -335,6 +348,221 @@ class EventServingTest {
 
         assertFalse(new StoredSubscriptions(stores.subscriptions(), key(), false, "a", access)
                 .isDurable());
+    }
+
+    // Two replicas sharing one store, called as Restlet's events extension calls them
+
+    /** A replica's store of the subscriptions, on {@code shared}, its leases timed by clock. */
+    private static StoredSubscriptions replicaOn(Stores shared, SecretKey key, String owner,
+            Clock clock) {
+        StoredSubscriptions store = new StoredSubscriptions(shared.subscriptions(), key, true,
+                owner, new EventAccess(List.of(served(List.of())), clock));
+        store.setClock(clock);
+        return store;
+    }
+
+    /** What Restlet does on a refresh: reads, rotates the secret, extends, stores back. */
+    private static McpEventSubscription refresh(StoredSubscriptions replica, String id,
+            Instant now) {
+        McpEventSubscription refreshed = replica.get(id).block()
+                .withSecret(REFRESHED_SECRET, now.plusSeconds(60))
+                .withExpiry(now.plus(Duration.ofHours(2)));
+        replica.put(refreshed).block();
+        return refreshed;
+    }
+
+    @Test
+    void claimShouldLetOnlyTheDeliveringReplicaDeliverAfterARefreshOnTheOther()
+            throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        Stores shared = MemoryStoreProvider.openStores(clock);
+        SecretKey key = key();
+        StoredSubscriptions a = replicaOn(shared, key, "a", clock);
+        StoredSubscriptions b = replicaOn(shared, key, "b", clock);
+        // Subscribe on a: claimed before it is stored, then stored
+        assertTrue(a.claim("s-1").block());
+        a.put(subscription("s-1")).block();
+
+        // Refresh on b, which delivers nothing yet: it asks before starting a pump
+        refresh(b, "s-1", clock.now);
+
+        assertFalse(b.claim("s-1").block(), "b starts no second pump");
+        assertTrue(a.claim("s-1").block(), "a keeps delivering on its next recovery pass");
+        shared.close();
+    }
+
+    @Test
+    void claimShouldStopTheReplicaWhoseLeaseAnotherTookOver() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        Stores shared = MemoryStoreProvider.openStores(clock);
+        SecretKey key = key();
+        StoredSubscriptions a = replicaOn(shared, key, "a", clock);
+        StoredSubscriptions b = replicaOn(shared, key, "b", clock);
+        a.put(subscription("s-1")).block();
+        // a stalls past its lease; b's recovery pass takes the subscription over
+        clock.now = clock.now.plus(StoredSubscriptions.LEASE).plusSeconds(1);
+        assertTrue(b.claim("s-1").block());
+
+        assertFalse(a.claim("s-1").block(), "a stops its pump on its next recovery pass");
+        shared.close();
+    }
+
+    @Test
+    void releaseShouldLetAnotherReplicaTakeTheSubscriptionAtOnce() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        Stores shared = MemoryStoreProvider.openStores(clock);
+        SecretKey key = key();
+        StoredSubscriptions a = replicaOn(shared, key, "a", clock);
+        StoredSubscriptions b = replicaOn(shared, key, "b", clock);
+        a.put(subscription("s-1")).block();
+
+        a.release();
+
+        assertTrue(b.claim("s-1").block(), "taken over on b's next pass, not a lease later");
+        shared.close();
+    }
+
+    @Test
+    void subscriptionOwnerShouldBeTheSameForEveryProcessOfAnUnsharedStore() {
+        assertEquals(EventsRuntime.subscriptionOwner(false), EventsRuntime.subscriptionOwner(false));
+        assertFalse(EventsRuntime.subscriptionOwner(true)
+                .equals(EventsRuntime.subscriptionOwner(true)));
+    }
+
+    @Test
+    void claimShouldAnswerYesForASubscriptionNotStoredYet() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        StoredSubscriptions a = replicaOn(stores, key(), "a", clock);
+
+        assertTrue(a.claim("s-new").block());
+    }
+
+    @Test
+    void claimShouldFailWhileTheLeaseMayStillBeHeldThenAnswerNo() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        Stores shared = MemoryStoreProvider.openStores(clock);
+        boolean[] down = {false};
+        SubscriptionStore failing = failingWhen(shared.subscriptions(),
+                down);
+        StoredSubscriptions a = new StoredSubscriptions(failing, key(), true, "a",
+                new EventAccess(List.of(served(List.of())), clock));
+        a.setClock(clock);
+        a.put(subscription("s-1")).block();
+        down[0] = true;
+
+        clock.now = clock.now.plusSeconds(60);
+        assertThrows(IllegalStateException.class, () -> a.claim("s-1").block(),
+                "an error keeps the running pump while the lease may still be held");
+        clock.now = clock.now.plus(StoredSubscriptions.LEASE)
+                .minus(StoredSubscriptions.CLAIM_MARGIN).minusSeconds(60);
+        assertFalse(a.claim("s-1").block(),
+                "stops two recovery periods before another replica may take the lease");
+        shared.close();
+    }
+
+    @Test
+    void claimShouldAnswerNoBeforeTheLeaseEndsWhenRecoveryPassesRunLate() throws Exception {
+        Instant held = Instant.parse("2026-12-21T08:00:00Z");
+        MutableClock clock = new MutableClock(held);
+        boolean[] down = {false};
+        StoredSubscriptions a = new StoredSubscriptions(failingWhen(stores.subscriptions(), down),
+                key(), true, "a", new EventAccess(List.of(served(List.of())), clock));
+        a.setClock(clock);
+        a.put(subscription("s-1")).block();
+        down[0] = true;
+        // Restlet's passes start a minute after the previous one ends; each claim blocks until
+        // the failing store gives up, here 30 seconds. Only the claim is replayed: Restlet m5
+        // reads the subscription first on a pass and keeps the pump when that read fails
+        Duration pass = Duration.ofSeconds(90);
+        Instant at = held;
+        boolean delivering = true;
+        while (delivering && at.isBefore(held.plus(StoredSubscriptions.LEASE))) {
+            at = at.plus(pass);
+            clock.now = at;
+            try {
+                delivering = a.claim("s-1").block();
+            } catch (IllegalStateException e) {
+                // kept while the lease may still be held
+            }
+        }
+
+        assertTrue(at.isBefore(held.plus(StoredSubscriptions.LEASE)),
+                "stopped at " + at + ", before another replica may take the lease");
+    }
+
+    @Test
+    void claimShouldAnswerNoWhenTheStoreFailsAndNoLeaseWasHeld() throws Exception {
+        boolean[] down = {true};
+        StoredSubscriptions a = new StoredSubscriptions(failingWhen(stores.subscriptions(), down),
+                key(), true, "a", new EventAccess(List.of(served(List.of())), Clock.systemUTC()));
+
+        assertFalse(a.claim("s-1").block());
+    }
+
+    @Test
+    void updateCursorShouldKeepARefreshAnotherReplicaStoredMeanwhile() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        Stores shared = MemoryStoreProvider.openStores(clock);
+        SecretKey key = key();
+        StoredSubscriptions a = replicaOn(shared, key, "a", clock);
+        StoredSubscriptions b = replicaOn(shared, key, "b", clock);
+        a.put(subscription("s-1")).block();
+        // b reads for a refresh, a saves its position, b stores the refresh with what it read
+        McpEventSubscription read = b.get("s-1").block();
+        a.updateCursor("s-1", "d.9").block();
+        McpEventSubscription refreshed = read
+                .withSecret(REFRESHED_SECRET, clock.now)
+                .withExpiry(clock.now.plus(Duration.ofHours(2)));
+        b.put(refreshed).block();
+
+        McpEventSubscription stored = a.get("s-1").block();
+        assertEquals(refreshed.withCursor("d.9"), stored);
+        shared.close();
+    }
+
+    @Test
+    void updateCursorShouldNotSaveForAReplicaAnotherTookOver() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        Stores shared = MemoryStoreProvider.openStores(clock);
+        SecretKey key = key();
+        StoredSubscriptions a = replicaOn(shared, key, "a", clock);
+        StoredSubscriptions b = replicaOn(shared, key, "b", clock);
+        a.put(subscription("s-1")).block();
+        clock.now = clock.now.plus(StoredSubscriptions.LEASE).plusSeconds(1);
+        assertTrue(b.claim("s-1").block());
+        b.updateCursor("s-1", "d.7").block();
+
+        a.updateCursor("s-1", "d.5").block();
+
+        assertEquals("d.7", b.get("s-1").block().cursor());
+        shared.close();
+    }
+
+    @Test
+    void getShouldReadTheCursorSealedInASubscriptionStoredBeforeItWasKeptApart()
+            throws Exception {
+        StoredSubscriptions a = replicaOn(stores, key(), "a", Clock.systemUTC());
+        storeUnleased(a, subscription("s-1"));
+
+        assertEquals("d.4", a.get("s-1").block().cursor());
+    }
+
+    /** A subscription store that fails each call while {@code down[0]}. */
+    private static SubscriptionStore failingWhen(
+            SubscriptionStore store, boolean[] down) {
+        return (SubscriptionStore) Proxy.newProxyInstance(
+                EventServingTest.class.getClassLoader(),
+                new Class<?>[] {SubscriptionStore.class},
+                (proxy, method, args) -> {
+                    if (down[0]) {
+                        throw new IllegalStateException("store unreachable");
+                    }
+                    try {
+                        return method.invoke(store, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     private static StoredSubscriptions.Schemas schemas(String payload, String input) {
@@ -371,14 +599,14 @@ class EventServingTest {
     }
 
     @Test
-    void listShouldTellASubscriptionWhosePayloadLostAFieldWhenItTakesItOver() throws Exception {
+    void claimShouldTellASubscriptionWhosePayloadLostAFieldWhenItTakesItOver() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
 
         StoredSubscriptions next = replica(key, "b", WITHOUT_BERTH, broken);
-        next.list(NAME).collectList().block();
-        next.list(NAME).collectList().block();
+        next.claim("s-1").block();
+        next.claim("s-1").block();
 
         assertEquals(1, broken.size(), "told once: " + broken);
         assertEquals("s-1", broken.get(0).id());
@@ -387,24 +615,24 @@ class EventServingTest {
     }
 
     @Test
-    void listShouldNotTellASubscriptionItCannotTakeOverYet() throws Exception {
+    void claimShouldNotTellASubscriptionItCannotTakeOverYet() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         // Replica a still holds its lease, as for a few minutes after a restart
         replica(key, "a", WITH_IMO, broken).put(subscription("s-1")).block();
 
-        replica(key, "b", WITHOUT_BERTH, broken).list(NAME).collectList().block();
+        replica(key, "b", WITHOUT_BERTH, broken).claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }
 
     @Test
-    void listShouldTellNothingWhenThePayloadOnlyGainedAField() throws Exception {
+    void claimShouldTellNothingWhenThePayloadOnlyGainedAField() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
 
-        replica(key, "b", WITH_FLAG, broken).list(NAME).collectList().block();
+        replica(key, "b", WITH_FLAG, broken).claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }
@@ -418,7 +646,7 @@ class EventServingTest {
         // The new process writes the cursor back under the new schemas
         StoredSubscriptions next = replica(key, "b", WITHOUT_BERTH, broken);
         next.put(next.get("s-1").block()).block();
-        next.list(NAME).collectList().block();
+        next.claim("s-1").block();
 
         assertEquals(1, broken.size(), broken.toString());
     }
@@ -438,20 +666,20 @@ class EventServingTest {
                 again.arguments(), again.url(), again.secret(), null, null, again.expiresAt(),
                 again.createdAt().plusSeconds(60), again.cursor())).block();
 
-        next.list(NAME).collectList().block();
+        next.claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }
 
     @Test
-    void listShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
+    void claimShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         StoredSubscriptions unsealed = new StoredSubscriptions(stores.subscriptions(), key, true,
                 "a", new EventAccess(List.of(served(List.of())), Clock.systemUTC()));
         storeUnleased(unsealed, subscription("s-1"));
 
-        replica(key, "b", WITHOUT_BERTH, broken).list(NAME).collectList().block();
+        replica(key, "b", WITHOUT_BERTH, broken).claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }

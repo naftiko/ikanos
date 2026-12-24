@@ -746,6 +746,11 @@ public class Capability {
 
         serverHost.get().stop();
 
+        // Once no pump runs here any more: other replicas take over the webhook subscriptions
+        if (eventsRuntime != null) {
+            eventsRuntime.releaseSubscriptionLeases();
+        }
+
         for (ClientAdapter adapter : getClientAdapters()) {
             adapter.stop();
         }
