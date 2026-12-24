@@ -494,6 +494,38 @@ class ScheduleSourceTest {
     }
 
     @Test
+    void timeThatWaitsShouldNotMakeEachReadComputeTheTimesBeforeItAgain() {
+        java.util.concurrent.atomic.AtomicInteger computed =
+                new java.util.concurrent.atomic.AtomicInteger();
+        ScheduleSpec spec = IkanosMappers.yaml().readValue("cron: \"* * * * *\"\noverlap: queue\n",
+                ScheduleSpec.class);
+        read(source("cron: \"* * * * *\"\noverlap: queue\n"));
+        clock.set("2026-12-24T10:03:30Z");
+        ScheduleSource restarted = new ScheduleSource(REF, new ScheduleTimes(spec) {
+            @Override
+            Optional<Instant> next(Instant after) {
+                computed.incrementAndGet();
+                return super.next(after);
+            }
+        }, checkpoints, runs, clock);
+        runs.running = true;
+
+        // A day of minutes missed, whose latest waits for the run to end
+        assertEquals(ScheduleSource.QUEUE_POLL, read(restarted));
+        int first = computed.get();
+        clock.plus(Duration.ofSeconds(1));
+        assertEquals(ScheduleSource.QUEUE_POLL, read(restarted));
+
+        assertTrue(first > 1440, String.valueOf(first));
+        assertEquals(first + 1, computed.get());
+        runs.running = false;
+        clock.plus(Duration.ofSeconds(1));
+        read(restarted);
+        assertEquals(List.of("2026-12-24T10:03:00Z"), runs.scheduled());
+        assertEquals(1439, runs.events.get(0).data().path("missed").asInt());
+    }
+
+    @Test
     void overlapQueueShouldRunTheMissedTimesOfCatchUpAllOneAfterAnother() {
         String yaml = EVERY_TEN + "overlap: queue\ncatchUp: all\n";
         read(source(yaml));

@@ -95,6 +95,16 @@ capability:
               type: emit
               event: finance.reconciliation-done
               with: { day: "today" }
+        # ikanos-schedule-cron-valid: a link name in the wrong case, which the engine refuses
+        wrong-case-link:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 * * *", timezone: "us/pacific" }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
         # ikanos-schedule-min-period: every second
         too-often:
           description: Reconciles a day

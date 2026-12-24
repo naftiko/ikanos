@@ -31,7 +31,7 @@ import io.ikanos.validation.CronExpression;
  * period after it. Without one, each time is a period after the time before it, the first a
  * period after the schedule was first loaded: the checkpointed cursor is what anchors it.</p>
  */
-final class ScheduleTimes {
+class ScheduleTimes {
 
     /** The scheduled times looked at to find the longest wait between two of a cron. */
     static final int PERIOD_SAMPLE = 100;
