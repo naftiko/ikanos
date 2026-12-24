@@ -324,10 +324,11 @@ public class PromptHandler {
     // ── Argument substitution ────────────────────────────────────────────────────────────────────
 
     /**
-     * Replace all {@code {{argName}}} occurrences in {@code template} with the corresponding value
-     * from {@code args}. Unrecognised placeholders are left as-is. Argument values are escaped so
-     * that any {@code {{...}}} sequences they contain are NOT treated as additional placeholders
-     * (prevents prompt injection).
+     * Replace all {@code {{argName}}} occurrences in {@code template}, and their unescaped forms
+     * {@code {{{argName}}}} and {@code {{&argName}}}, with the corresponding value from
+     * {@code args}. Unrecognised placeholders are left as-is. The template is read in one pass and
+     * each value is inserted as literal text, so any {@code {{...}}} sequences a value contains
+     * are NOT treated as additional placeholders (prevents prompt injection).
      */
     public static String substitute(String template, Map<String, String> args) {
         if (template == null) {
