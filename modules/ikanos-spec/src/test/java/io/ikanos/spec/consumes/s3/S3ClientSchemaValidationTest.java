@@ -150,7 +150,7 @@ class S3ClientSchemaValidationTest {
     }
 
     @Test
-    void runtimeShouldReadEveryFieldOfAnS3Entry() throws Exception {
+    void readValueShouldReadEveryFieldOfAnS3Entry() throws Exception {
         String yaml = capability("endpoint: \"{{MINIO_URL}}\"\npathStyle: true\nmaxSize: 20MiB\n"
                 + STATIC_KEYS, "customers/{{customer}}/{{file}}", EVERY_ACTION);
 
@@ -186,7 +186,7 @@ class S3ClientSchemaValidationTest {
     }
 
     @Test
-    void writeActionsShouldBePutDeleteAndPresignPut() {
+    void isWriteShouldBeTrueOnlyForPutDeleteAndPresignPut() {
         assertTrue(new S3OperationSpec("a", S3OperationSpec.PUT).isWrite());
         assertTrue(new S3OperationSpec("a", S3OperationSpec.DELETE).isWrite());
         assertTrue(new S3OperationSpec("a", S3OperationSpec.PRESIGN_PUT).isWrite());
@@ -212,7 +212,7 @@ class S3ClientSchemaValidationTest {
     }
 
     @Test
-    void runtimeShouldReadTheCredentialChain() throws Exception {
+    void readValueShouldReadTheCredentialChain() throws Exception {
         String yaml = capability("authentication:\n  type: awsCredentialChain\n",
                 "{{file}}", "read-document:\n  action: get\n");
 
@@ -223,7 +223,7 @@ class S3ClientSchemaValidationTest {
     }
 
     @Test
-    void runtimeShouldReadAnEntryWithoutAuthenticationAsAnonymous() throws Exception {
+    void readValueShouldReadAnEntryWithoutAuthenticationAsAnonymous() throws Exception {
         S3ClientSpec s3 = (S3ClientSpec) YAML.readValue(operation("read-document:\n  action: get\n"),
                 IkanosSpec.class).getCapability().getConsumes().get(0);
 
