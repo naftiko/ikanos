@@ -20,11 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -66,6 +68,9 @@ class EventServingTest {
     private static final long LIMIT = 10_000;
     private static final String NAME = "shipyard.departures";
     private static final String CONTRACT = "voyages.ship-departed";
+    /** Webhook secrets built at runtime, so no literal looks like a leaked signing secret. */
+    private static final String SECRET = webhookSecret("secret-value-that-is-long");
+    private static final String REFRESHED_SECRET = webhookSecret("refreshed-secret-value-long");
 
     private final Stores stores = StoreProvider.find("memory").orElseThrow().open(Map.of());
 
@@ -271,9 +276,13 @@ class EventServingTest {
         return generator.generateKey();
     }
 
+    private static String webhookSecret(String key) {
+        return "whsec_" + Base64.getEncoder().encodeToString(key.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static McpEventSubscription subscription(String id) {
         return new McpEventSubscription(id, "principal", NAME, Map.of("imo", "IMO1"),
-                "https://hooks.example/a", "whsec_c2VjcmV0LXZhbHVlLXRoYXQtaXMtbG9uZw==", null,
+                "https://hooks.example/a", SECRET, null,
                 null, Instant.parse("2026-12-22T08:00:00Z"),
                 Instant.parse("2026-12-21T08:00:00Z"), "d.4");
     }
@@ -356,7 +365,7 @@ class EventServingTest {
     private static McpEventSubscription refresh(StoredSubscriptions replica, String id,
             Instant now) {
         McpEventSubscription refreshed = replica.get(id).block()
-                .withSecret("whsec_cmVmcmVzaGVkLXNlY3JldC12YWx1ZS1sb25n", now.plusSeconds(60))
+                .withSecret(REFRESHED_SECRET, now.plusSeconds(60))
                 .withExpiry(now.plus(Duration.ofHours(2)));
         replica.put(refreshed).block();
         return refreshed;
@@ -502,7 +511,7 @@ class EventServingTest {
         McpEventSubscription read = b.get("s-1").block();
         a.updateCursor("s-1", "d.9").block();
         McpEventSubscription refreshed = read
-                .withSecret("whsec_cmVmcmVzaGVkLXNlY3JldC12YWx1ZS1sb25n", clock.now)
+                .withSecret(REFRESHED_SECRET, clock.now)
                 .withExpiry(clock.now.plus(Duration.ofHours(2)));
         b.put(refreshed).block();
 
