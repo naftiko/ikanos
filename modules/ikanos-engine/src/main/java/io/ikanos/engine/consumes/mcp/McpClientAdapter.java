@@ -236,6 +236,14 @@ public class McpClientAdapter extends ClientAdapter {
         return SecureUris.isHttpsOrLoopback(uri);
     }
 
+    /**
+     * The client of the upstream's MCP Events (SEP-3415), on the transport's Restlet client,
+     * started on first use: what an {@code mcp} event source reads.
+     */
+    public org.restlet.ext.mcp.McpEventsClient getEventsClient() {
+        return transport.eventsClient();
+    }
+
     /** The transport to the upstream, for the tests. */
     RestletUpstreamTransport transport() {
         return transport;

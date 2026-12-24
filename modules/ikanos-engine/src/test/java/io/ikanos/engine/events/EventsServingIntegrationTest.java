@@ -410,6 +410,80 @@ class EventsServingIntegrationTest {
     }
 
     @Test
+    void streamShouldConfirmTheSubscriptionThenSendEachEvent() throws Exception {
+        start(local(folder.resolve("store")));
+        String name = "shipyard.departures";
+        ObjectNode params = JSON.createObjectNode().put("name", name);
+        params.putObject("arguments");
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        ObjectNode body = JSON.createObjectNode();
+        body.put("jsonrpc", "2.0");
+        body.put("id", nextId++);
+        body.put("method", "events/stream");
+        body.set("params", params);
+        List<String> lines = new CopyOnWriteArrayList<>();
+        HttpResponse<java.util.stream.Stream<String>> response = client.send(
+                HttpRequest.newBuilder(URI.create(mcpUrl))
+                        .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json, text/event-stream")
+                        .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                        .header("Mcp-Method", "events/stream")
+                        .header("Mcp-Name", name).build(),
+                HttpResponse.BodyHandlers.ofLines());
+        assertEquals(200, response.statusCode());
+        Thread reader = Thread.ofVirtual().start(() -> {
+            try (java.util.stream.Stream<String> stream = response.body()) {
+                stream.forEach(lines::add);
+            } catch (RuntimeException e) {
+                // Closed by the test
+            }
+        });
+        try {
+            awaitLine(lines, "notifications/events/active");
+
+            assertEquals(204, deliver("d-1", "IMO1", "departed").statusCode());
+
+            String event = awaitLine(lines, "notifications/events/event");
+            assertTrue(event.contains("\"IMO1\""), event);
+            assertTrue(event.contains(name), event);
+            assertTrue(lines.indexOf(awaitLine(lines, "notifications/events/active"))
+                    < lines.indexOf(event), lines.toString());
+        } finally {
+            reader.interrupt();
+        }
+    }
+
+    /** Waits for a line of the stream that names {@code method}. */
+    private static String awaitLine(List<String> lines, String method) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (System.nanoTime() < deadline) {
+            for (String line : lines) {
+                if (line.contains("\"" + method + "\"")) {
+                    return line;
+                }
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("No " + method + " in " + lines);
+    }
+
+    @Test
+    void requestWhoseMcpNameDiffersFromItsEventShouldFailWithHeaderMismatch()
+            throws Exception {
+        start("");
+        ObjectNode params = JSON.createObjectNode().put("name", "shipyard.departures");
+        params.putObject("arguments");
+
+        JsonNode response = rpc("events/poll", "shipyard.status-changes", params, null);
+
+        assertEquals(-32020, response.path("error").path("code").asInt(), response.toString());
+    }
+
+    @Test
     void webhookSubscriptionShouldDeliverToAnAllowedLocalReceiver() throws Exception {
         List<JsonNode> received = new CopyOnWriteArrayList<>();
         int port = receiver(received);

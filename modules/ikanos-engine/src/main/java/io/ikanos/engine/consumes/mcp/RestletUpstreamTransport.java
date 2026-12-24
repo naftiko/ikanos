@@ -471,6 +471,22 @@ public final class RestletUpstreamTransport {
         }
     }
 
+    /**
+     * The events client (SEP-3415) of the started client, started now when no call started it
+     * yet. Its requests belong to no call: they carry the credential only when the bindings alone
+     * render it, as the start's {@code server/discover} probe does.
+     */
+    public org.restlet.ext.mcp.McpEventsClient eventsClient() {
+        connected();
+        synchronized (this) {
+            if (restlet == null) {
+                throw new McpClientException("The Restlet MCP client for " + endpoint
+                        + " is not started");
+            }
+            return restlet.getEventsClient();
+        }
+    }
+
     /** {@link #call(String, String, ObjectNode, Map, boolean)} with the credential. */
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates) {
