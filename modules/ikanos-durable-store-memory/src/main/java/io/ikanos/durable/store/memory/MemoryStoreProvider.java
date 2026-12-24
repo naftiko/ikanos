@@ -43,7 +43,9 @@ public final class MemoryStoreProvider implements StoreProvider {
 
     /** Opens a fresh set of memory stores reading time from {@code clock}. */
     public static Stores openStores(Clock clock) {
-        return new Stores(new MemoryJournalStore(), new MemoryExecutionIndex(),
-                new MemoryWorkQueue(clock), new MemorySignalInbox(), new MemoryBlobStore());
+        MemoryEventLog events = new MemoryEventLog(clock);
+        return new Stores(new MemoryJournalStore(events), new MemoryExecutionIndex(),
+                new MemoryWorkQueue(clock), new MemorySignalInbox(), new MemoryBlobStore(),
+                events, null);
     }
 }

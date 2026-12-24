@@ -25,8 +25,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +42,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 
 /**
- * The conformance suite every store module runs: the contract of the five storage interfaces, and
+ * The conformance suite every store module runs: the contract of the six storage interfaces, and
  * each {@link StoreFeature} a store declares. A store module extends this class and opens its
  * stores in {@link #open(Clock)}; a store declaring {@link StoreFeature#DURABLE} also implements
  * {@link #reopen(Stores, Clock)}.
@@ -453,6 +459,212 @@ public abstract class StoreConformanceTest {
         assertArrayEquals(new byte[] {2}, stores.blobs().get(nested));
     }
 
+    // Event log
+
+    protected static EventRecord event(String id, String name) {
+        return new EventRecord(id, name, NOW.minusSeconds(5), new byte[] {(byte) id.length()});
+    }
+
+    protected static List<String> ids(EventLog.Page page) {
+        return page.events().stream().map(e -> e.event().eventId()).toList();
+    }
+
+    @Test
+    void eventLogShouldReadAppendedEventsInSequenceOrderAfterACursor() {
+        List<Long> sequences = stores.events().append(List.of(event("e1", "a"), event("e2", "b"),
+                event("e3", "a")));
+
+        EventLog.Page all = stores.events().read(Set.of(), 0, 10);
+        EventLog.Page afterFirst = stores.events().read(Set.of(), sequences.get(0), 10);
+
+        assertEquals(List.of("e1", "e2", "e3"), ids(all));
+        assertEquals(List.of("e2", "e3"), ids(afterFirst));
+        assertEquals(sequences.get(2), all.cursor());
+        assertFalse(all.hasMore());
+        assertEquals(sequences.get(2), stores.events().head());
+    }
+
+    @Test
+    void eventLogShouldKeepEveryEventField() {
+        EventRecord sent = new EventRecord("evt-1", "voyages.ship-departed",
+                Instant.parse("2026-11-03T09:59:00.123456Z"), new byte[] {1, 2, 3});
+        long sequence = stores.events().append(List.of(sent)).get(0);
+
+        LoggedEvent read = stores.events().read(Set.of(), 0, 1).events().get(0);
+
+        assertEquals(sent, read.event());
+        assertEquals(sequence, read.sequence());
+        assertEquals(NOW, read.recordedAt());
+    }
+
+    @Test
+    void eventLogShouldReadOnlyTheNamesAskedAndMoveTheCursorPastTheOthers() {
+        stores.events().append(List.of(event("e1", "a"), event("e2", "b"), event("e3", "b")));
+
+        EventLog.Page page = stores.events().read(Set.of("a"), 0, 10);
+
+        assertEquals(List.of("e1"), ids(page));
+        assertEquals(stores.events().head(), page.cursor(),
+                "Nothing more is committed: the cursor moves past the events of other names");
+    }
+
+    @Test
+    void eventLogShouldPageUpToTheLimitAndSayThereIsMore() {
+        stores.events().append(List.of(event("e1", "a"), event("e2", "a"), event("e3", "a")));
+
+        EventLog.Page first = stores.events().read(Set.of(), 0, 2);
+        EventLog.Page second = stores.events().read(Set.of(), first.cursor(), 2);
+
+        assertEquals(List.of("e1", "e2"), ids(first));
+        assertTrue(first.hasMore());
+        assertEquals(List.of("e3"), ids(second));
+        assertFalse(second.hasMore());
+    }
+
+    @Test
+    void eventLogShouldAcceptTheLargestLimit() {
+        stores.events().append(List.of(event("e1", "a"), event("e2", "a")));
+
+        EventLog.Page all = stores.events().read(Set.of(), 0, Integer.MAX_VALUE);
+
+        assertEquals(List.of("e1", "e2"), ids(all));
+        assertFalse(all.hasMore());
+    }
+
+    @Test
+    void eventLogShouldReadNothingFromAnEmptyLog() {
+        EventLog.Page empty = stores.events().read(Set.of(), 0, 5);
+
+        assertEquals(0, stores.events().head());
+        assertTrue(empty.events().isEmpty());
+        assertEquals(0, empty.cursor());
+        assertFalse(empty.truncated());
+    }
+
+    @Test
+    void journalShouldAppendEventsWithItsEntries() throws ConcurrentAppendException {
+        stores.journal().append(ID, 0, 0, List.of(entry(1)), List.of(event("e1", "a")));
+
+        assertEquals(List.of(entry(1)), stores.journal().read(ID));
+        assertEquals(List.of("e1"), ids(stores.events().read(Set.of(), 0, 10)));
+    }
+
+    @Test
+    void journalShouldNotPublishTheEventsOfARefusedAppend() throws ConcurrentAppendException {
+        stores.journal().append(ID, 0, 0, List.of(entry(1)));
+
+        assertThrows(ConcurrentAppendException.class, () -> stores.journal().append(ID, 0, 0,
+                List.of(entry(1)), List.of(event("e1", "a"))));
+
+        assertTrue(stores.events().read(Set.of(), 0, 10).events().isEmpty());
+        assertEquals(0, stores.events().head());
+    }
+
+    @Test
+    void eventLogShouldDropEventsOlderThanTheirWindow() {
+        stores.events().append(List.of(event("old", "a"), event("kept-b", "b")));
+        clock.advance(Duration.ofMinutes(10));
+        stores.events().append(List.of(event("new", "a")));
+
+        long dropped = stores.events().prune(clock.instant(), name -> "a".equals(name)
+                ? new EventLog.Retention(Duration.ofMinutes(5), 0, Duration.ZERO) : null);
+
+        assertEquals(1, dropped);
+        assertEquals(List.of("kept-b", "new"), ids(stores.events().read(Set.of(), 0, 10)));
+    }
+
+    @Test
+    void eventLogShouldDropTheOldestAboveTheCountButNoneYoungerThanTheFloor() {
+        stores.events().append(List.of(event("e1", "a"), event("e2", "a")));
+        clock.advance(Duration.ofMinutes(10));
+        stores.events().append(List.of(event("e3", "a"), event("e4", "a")));
+        EventLog.Retention oneEvent = new EventLog.Retention(null, 1, Duration.ofMinutes(5));
+
+        stores.events().prune(clock.instant(), name -> oneEvent);
+
+        assertEquals(List.of("e3", "e4"), ids(stores.events().read(Set.of(), 0, 10)),
+                "Events younger than the floor stay, whatever the count");
+    }
+
+    @Test
+    void eventLogShouldSayAReaderBelowAPrunedEventMissedEvents() {
+        List<Long> sequences = stores.events().append(List.of(event("e1", "a"),
+                event("e2", "a"), event("e3", "b")));
+        clock.advance(Duration.ofSeconds(1));
+        stores.events().prune(clock.instant(), name -> "a".equals(name)
+                ? new EventLog.Retention(null, 1, Duration.ZERO) : null);
+
+        assertTrue(stores.events().read(Set.of("a"), 0, 10).truncated());
+        assertFalse(stores.events().read(Set.of("a"), sequences.get(0), 10).truncated(),
+                "A reader past the dropped event missed nothing");
+        assertFalse(stores.events().read(Set.of("b"), 0, 10).truncated(),
+                "Another name lost nothing");
+        assertEquals(List.of("e2"), ids(stores.events().read(Set.of("a"), 0, 10)));
+    }
+
+    /**
+     * The exit test of phase 0: writers append concurrently, alone and through the journal,
+     * while a reader polls from its cursor. Read incrementally, the reader sees every committed
+     * event exactly once, in strictly increasing sequences.
+     *
+     * <p>What it proves depends on the store. The memory store appends and reads under one
+     * monitor, and H2 runs every transaction on one connection, so there a reader never overlaps
+     * an append: on those stores it is a regression test of the cursor, paging and ordering under
+     * concurrent writers, not of the append lock. On PostgreSQL the overlap is real but brief, so
+     * the run could pass by chance even without the lock; the PostgreSQL tests hold an append open
+     * on purpose to prove the lock itself.</p>
+     */
+    @Test
+    void eventLogShouldNeverLetAPollingReaderMissAConcurrentAppend() throws Exception {
+        int writers = 6;
+        int perWriter = 40;
+        ExecutorService pool = Executors.newFixedThreadPool(writers);
+        try {
+            List<Future<?>> running = new ArrayList<>();
+            for (int w = 0; w < writers; w++) {
+                int writer = w;
+                running.add(pool.submit(() -> {
+                    ExecutionId execution = new ExecutionId("writer-" + writer);
+                    for (int i = 0; i < perWriter; i++) {
+                        EventRecord sent = event("w" + writer + "-" + i, "n" + (i % 3));
+                        if (writer % 2 == 0) {
+                            stores.journal().append(execution, i, 0, List.of(entry(i + 1)),
+                                    List.of(sent));
+                        } else {
+                            stores.events().append(List.of(sent));
+                        }
+                    }
+                    return null;
+                }));
+            }
+
+            Set<String> seen = new HashSet<>();
+            long cursor = 0;
+            long last = 0;
+            while (true) {
+                // Whether every writer had committed before this read started
+                boolean finished = running.stream().allMatch(Future::isDone);
+                EventLog.Page page = stores.events().read(Set.of(), cursor, 7);
+                for (LoggedEvent read : page.events()) {
+                    assertTrue(read.sequence() > last, "Sequences only grow");
+                    last = read.sequence();
+                    assertTrue(seen.add(read.event().eventId()),
+                            "Read twice: " + read.event().eventId());
+                }
+                cursor = page.cursor();
+                if (finished && !page.hasMore()) {
+                    break;
+                }
+            }
+            for (Future<?> writer : running) {
+                writer.get();
+            }
+            assertEquals(writers * perWriter, seen.size(), "The reader missed events");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     // Durability
 
     @Test
@@ -464,6 +676,7 @@ public abstract class StoreConformanceTest {
         stores.inbox().deliver(ID, PATH, new byte[] {4});
         BlobRef ref = stores.blobs().put(ID, new byte[] {5, 6});
         stores.queue().enqueue(ID, NOW);
+        stores.events().append(List.of(event("e1", "a")));
 
         stores = reopen(stores, clock);
 
@@ -475,6 +688,9 @@ public abstract class StoreConformanceTest {
         assertArrayEquals(new byte[] {5, 6}, stores.blobs().get(ref));
         assertEquals(ID, stores.queue().claim("pod-a", Duration.ofSeconds(30)).orElseThrow()
                 .executionId());
+        assertEquals(List.of("e1"), ids(stores.events().read(Set.of(), 0, 10)));
+        assertEquals(2, stores.events().append(List.of(event("e2", "a"))).get(0),
+                "The sequence goes on after a reopen");
     }
 
     /** A clock the tests move forward by hand. */
