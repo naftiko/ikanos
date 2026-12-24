@@ -3271,9 +3271,11 @@ rules:
   ikanos-schedule-no-stateful-options:
     message: "{{error}}"
     description: >
-      `correlate`, `window`, `debounce` and `throttle` collect events, and
-      `keyTtlMs` and `ordered` read an event source: none applies to a
-      schedule, whose firings the engine keys and keeps itself.
+      `correlate`, `window`, `debounce` and `throttle` collect events, with
+      their fields (`complete`, `withinMs`, `onTimeout`, `groupBy`,
+      `maxEvents`, `onOverflow`), and `keyTtlMs` and `ordered` read an event
+      source: none applies to a schedule, whose firings the engine keys and
+      keeps itself.
     severity: error
     recommended: true
     given: "$"

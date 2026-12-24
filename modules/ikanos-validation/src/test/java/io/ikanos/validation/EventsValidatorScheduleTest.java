@@ -180,6 +180,20 @@ class EventsValidatorScheduleTest {
     }
 
     @Test
+    void checkShouldRefuseAFieldOfAStatefulOptionBesideASchedule() {
+        assertOneError("""
+                            schedule: { cron: "0 2 * * *" }
+                            maxEvents: 10
+                            with: { imo: "$.data.scheduledAt" }
+                """, "beside maxEvents");
+        assertOneError("""
+                            schedule: { cron: "0 2 * * *" }
+                            groupBy: "$.data.scheduledAt"
+                            with: { imo: "$.data.scheduledAt" }
+                """, "beside groupBy");
+    }
+
+    @Test
     void checkShouldRefuseARequiredInputTheScheduleDoesNotBind() {
         assertOneError("""
                             schedule: { cron: "0 2 * * *" }

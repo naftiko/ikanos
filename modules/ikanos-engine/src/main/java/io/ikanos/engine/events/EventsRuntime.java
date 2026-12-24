@@ -645,10 +645,15 @@ public final class EventsRuntime {
      */
     private void buildCheckSources(Capability capability, Durability durability,
             Map<String, ClientSpec> checked, List<FlowTrigger> scheduled, long limit) {
+        SubscriptionStore store = durability.subscriptions();
         if (checked.isEmpty() && scheduled.isEmpty()) {
+            // Nothing to read, but the purge still removes what a schedule that is gone left
+            if (store != null && !store.features().isEmpty()) {
+                sourceCheckpoints.set(new SourceCheckpoints(store, clock,
+                        UUID.randomUUID().toString()));
+            }
             return;
         }
-        SubscriptionStore store = durability.subscriptions();
         if (store != null && store.features().isEmpty()) {
             LOGGER.log(Level.WARNING, "The durability store keeps no subscriptions: the cursors"
                     + " of polled and upstream MCP event sources are kept in memory, and read"

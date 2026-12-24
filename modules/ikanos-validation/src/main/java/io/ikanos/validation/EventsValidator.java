@@ -1168,13 +1168,26 @@ public final class EventsValidator {
                     : "events") + ": a flow starts on a schedule or on events, not both. Start a"
                     + " second flow on the events, or emit an event from the scheduled flow.");
         }
-        List<String> refused = new ArrayList<>(on.getStatefulOptions());
-        if (on.getKeyTtlMs() != null) {
-            refused.add("keyTtlMs");
-        }
-        if (on.getOrdered() != null) {
-            refused.add("ordered");
-        }
+        // As the schema: the stateful options, their fields, and what reads an event source
+        Map<String, Object> eventOnly = new LinkedHashMap<>();
+        eventOnly.put("correlate", on.getCorrelate());
+        eventOnly.put("complete", on.getComplete());
+        eventOnly.put("withinMs", on.getWithinMs());
+        eventOnly.put("onTimeout", on.getOnTimeout());
+        eventOnly.put("window", on.getWindow());
+        eventOnly.put("groupBy", on.getGroupBy());
+        eventOnly.put("debounce", on.getDebounce());
+        eventOnly.put("throttle", on.getThrottle());
+        eventOnly.put("maxEvents", on.getMaxEvents());
+        eventOnly.put("onOverflow", on.getOnOverflow());
+        eventOnly.put("keyTtlMs", on.getKeyTtlMs());
+        eventOnly.put("ordered", on.getOrdered());
+        List<String> refused = new ArrayList<>();
+        eventOnly.forEach((option, value) -> {
+            if (value != null) {
+                refused.add(option);
+            }
+        });
         for (String option : refused) {
             errors.add(label + " is declared beside " + option + ", which only a trigger on"
                     + " events reads. Remove " + option + ".");

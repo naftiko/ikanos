@@ -3497,7 +3497,8 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void scheduleNoStatefulOptionsRuleShouldFireOnTheOptionsOnlyEventsRead() {
         assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-no-stateful-options", List.of(
-            FLOWS + "stateful.on.debounce", FLOWS + "stateful.on.keyTtlMs"));
+            FLOWS + "stateful.on.debounce", FLOWS + "stateful.on.keyTtlMs",
+            FLOWS + "stateful.on.maxEvents"));
     }
 
     @Test

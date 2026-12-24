@@ -54,7 +54,9 @@
  *   - "schedule-inputs-bound": a required input of a scheduled flow that `on.with` does not bind
  *                       and that has no default, so the schedule could never start the flow.
  *   - "schedule-no-stateful-options": a schedule beside `correlate`, `window`, `debounce` or
- *                       `throttle`, or beside `keyTtlMs` or `ordered`, which only events read.
+ *                       `throttle` or one of their fields (`complete`, `withinMs`, `onTimeout`,
+ *                       `groupBy`, `maxEvents`, `onOverflow`), or beside `keyTtlMs` or `ordered`,
+ *                       which only events read.
  *   - "schedule-needs-durability": a schedule under durability mode `none` or `memory`, where
  *                       each replica fires and a restart forgets the missed times.
  *   - "schedule-replay-idempotent": a schedule with `catchUp: all` or `overlap: allow` whose
@@ -1108,8 +1110,9 @@ function checkSchedules(document, check, results) {
         }
       });
     } else if (check === "schedule-no-stateful-options") {
-      statefulOptions(on).concat(["keyTtlMs", "ordered"].filter((option) => on[option] !== undefined))
-        .forEach((option) => {
+      ["correlate", "complete", "withinMs", "onTimeout", "window", "groupBy", "debounce",
+        "throttle", "maxEvents", "onOverflow", "keyTtlMs", "ordered"]
+        .filter((option) => on[option] !== undefined).forEach((option) => {
           results.push({
             message: "The trigger of flow '" + flowName + "' declares schedule beside " + option
               + ", which only a trigger on events reads. Remove " + option + ".",
