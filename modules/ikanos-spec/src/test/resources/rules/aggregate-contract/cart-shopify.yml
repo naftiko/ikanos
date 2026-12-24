@@ -1,0 +1,87 @@
+# Implementation of the `cart` and `orders` contracts on a commerce API, under the contracts' own
+# namespaces, in call mode. ikanos-aggregate-contract MUST NOT fire:
+# - extra flows, extra optional inputs and extra outputs are allowed;
+# - `quantity` is a number where the contract says integer, which accepts every caller;
+# - the order is shaped by a schema of the definitions, bound by mappings;
+# - create-cart's second output, which lacks total, is never returned.
+ikanos: "1.0.0-beta12"
+
+aggregates:
+  - namespace: cart
+    title: Cart on Shopify
+    flows:
+      create-cart:
+        description: Create an empty Shopify cart.
+        call: shopify.create-cart
+        inputParameters:
+          currency: { required: true, description: "ISO 4217 currency code." }
+          customer-id: { type: string, description: "Customer the cart belongs to." }
+          note: { description: "A note on the cart." }
+        outputParameters:
+          - type: object
+            properties:
+              cart-id: { type: string, mapping: "$.cart.id" }
+              total: { type: number, mapping: "$.cart.cost.totalAmount.amount" }
+              checkout-url: { type: string, mapping: "$.cart.checkoutUrl" }
+          # Never reached: an object with properties always yields a value.
+          - type: object
+            properties:
+              cart-id: { type: string, mapping: "$.id" }
+      add-item:
+        description: Add a product to a Shopify cart.
+        call: shopify.add-line
+        inputParameters:
+          cart-id: { required: true, description: "Cart to add to." }
+          sku: { required: true, description: "Product SKU." }
+          quantity: { type: number, required: true, description: "How many." }
+        outputParameters:
+          - type: object
+            properties:
+              total: { type: number, mapping: "$.cart.cost.totalAmount.amount" }
+              line-count: { type: number, mapping: "$.cart.totalQuantity" }
+      clear-cart:
+        description: Remove every line of a Shopify cart.
+        call: shopify.clear-cart
+  - namespace: orders
+    title: Orders on Shopify
+    definitions:
+      schemas:
+        order:
+          type: object
+          properties:
+            order-id: { type: string }
+            lines:
+              type: array
+              items:
+                type: object
+                properties:
+                  sku: { type: string }
+                  quantity: { type: integer }
+                  title: { type: string }
+            customer:
+              type: object
+              properties:
+                id: { type: string }
+                email: { type: string }
+    flows:
+      get-order:
+        description: Get a Shopify order with its lines and customer.
+        call: shopify.get-order
+        inputParameters:
+          order-id: { required: true, description: "Order to read." }
+          options:
+            type: object
+            description: "What to include."
+            properties:
+              expand: { type: boolean, description: "Include the product details." }
+        outputParameters:
+          - schema: order
+            mappings:
+              order-id: "$.order.id"
+              lines: "$.order.lineItems"
+              "lines[].sku": "$.sku"
+              "lines[].quantity": "$.quantity"
+              "lines[].title": "$.title"
+              customer: "$.order.customer"
+              customer.id: "$.id"
+              customer.email: "$.email"

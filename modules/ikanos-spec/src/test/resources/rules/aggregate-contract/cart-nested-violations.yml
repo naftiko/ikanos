@@ -1,0 +1,84 @@
+# Implementations that break the contracts below their top level. ikanos-aggregate-contract MUST
+# FIRE for:
+# - cart, create-cart: output total missing from the fallback output, returned when the
+#   first output, an object with empty properties and a mapping, finds no cart;
+# - cart, add-item: input quantity missing, and input cart-id typed integer (narrower than the
+#   contract's string), declared in an input parameter set;
+# - orders, get-order: output lines[].sku missing, lines[].quantity typed string,
+#   customer.email missing (from the schema), order-id typed number (through an alias of
+#   another schema), and input options.expand typed integer and required where the contract
+#   makes it optional.
+ikanos: "1.0.0-beta12"
+
+aggregates:
+  - namespace: cart
+    title: Cart with a narrowed input
+    definitions:
+      inputParameterSets:
+        target:
+          cart-id: { type: integer, required: true, description: "Cart to add to." }
+    flows:
+      create-cart:
+        description: Create an empty cart.
+        call: shop.create-cart
+        inputParameters:
+          currency: { required: true, description: "ISO 4217 currency code." }
+          customer-id: { description: "Customer the cart belongs to." }
+        outputParameters:
+          - type: object
+            mapping: "$.cart"
+            properties: {}
+          - type: object
+            properties:
+              cart-id: { type: string, mapping: "$.draft.id" }
+      add-item:
+        description: Add a product to a cart.
+        call: shop.add-line
+        inputParameterSets: [target]
+        inputParameters:
+          sku: { required: true, description: "Product SKU." }
+        outputParameters:
+          - type: object
+            properties:
+              total: { type: number, mapping: "$.total" }
+              line-count: { type: number, mapping: "$.count" }
+  - namespace: orders
+    title: Orders with broken lines
+    definitions:
+      schemas:
+        buyer:
+          type: object
+          properties:
+            id: { type: string }
+        order-ref:
+          schema: numeric-id
+        numeric-id:
+          type: integer
+    flows:
+      get-order:
+        description: Get an order.
+        inputParameters:
+          order-id: { required: true, description: "Order to read." }
+          options:
+            type: object
+            description: "What to include."
+            requiredProperties: [expand]
+            properties:
+              expand: { type: integer, description: "Include the product details." }
+        steps:
+          - name: fetch
+            type: call
+            what: shop.get-order
+            with:
+              id: "{{order-id}}"
+        mappings:
+          - { target: order-id, value: "$.fetch.id" }
+          - { target: lines, value: "$.fetch.lines" }
+          - { target: customer, value: "$.fetch.customer" }
+        outputParameters:
+          order-id: { schema: order-ref }
+          lines:
+            type: array
+            items:
+              quantity: { type: string }
+          customer: { schema: buyer }
