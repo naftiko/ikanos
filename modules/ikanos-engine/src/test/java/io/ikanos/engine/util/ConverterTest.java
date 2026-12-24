@@ -17,11 +17,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.nio.charset.StandardCharsets;
@@ -267,6 +271,337 @@ public class ConverterTest {
         assertEquals("", secondRow.get("B").asString());
         assertEquals("c2", secondRow.get("C").asString());
         assertEquals("d2", secondRow.get("D").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNameAGroupedColumnWithBothOfItsHeaderLevels()
+            throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><th rowspan="2">Region</th><th colspan="2">Sales</th></tr>
+                    <tr><th>Q1</th><th>Q2</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>North</td><td>100</td><td>200</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("North", row.get("Region").asString());
+        assertEquals("100", row.get("Sales Q1").asString());
+        assertEquals("200", row.get("Sales Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldKeepEveryValueOfAGroupedColumnWithoutALevelBelow()
+            throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><th>Region</th><th colspan="2">Sales</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>North</td><td>100</td><td>200</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("North", row.get("Region").asString());
+        assertEquals("100", row.get("Sales").asString());
+        assertEquals("200", row.get("Sales 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNumberColumnsThatWouldShareAHeaderName() throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><th>Item</th><th>Amount</th><th>Amount</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>Widget</td><td>10</td><td>20</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("Widget", row.get("Item").asString());
+        assertEquals("10", row.get("Amount").asString());
+        assertEquals("20", row.get("Amount 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotNumberAColumnOntoANameAnotherColumnAlreadyHas()
+            throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><th>Amount</th><th>Amount 2</th><th>Amount</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>10</td><td>20</td><td>30</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals(3, row.size());
+        assertEquals("10", row.get("Amount").asString());
+        assertEquals("20", row.get("Amount 2").asString());
+        assertEquals("30", row.get("Amount 3").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNameColumnsFromAHeaderRowWithAnEmptyCornerCell()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><td></td><th>Q1</th><th>Q2</th></tr>
+                  <tr><td>North</td><td>100</td><td>200</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("North", row.get("").asString());
+        assertEquals("100", row.get("Q1").asString());
+        assertEquals("200", row.get("Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldKeepAGroupedColumnAlignedBehindACornerCell()
+            throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><td rowspan="2"></td><th colspan="2">Sales</th></tr>
+                    <tr><th>Q1</th><th>Q2</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>North</td><td>100</td><td>200</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("100", row.get("Sales Q1").asString());
+        assertEquals("200", row.get("Sales Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotReadASectionRowBelowAFlatHeaderAsASecondLevel()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><th>Country</th><th>Q1</th><th>Q2</th></tr>
+                  <tr><th colspan="3">Europe</th></tr>
+                  <tr><td>France</td><td>1</td><td>2</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("France", row.get("Country").asString());
+        assertEquals("1", row.get("Q1").asString());
+        assertEquals("2", row.get("Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotReadASectionRowBelowAGroupedHeaderAsASecondLevel()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><th>Country</th><th colspan="2">Sales</th></tr>
+                  <tr><th colspan="3">Europe</th></tr>
+                  <tr><td>France</td><td>1</td><td>2</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("France", row.get("Country").asString());
+        assertEquals("1", row.get("Sales").asString());
+        assertEquals("2", row.get("Sales 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldReadASecondLevelThatStartsWithAnEmptyCornerCell()
+            throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><td></td><th colspan="2">Sales</th></tr>
+                    <tr><td></td><th>Q1</th><th>Q2</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>North</td><td>1</td><td>2</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("North", row.get("").asString());
+        assertEquals("1", row.get("Sales Q1").asString());
+        assertEquals("2", row.get("Sales Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldBoundTheHeaderLevelsThatNameAColumn() throws Exception {
+        String html = "<table>" + "<tr><th colspan=\"2\">ab</th></tr>".repeat(50)
+                + "<tr><td>1</td><td>2</td></tr></table>";
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        String eightLevels = String.join(" ", Collections.nCopies(8, "ab"));
+        assertEquals("1", row.get(eightLevels).asString());
+        assertEquals("2", row.get(eightLevels + " 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotReadAOneColumnSectionRowBelowAGroupedHeaderAsALevel()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><th>Name</th><th colspan="2">Contact</th></tr>
+                  <tr><th>Team A</th></tr>
+                  <tr><td>Bob</td><td>x</td><td>y</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("Bob", row.get("Name").asString());
+        assertEquals("x", row.get("Contact").asString());
+        assertEquals("y", row.get("Contact 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldReadTheLabelRowBelowANarrowBlankCorner() throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><th></th><th colspan="2">Sales</th></tr>
+                    <tr><th>Region</th><th>Q1</th><th>Q2</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>North</td><td>1</td><td>2</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("North", row.get("Region").asString());
+        assertEquals("1", row.get("Sales Q1").asString());
+        assertEquals("2", row.get("Sales Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotReadASectionRowBelowABlankSpacerRowAsALevel()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><th>Country</th><th colspan="2">Sales</th></tr>
+                  <tr><th colspan="3"></th></tr>
+                  <tr><th colspan="3">Europe</th></tr>
+                  <tr><td>France</td><td>1</td><td>2</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("France", row.get("Country").asString());
+        assertEquals("1", row.get("Sales").asString());
+        assertEquals("2", row.get("Sales 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldBoundTheTotalLengthOfTheHeaderNames() throws Exception {
+        String html = "<table><tr><th colspan=\"1000\">" + "a".repeat(1024)
+                + "</th></tr><tr><td>1</td></tr></table>";
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        int total = 0;
+        for (String name : row.propertyNames()) {
+            total += name.length();
+        }
+        assertEquals(1000, row.size());
+        assertTrue(total <= 64 * 1024 + 1000 * " 1000".length(), "header names too long: " + total);
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotCutAHeaderNameInsideACharacter() throws Exception {
+        String html = "<table><tr><th>" + "a".repeat(1023) + "😀</th></tr>"
+                + "<tr><td>1</td></tr></table>";
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        String name = root.get("tables").get(0).get(0).propertyNames().iterator().next();
+        assertTrue(!Character.isHighSurrogate(name.charAt(name.length() - 1)),
+                "header name ends inside a surrogate pair");
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldBoundTheLengthOfAHeaderNameAWideCellRepeats()
+            throws Exception {
+        String html = "<table><tr><th colspan=\"1000\">" + "a".repeat(100_000)
+                + "</th></tr><tr><td>1</td></tr></table>";
+
+        JsonNode root = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> Converter.convertHtmlToJson(new StringReader(html), null));
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals(1000, row.size());
+        for (String name : row.propertyNames()) {
+            assertTrue(name.length() <= 1024 + " 1000".length(), "header name too long");
+        }
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldBoundTheColumnsThatWideHeaderCellsName() throws Exception {
+        String html = "<table><tr>" + "<th colspan=\"1000\">x</th>".repeat(20)
+                + "</tr><tr><td>1</td></tr></table>";
+
+        JsonNode root = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> Converter.convertHtmlToJson(new StringReader(html), null));
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals(1000, row.size());
+        assertEquals("1", row.get("x").asString());
+        assertEquals("", row.get("x 1000").asString());
+    }
+
+    @Test
+    public void uniqueHeadersShouldNumberManyRepeatsOfOneNameInLinearTime() {
+        List<String> headers = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> Converter.uniqueHeaders(Collections.nCopies(50_000, "x")));
+
+        assertEquals(50_000, new HashSet<>(headers).size());
+        assertEquals("x 50000", headers.get(49_999));
     }
 
     @Test
