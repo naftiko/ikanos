@@ -91,6 +91,7 @@ import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.YamlAliases;
 import io.ikanos.engine.events.EventsRuntime;
+import io.ikanos.engine.events.StaleSchedules;
 import io.ikanos.engine.execution.Durability;
 import io.ikanos.engine.exposes.mcp.McpRequestState;
 import io.ikanos.engine.util.Resolver;
@@ -124,6 +125,11 @@ public class Capability {
     private final AtomicReference<ServerHost> serverHost = new AtomicReference<>();
     /** The MCP Events the capability runs, or {@code null} when it declares none (#1474). */
     private final AtomicReference<EventsRuntime> events = new AtomicReference<>();
+    /**
+     * What removes the schedule state earlier versions left, when the capability declares no
+     * MCP Events any more and keeps a store (#1566); {@code null} otherwise.
+     */
+    private final AtomicReference<StaleSchedules> staleSchedules = new AtomicReference<>();
     private final AtomicReference<List<ClientAdapter>> clientAdapters = new AtomicReference<>();
     private final AtomicReference<List<Aggregate>> aggregates = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> bindings = new AtomicReference<>();
@@ -390,6 +396,10 @@ public class Capability {
         EventsRuntime eventsRuntime = EventsRuntime.build(this, spec, this.durability.get(),
                 serverList, exposeAddress.orElse(null));
         this.events.set(eventsRuntime);
+        if (eventsRuntime == null) {
+            // No runtime, so no purge: what its schedules left in the store is removed apart
+            this.staleSchedules.set(StaleSchedules.of(spec, this.durability.get()));
+        }
         List<ServerAdapter> hosted = new ArrayList<>(serverList);
         if (eventsRuntime != null) {
             hosted.addAll(eventsRuntime.webhookAdapters());
@@ -720,6 +730,10 @@ public class Capability {
         if (eventsRuntime != null) {
             eventsRuntime.start();
         }
+        StaleSchedules stale = staleSchedules.get();
+        if (stale != null) {
+            stale.start();
+        }
 
         IkanosSpec currentSpec = spec.get();
         String capabilityName = currentSpec.getInfo() != null && currentSpec.getInfo().getTitle() != null
@@ -738,6 +752,10 @@ public class Capability {
         EventsRuntime eventsRuntime = events.get();
         if (eventsRuntime != null) {
             eventsRuntime.stop();
+        }
+        StaleSchedules stale = staleSchedules.get();
+        if (stale != null) {
+            stale.stop();
         }
 
         for (ServerAdapter adapter : getServerAdapters()) {
