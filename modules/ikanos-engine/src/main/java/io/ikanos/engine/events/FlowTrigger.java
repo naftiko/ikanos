@@ -61,6 +61,21 @@ final class FlowTrigger {
                         Instant.now());
     }
 
+    /**
+     * The trigger of a flow agents create schedules on ({@code schedulable}): each scheduled
+     * time of each schedule starts the flow once, with the inputs the schedule keeps, over which
+     * {@code schedulable.with} binds what it reads from the firing's envelope. The key of a
+     * time is kept longer than any schedule lives, so a time read again never starts twice.
+     */
+    static FlowTrigger schedulable(AggregateFlow flow,
+            io.ikanos.spec.events.SchedulableSpec schedulable, long evaluationLimit) {
+        FlowTriggerSpec spec = new FlowTriggerSpec();
+        spec.setWith(schedulable.getWith());
+        spec.setKeyTtlMs(schedulable.getMaxLifetimeMs()
+                + ScheduleSource.MIN_KEY_RETENTION.toMillis());
+        return new FlowTrigger(flow, spec, evaluationLimit);
+    }
+
     /** The name of the events of a flow's schedule: {@code <namespace>.<flow>.schedule}. */
     static String scheduleName(String ref) {
         return ref + ".schedule";

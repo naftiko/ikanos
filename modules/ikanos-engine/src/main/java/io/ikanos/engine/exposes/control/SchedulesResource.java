@@ -39,7 +39,9 @@ import tools.jackson.databind.node.ObjectNode;
  * the flow {@code namespace.flow}, or resumes it; answers the schedule;</li>
  * <li>{@code POST /events/schedules/{flow}/run}: starts the flow now, without moving the
  * schedule: 202 when it started, 409 with the reason when it did not (a run still going, or
- * {@code on.when} not holding), 503 while the start cannot be recorded.</li>
+ * {@code on.when} not holding), 503 while the start cannot be recorded;</li>
+ * <li>{@code POST /events/schedules/{scheduleId}/cancel}: cancels a schedule a caller created at
+ * run time on a {@code schedulable} flow, listed with {@code kind: agent}.</li>
  * </ul>
  *
  * <p>Each answers 404 when the capability declares no MCP Events, or the flow no schedule.</p>
@@ -49,6 +51,7 @@ public class SchedulesResource extends ServerResource {
     static final String PAUSE = "pause";
     static final String RESUME = "resume";
     static final String RUN = "run";
+    static final String CANCEL = "cancel";
 
     @Get("json")
     public Representation getSchedules() {
@@ -88,9 +91,12 @@ public class SchedulesResource extends ServerResource {
                     setStatus(started.path("started").asBoolean() ? Status.SUCCESS_ACCEPTED
                             : Status.CLIENT_ERROR_CONFLICT);
                     return json(started);
+                case CANCEL:
+                    // Of a schedule a caller created: the path names it, not a flow
+                    return json(events.cancelSchedule(flow));
                 default:
                     return error(Status.CLIENT_ERROR_NOT_FOUND, "No action '" + action
-                            + "' on a schedule: pause, resume or run");
+                            + "' on a schedule: pause, resume, run or cancel");
             }
         } catch (NoSuchElementException e) {
             return error(Status.CLIENT_ERROR_NOT_FOUND, e.getMessage());

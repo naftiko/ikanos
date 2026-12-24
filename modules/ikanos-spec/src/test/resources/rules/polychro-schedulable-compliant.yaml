@@ -1,0 +1,92 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Schedulable: compliant"
+  description: "Flows callers create schedules on (schedulable) that break no schedulable rule"
+binds:
+  - namespace: env
+    keys:
+      SEALING_KEY: SEALING_KEY
+capability:
+  consumes:
+    - type: http
+      namespace: quotes
+      baseUri: "https://quotes.shipyard.example/api"
+      resources:
+        quotes:
+          path: /quotes/{{quoteId}}
+          operations:
+            get-quote:
+              method: GET
+            remind-quote:
+              method: POST
+  aggregates:
+    - title: Sales
+      namespace: sales
+      events:
+        quote-checked:
+          description: A quote's reply was checked
+          kind: domain
+          outputParameters:
+            quoteId: { type: string, required: true }
+            scheduleId: { type: string }
+      flows:
+        check-quote-reply:
+          description: Checks whether a quote was answered
+          schedulable:
+            forms: [at, cron]
+            minIntervalMs: 3600000
+            maxPerPrincipal: 20
+            maxLifetimeMs: 7776000000
+            with:
+              scheduleId: "$.data.scheduleId"
+              owner: "$.data.principal.subject"
+          inputParameters:
+            quoteId: { type: string, description: The quote, required: true }
+            scheduleId: { type: string, description: The schedule that runs the check }
+            owner: { type: string, description: "Who asked for the check, not auth.claims" }
+          steps:
+            - name: quote
+              type: call
+              what: quotes.get-quote
+              with: { quoteId: "{{quoteId}}" }
+            - name: report
+              type: emit
+              event: sales.quote-checked
+              with: { quoteId: "{{quoteId}}", scheduleId: "{{scheduleId}}" }
+        remind-quote:
+          description: Reminds the customer of a quote
+          schedulable:
+            forms: [everyMs]
+            minIntervalMs: 86400000
+            maxPerPrincipal: 5
+            maxLifetimeMs: 2592000000
+          inputParameters:
+            quoteId: { type: string, description: The quote, required: true }
+          steps:
+            - name: remind
+              type: call
+              what: quotes.remind-quote
+              with: { quoteId: "{{quoteId}}" }
+  exposes:
+    - type: mcp
+      namespace: sales-agent
+      address: localhost
+      port: 3001
+      tools:
+        schedule-quote-check:
+          description: Check a quote's reply later, once or on a schedule.
+          schedule: sales.check-quote-reply
+        schedule-quote-reminder:
+          description: Remind the customer of a quote every so often.
+          schedule: sales.remind-quote
+          hints:
+            destructive: true
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: control
+      address: localhost
+      port: 9090
+      durability:
+        mode: local
+        sealingKey: "{{SEALING_KEY}}"

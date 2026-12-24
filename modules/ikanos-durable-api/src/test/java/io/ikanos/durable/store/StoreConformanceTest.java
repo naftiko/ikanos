@@ -869,6 +869,130 @@ public abstract class StoreConformanceTest {
                         .sorted().toList());
     }
 
+    // Schedules
+
+    protected static StoredSchedule schedule(String id, String flow, String owner,
+            Instant nextAt) {
+        return new StoredSchedule(id, flow, owner, "alice", "client-1", "everyMs", "60000", null,
+                nextAt, NOW.plusSeconds(86_400), NOW, null, null,
+                new byte[] {(byte) id.length(), 9});
+    }
+
+    @Test
+    void schedulesShouldCreateAndReadBack() {
+        StoredSchedule first = new StoredSchedule("s1", "sales.check", "owner-a", null, null,
+                "cron", "0 9 * * 1", "Europe/Paris", NOW.plusSeconds(60), NOW.plusSeconds(3600),
+                NOW, null, null, new byte[] {1, 2, 3});
+
+        assertTrue(stores.schedules().create(first, 5));
+
+        assertEquals(first, stores.schedules().get("s1").orElseThrow());
+        assertTrue(stores.schedules().get("s2").isEmpty());
+    }
+
+    @Test
+    void schedulesShouldRefuseAnIdentifierAlreadyTaken() {
+        assertTrue(stores.schedules().create(schedule("s1", "a.one", "owner-a", NOW), 5));
+
+        assertFalse(stores.schedules().create(schedule("s1", "a.two", "owner-b", NOW), 5));
+        assertEquals("a.one", stores.schedules().get("s1").orElseThrow().flow());
+    }
+
+    @Test
+    void schedulesShouldRefuseOneMoreThanTheOwnersLimitOnAFlow() {
+        assertTrue(stores.schedules().create(schedule("s1", "a.one", "owner-a", NOW), 2));
+        assertTrue(stores.schedules().create(schedule("s2", "a.one", "owner-a", NOW), 2));
+
+        assertFalse(stores.schedules().create(schedule("s3", "a.one", "owner-a", NOW), 2));
+        assertTrue(stores.schedules().create(schedule("s4", "a.one", "owner-b", NOW), 2),
+                "Another owner has a limit of its own");
+        assertTrue(stores.schedules().create(schedule("s5", "a.two", "owner-a", NOW), 2),
+                "The limit is per flow");
+    }
+
+    @Test
+    void schedulesShouldAcceptOneMoreOnceOneIsDeleted() {
+        stores.schedules().create(schedule("s1", "a.one", "owner-a", NOW), 1);
+        assertFalse(stores.schedules().create(schedule("s2", "a.one", "owner-a", NOW), 1));
+
+        assertTrue(stores.schedules().delete("s1"));
+        assertFalse(stores.schedules().delete("s1"));
+
+        assertTrue(stores.schedules().create(schedule("s2", "a.one", "owner-a", NOW), 1));
+    }
+
+    @Test
+    void schedulesShouldListAnOwnersOnTheGivenFlowsOnly() {
+        stores.schedules().create(schedule("s1", "a.one", "owner-a", NOW), 5);
+        stores.schedules().create(schedule("s2", "a.two", "owner-a", NOW), 5);
+        stores.schedules().create(schedule("s3", "a.one", "owner-b", NOW), 5);
+        stores.schedules().create(schedule("s4", "a.three", "owner-a", NOW), 5);
+
+        assertEquals(List.of("s1", "s2"), stores.schedules()
+                .listOwned("owner-a", List.of("a.one", "a.two")).stream()
+                .map(StoredSchedule::id).toList());
+        assertTrue(stores.schedules().listOwned("owner-c", List.of("a.one")).isEmpty());
+        assertTrue(stores.schedules().listOwned("owner-a", List.of()).isEmpty());
+        assertEquals(List.of("s1", "s3"), stores.schedules().list(List.of("a.one"), 10).stream()
+                .map(StoredSchedule::id).toList());
+        assertEquals(1, stores.schedules().list(List.of("a.one"), 1).size());
+    }
+
+    @Test
+    void schedulesShouldGiveThoseDueEarliestFirst() {
+        stores.schedules().create(schedule("late", "a.one", "owner-a", NOW.plusSeconds(30)), 9);
+        stores.schedules().create(schedule("soon", "a.one", "owner-a", NOW.plusSeconds(10)), 9);
+        stores.schedules().create(schedule("later", "a.one", "owner-a", NOW.plusSeconds(90)), 9);
+        stores.schedules().create(schedule("other", "a.two", "owner-a", NOW.plusSeconds(5)), 9);
+
+        assertEquals(List.of("soon", "late"), stores.schedules()
+                .due(List.of("a.one"), NOW.plusSeconds(30), 10).stream()
+                .map(StoredSchedule::id).toList());
+        assertEquals(List.of("soon"), stores.schedules()
+                .due(List.of("a.one"), NOW.plusSeconds(30), 1).stream()
+                .map(StoredSchedule::id).toList());
+        assertEquals(NOW.plusSeconds(10),
+                stores.schedules().earliest(List.of("a.one")).orElseThrow());
+        assertTrue(stores.schedules().earliest(List.of("a.three")).isEmpty());
+    }
+
+    @Test
+    void schedulesShouldAdvanceOnlyFromTheTimeTheReaderSaw() {
+        stores.schedules().create(schedule("s1", "a.one", "owner-a", NOW), 5);
+
+        assertTrue(stores.schedules().advance("s1", NOW, NOW.plusSeconds(60), NOW, "started"));
+        assertFalse(stores.schedules().advance("s1", NOW, NOW.plusSeconds(120), NOW, "started"),
+                "A reader that saw the earlier time changes nothing");
+        assertFalse(stores.schedules().advance("gone", NOW, NOW.plusSeconds(60), NOW, "started"));
+
+        StoredSchedule moved = stores.schedules().get("s1").orElseThrow();
+        assertEquals(NOW.plusSeconds(60), moved.nextAt());
+        assertEquals(NOW, moved.lastAt());
+        assertEquals("started", moved.lastStatus());
+    }
+
+    @Test
+    void schedulesShouldCountPerFlow() {
+        stores.schedules().create(schedule("s1", "a.one", "owner-a", NOW), 5);
+        stores.schedules().create(schedule("s2", "a.one", "owner-b", NOW), 5);
+        stores.schedules().create(schedule("s3", "a.two", "owner-a", NOW), 5);
+
+        assertEquals(java.util.Map.of("a.one", 2L), stores.schedules()
+                .counts(List.of("a.one", "a.three")));
+    }
+
+    @Test
+    void schedulesShouldPurgeOnlyThoseExpiredBeforeTheCutoff() {
+        stores.schedules().create(new StoredSchedule("old", "a.one", "owner-a", null, null, "at",
+                NOW.toString(), null, NOW.minusSeconds(20), NOW.minusSeconds(10), NOW, null,
+                null, new byte[] {1}), 5);
+        stores.schedules().create(schedule("new", "a.one", "owner-a", NOW), 5);
+
+        assertEquals(1, stores.schedules().purgeExpired(NOW));
+        assertEquals(List.of("new"), stores.schedules().list(List.of("a.one"), 10).stream()
+                .map(StoredSchedule::id).toList());
+    }
+
     // Durability
 
     @Test
@@ -883,6 +1007,8 @@ public abstract class StoreConformanceTest {
         stores.events().append(List.of(event("e1", "a")));
         StoredSubscription subscription = subscription("s1", "a.one", null);
         stores.subscriptions().put(subscription);
+        StoredSchedule schedule = schedule("sch1", "a.one", "owner-a", NOW.plusSeconds(60));
+        stores.schedules().create(schedule, 5);
 
         stores = reopen(stores, clock);
 
@@ -898,6 +1024,7 @@ public abstract class StoreConformanceTest {
         assertEquals(2, stores.events().append(List.of(event("e2", "a"))).get(0),
                 "The sequence goes on after a reopen");
         assertEquals(subscription, stores.subscriptions().get("s1").orElseThrow());
+        assertEquals(schedule, stores.schedules().get("sch1").orElseThrow());
     }
 
     /** A clock the tests move forward by hand. */

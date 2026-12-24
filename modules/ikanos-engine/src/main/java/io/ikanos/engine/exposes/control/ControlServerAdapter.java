@@ -158,8 +158,8 @@ public class ControlServerAdapter extends ServerAdapter {
 
     /**
      * Whether the capability declares MCP Events: event sources it consumes, event contracts of
-     * its aggregates, flows that start on events or on a schedule ({@code on}), or events it
-     * exposes.
+     * its aggregates, flows that start on events or on a schedule ({@code on}), flows callers
+     * create schedules on ({@code schedulable}), or events it exposes.
      */
     static boolean declaresEvents(Capability capability) {
         if (consumesEvents(capability)) {
@@ -174,7 +174,8 @@ public class ControlServerAdapter extends ServerAdapter {
         boolean triggered = spec.getAggregates() != null && spec.getAggregates().values()
                 .stream().anyMatch(aggregate -> aggregate.getFlows() != null
                         && aggregate.getFlows().values().stream()
-                                .anyMatch(flow -> flow.getOn() != null));
+                                .anyMatch(flow -> flow.getOn() != null
+                                        || flow.getSchedulable() != null));
         boolean exposed = spec.getExposes() != null && spec.getExposes().stream()
                 .anyMatch(server -> server instanceof McpServerSpec mcp
                         && !mcp.getEvents().isEmpty());

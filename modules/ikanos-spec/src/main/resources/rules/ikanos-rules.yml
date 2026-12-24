@@ -3329,3 +3329,102 @@ rules:
       function: events
       functionOptions:
         check: schedule-has-effect
+
+  # ────────────────────────────────────────────────────────────────
+  # Schedules callers create at run time (schedulable, #1558)
+  # ────────────────────────────────────────────────────────────────
+
+  ikanos-schedulable-bounds-declared:
+    message: "{{error}}"
+    description: >
+      A `schedulable` flow lets callers create schedules at run time. Its
+      `forms` and its three bounds (`minIntervalMs`, `maxPerPrincipal`,
+      `maxLifetimeMs`) say how often, how many and for how long: without
+      them a caller could create schedules without limit.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedulable-bounds-declared
+
+  ikanos-schedulable-needs-durability:
+    message: "{{error}}"
+    description: >
+      The schedules callers create are records of the durability store, and
+      their inputs are stored encrypted under `durability.sealingKey`. Under
+      mode `none` or `memory`, or without a declared sealing key, a restart
+      would lose them: the capability does not start. Declare `local` or
+      `distributed`, and a `sealingKey`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedulable-needs-durability
+
+  ikanos-schedulable-needs-service-identity:
+    message: "{{error}}"
+    description: >
+      A scheduled run has no caller: its upstream calls use the consumed
+      adapters' own credentials, and the caller's token is never stored. A
+      `schedulable` flow that reads the caller's validated token
+      (`auth.claims`), in its steps, in a flow it calls or in a consumed
+      operation it reaches, could not run. Bind who created the schedule
+      with `schedulable.with` (`$.data.principal.subject`) instead.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedulable-needs-service-identity
+
+  ikanos-schedulable-tool-target:
+    message: "{{error}}"
+    description: >
+      An MCP tool with `schedule` creates schedules on an aggregate flow, as
+      `namespace.flow`. The flow must declare `schedulable`: its author
+      decides whether callers may schedule it, and within which bounds.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedulable-tool-target
+
+  ikanos-schedulable-list-cancel:
+    message: "{{error}}"
+    description: >
+      A caller that can create a schedule must be able to see and cancel it.
+      An MCP adapter with a `schedule` tool declares `schedules.list` and
+      `schedules.cancel`, the names of two generated tools, distinct from
+      each other and from the tools it declares.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedulable-list-cancel
+
+  ikanos-schedulable-confirm-unsafe:
+    message: "{{error}}"
+    description: >
+      A schedule runs its flow later, again and again, with nobody watching.
+      When the flow calls an operation that is not safe (a `POST`, `PUT`,
+      `PATCH` or `DELETE`, or a flow whose `semantics` say so), let a person
+      confirm the schedule when it is created: declare
+      `hints.destructive: true` on the tool, which clients ask about before
+      they call it. Declare `semantics.safe` on the flow when its runs
+      change nothing.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedulable-confirm-unsafe

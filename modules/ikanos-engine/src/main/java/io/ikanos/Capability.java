@@ -238,6 +238,10 @@ public class Capability {
         DefinitionsExpander.expand(spec,
                 warning -> Context.getCurrentLogger().log(Level.WARNING, warning));
 
+        // The tools that list and cancel the schedules callers create (#1558) are generated from
+        // the adapter's `schedules`, before anything reads the adapter's tools.
+        io.ikanos.validation.SchedulableValidator.expand(spec);
+
         // An MCP tool without call, steps, ref or mock outputs calls the consumed operation named
         // like the tool (#988). Set that call now, so every later check sees an explicit `call:`.
         InferredToolCallResolver.resolve(spec);

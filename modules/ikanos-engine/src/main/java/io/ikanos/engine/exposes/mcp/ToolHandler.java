@@ -185,6 +185,10 @@ public class ToolHandler {
     }
 
     private List<InputParameterSpec> resolveInputParameters(McpServerToolSpec tool) {
+        if (tool.getSchedule() != null) {
+            // A tool that creates schedules on a flow: the flow's inputs, and when to run it
+            return ScheduleTools.createInputs(capability, tool);
+        }
         return RefInputs.ownOrFlow(tool.getInputParameters(), tool.getRef(),
                 () -> capability.lookupFlow(tool.getRef()).getInputParameters());
     }
@@ -408,6 +412,11 @@ public class ToolHandler {
 
         // Check the arguments against their declared types before any template sees them.
         arguments = checkArgumentTypes(toolName, arguments);
+
+        // A tool that creates, lists or cancels schedules runs no flow now (#1558)
+        if (toolSpec.getSchedule() != null || toolSpec.getScheduleAction() != null) {
+            return ScheduleTools.call(capability, exposeNamespace, toolSpec, arguments);
+        }
 
         // Files extension (experimental): a file argument is checked (inline bytes, size, type,
         // digest) before the tool runs. A refused file is an error result, as the draft asks,
