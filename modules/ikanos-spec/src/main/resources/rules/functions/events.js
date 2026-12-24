@@ -991,8 +991,10 @@ function isTimeZone(zone) {
     return /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(zone);
   }
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
-    return true;
+    // The engine reads zone names with their case: `europe/paris` is refused there
+    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
+    return typeof resolved !== "string" || resolved === zone
+      || resolved.toLowerCase() !== zone.toLowerCase();
   } catch (error) {
     return false;
   }

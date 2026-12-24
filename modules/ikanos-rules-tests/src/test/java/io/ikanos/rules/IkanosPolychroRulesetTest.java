@@ -3479,7 +3479,8 @@ public class IkanosPolychroRulesetTest {
     public void scheduleCronValidRuleShouldFireOnACronAndAZoneTheEngineDoesNotRead() {
         assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-cron-valid", List.of(
             FLOWS + "bad-cron.on.schedule.cron", FLOWS + "bad-cron.on.schedule.timezone",
-            FLOWS + "six-fields.on.schedule.cron", FLOWS + "never-comes.on.schedule.cron"));
+            FLOWS + "six-fields.on.schedule.cron", FLOWS + "never-comes.on.schedule.cron",
+            FLOWS + "wrong-case.on.schedule.timezone"));
     }
 
     @Test
@@ -3505,7 +3506,7 @@ public class IkanosPolychroRulesetTest {
     public void scheduleNeedsDurabilityRuleShouldWarnOnEachScheduleUnderNone() {
         assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-needs-durability", Stream.of(
             "both-forms", "no-form", "beside-event", "bad-cron", "six-fields", "never-comes",
-            "too-often", "unbound", "stateful", "replays", "idle")
+            "wrong-case", "too-often", "unbound", "stateful", "replays", "idle")
             .map(flow -> FLOWS + flow + ".on.schedule").toList());
     }
 
