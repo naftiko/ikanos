@@ -61,8 +61,8 @@ const NAME = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
 const CLAIM = /^auth\.claims\.[^ \t\n\x0B\f\r{}]+$/;
 
 /**
- * The body of each consumed HTTP operation, and of each `type: oas` operation
- * that shapes its body, with its location and its declared inputs.
+ * The body of each consumed HTTP operation and S3 put, and of each `type: oas`
+ * operation that shapes its body, with its location and its declared inputs.
  */
 function consumedBodies(document) {
   const bodies = [];
@@ -96,7 +96,9 @@ function collectBodies(consumes, basePath, bodies) {
       }
       return;
     }
-    if ((adapter.type !== undefined && adapter.type !== "http") || !isObject(adapter.resources)) {
+    // An s3 put sends its body as an http operation does (#1550)
+    if ((adapter.type !== undefined && adapter.type !== "http" && adapter.type !== "s3")
+        || !isObject(adapter.resources)) {
       return;
     }
     for (const [resourceName, resource] of Object.entries(adapter.resources)) {

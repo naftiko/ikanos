@@ -1,0 +1,58 @@
+# Spectral fixture — structured JSON body marker rules on a type s3 put (#1550) MUST FIRE:
+#   ikanos-body-markers (2): an $onlyIf on the root and an $onlyIf written as a
+#   placeholder, in the body of save-note;
+#   ikanos-body-onlyif-unknown-input (2): silent, which neither save-tags nor the
+#   tool that calls it declares, and the placeholder of save-note.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Body marker rules on an s3 adapter — violations"
+  description: "Fixture that breaks the structured JSON body marker rules on a type s3 put."
+capability:
+  consumes:
+    - type: s3
+      namespace: notes
+      description: "Notes bucket."
+      bucket: notes
+      region: us-east-1
+      resources:
+        note:
+          key: "notes/{{id}}.json"
+          operations:
+            save-note:
+              description: "Saves a note."
+              action: put
+              body:
+                type: json
+                data:
+                  $onlyIf: urgent
+                  priority: { $onlyIf: "{{urgent}}", level: high }
+            save-tags:
+              description: "Saves the tags of a note."
+              action: put
+              body:
+                type: json
+                data:
+                  notify: { $onlyIf: silent, quiet: true }
+  exposes:
+    - type: mcp
+      namespace: tools
+      address: localhost
+      port: 3000
+      tools:
+        save-note:
+          description: "Saves a note."
+          hints: { readOnly: false, destructive: false, idempotent: true }
+          call: notes.save-note
+          inputParameters:
+            id: { type: string, required: true, description: "Note ID." }
+            urgent: { type: boolean, description: "Urgent." }
+          with:
+            id: "{{id}}"
+        save-tags:
+          description: "Saves the tags of a note."
+          hints: { readOnly: false, destructive: false, idempotent: true }
+          call: notes.save-tags
+          inputParameters:
+            id: { type: string, required: true, description: "Note ID." }
+          with:
+            id: "{{id}}"

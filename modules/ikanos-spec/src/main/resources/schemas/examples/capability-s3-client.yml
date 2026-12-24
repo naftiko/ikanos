@@ -1,0 +1,180 @@
+# S3 client example (#1550).
+#
+# A document service keeps its files in an AWS S3 bucket and archives them to an
+# S3-compatible store (MinIO here; Ceph RGW, Cloudflare R2, Backblaze B2, Wasabi and
+# Google Cloud Storage interoperability work the same way). Agents list, read and
+# archive documents through MCP tools; browsers upload and download large files
+# straight to and from the bucket with presigned URLs handed out by REST operations.
+#
+# `bucket`, `region`, `endpoint` and the keys come from `binds`, never from a caller.
+# A key placeholder value may not hold `/`, so a caller names one object, never
+# another prefix. Requires the ikanos-client-s3 module at runtime.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Documents — S3 client example"
+  description: "Store documents in AWS S3, archive them to MinIO, and hand out presigned URLs."
+
+capability:
+  binds:
+    - namespace: "storage-env"
+      description: "Buckets and keys of the two object stores."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        DOCUMENTS_BUCKET: "documents-bucket"
+        AWS_KEY_ID: "aws-access-key-id"
+        AWS_SECRET_KEY: "aws-secret-access-key"
+        MINIO_URL: "minio-url"
+        MINIO_KEY_ID: "minio-access-key"
+        MINIO_SECRET_KEY: "minio-secret-key"
+
+  consumes:
+    # AWS S3: no endpoint, so the AWS endpoint of the region, virtual-hosted style.
+    - type: "s3"
+      namespace: "documents"
+      description: "Customer documents in AWS S3."
+      bucket: "{{DOCUMENTS_BUCKET}}"
+      region: "eu-west-3"
+      maxSize: "20MiB"
+      authentication:
+        type: "awsSigV4"
+        accessKeyId: "{{AWS_KEY_ID}}"
+        secretAccessKey: "{{AWS_SECRET_KEY}}"
+      resources:
+        document:
+          key: "customers/{{customer}}/{{file}}"
+          operations:
+            read-document:
+              action: "get"
+              description: "Read one document."
+            describe-document:
+              action: "head"
+              description: "Size, type and date of one document."
+            save-note:
+              action: "put"
+              description: "Write a text note."
+              contentType: "text/markdown"
+              body:
+                type: "text"
+                data: "{{note}}"
+            delete-document:
+              action: "delete"
+              description: "Delete one document."
+            download-link:
+              action: "presignGet"
+              description: "A link that downloads one document for 15 minutes."
+              expiresIn: "PT15M"
+            upload-link:
+              action: "presignPut"
+              description: "A link that uploads one PDF for 10 minutes."
+              expiresIn: "PT10M"
+              contentType: "application/pdf"
+        customer-documents:
+          key: "customers/{{customer}}/"
+          operations:
+            list-documents:
+              action: "list"
+              description: "The documents of one customer, 100 at a time."
+              delimiter: "/"
+              maxKeys: 100
+              continuationToken: "{{cursor}}"
+
+    # An S3-compatible service: its own endpoint, path-style addressing.
+    - type: "s3"
+      namespace: "archive"
+      description: "Long-term archive on MinIO."
+      bucket: "archive"
+      region: "us-east-1"
+      endpoint: "{{MINIO_URL}}"
+      pathStyle: true
+      authentication:
+        type: "awsSigV4"
+        accessKeyId: "{{MINIO_KEY_ID}}"
+        secretAccessKey: "{{MINIO_SECRET_KEY}}"
+      resources:
+        archived-document:
+          key: "{{customer}}/{{file}}"
+          operations:
+            archive-document:
+              action: "put"
+              description: "Store a copy of one document."
+              body:
+                type: "binary"
+                data: "{{content}}"
+                contentType: "{{mimeType}}"
+
+  exposes:
+    - type: "mcp"
+      namespace: "documents-mcp"
+      port: 3001
+      tools:
+        list-documents:
+          description: "List the documents of a customer."
+          hints:
+            readOnly: true
+          inputParameters:
+            customer: { type: "string", required: true, description: "Customer ID." }
+            cursor: { type: "string", description: "nextContinuationToken of the previous page." }
+          call: "documents.list-documents"
+          with:
+            customer: "{{customer}}"
+            cursor: "{{cursor}}"
+        read-document:
+          description: "Read one document of a customer."
+          hints:
+            readOnly: true
+          inputParameters:
+            customer: { type: "string", required: true, description: "Customer ID." }
+            file: { type: "string", required: true, description: "File name, such as invoice-42.pdf." }
+          call: "documents.read-document"
+          with:
+            customer: "{{customer}}"
+            file: "{{file}}"
+        archive-document:
+          description: "Copy a document, given as base64, to the archive."
+          hints:
+            readOnly: false
+            destructive: false
+            idempotent: true
+          inputParameters:
+            customer: { type: "string", required: true, description: "Customer ID." }
+            file: { type: "string", required: true, description: "File name." }
+            content: { type: "string", required: true, description: "Document content, base64." }
+            mimeType: { type: "string", required: true, description: "Media type of the document." }
+          call: "archive.archive-document"
+          with:
+            customer: "{{customer}}"
+            file: "{{file}}"
+            content: "{{content}}"
+            mimeType: "{{mimeType}}"
+
+    - type: "rest"
+      namespace: "documents-api"
+      port: 8080
+      resources:
+        download:
+          path: "/customers/{{customer}}/documents/{{file}}/download-link"
+          description: "A presigned download link."
+          operations:
+            get-download-link:
+              method: "GET"
+              inputParameters:
+                customer: { in: "path", type: "string", description: "Customer ID." }
+                file: { in: "path", type: "string", description: "File name." }
+              call: "documents.download-link"
+              with:
+                customer: "{{customer}}"
+                file: "{{file}}"
+        upload:
+          path: "/customers/{{customer}}/documents/{{file}}/upload-link"
+          description: "A presigned upload link for one PDF."
+          operations:
+            create-upload-link:
+              method: "POST"
+              inputParameters:
+                customer: { in: "path", type: "string", description: "Customer ID." }
+                file: { in: "path", type: "string", description: "File name." }
+              call: "documents.upload-link"
+              with:
+                customer: "{{customer}}"
+                file: "{{file}}"

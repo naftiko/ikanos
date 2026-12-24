@@ -1,0 +1,86 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Question after an S3 write under none
+  description: >-
+    Negative fixture: under the none mode, one flow writes an object with an
+    S3 put, then asks for a confirmation. The answer replays the steps, so the
+    put would run again. A second flow reads the object's metadata before
+    asking, which is harmless.
+    MUST FIRE ikanos-elicit-after-unsafe-requires-durability once, on the
+    first flow's question.
+capability:
+  consumes:
+  - type: s3
+    namespace: docs
+    description: Customer documents.
+    bucket: "{{DOCS_BUCKET}}"
+    region: eu-west-3
+    authentication:
+      type: awsSigV4
+      accessKeyId: "{{S3_KEY_ID}}"
+      secretAccessKey: "{{S3_SECRET}}"
+    resources:
+      note:
+        key: "notes/{{id}}.txt"
+        operations:
+          describe-note:
+            action: head
+            description: Reads the metadata of one note.
+          save-note:
+            action: put
+            description: Writes one note.
+            body:
+              type: text
+              data: "{{text}}"
+  aggregates:
+  - title: note flows
+    namespace: notes
+    flows:
+      save-then-confirm:
+        description: Saves a note, then asks for a confirmation
+        inputParameters:
+          id: { type: string, description: Note id }
+          text: { type: string, description: Note text }
+        steps:
+          - name: save
+            type: call
+            what: docs.save-note
+            with:
+              id: notes.id
+              text: notes.text
+          - name: confirm
+            type: elicit
+            message: Confirm the note
+            fields:
+              confirmed:
+                type: boolean
+      describe-then-confirm:
+        description: Reads a note's metadata, then asks for a confirmation
+        inputParameters:
+          id: { type: string, description: Note id }
+        steps:
+          - name: describe
+            type: call
+            what: docs.describe-note
+            with:
+              id: notes.id
+          - name: confirm
+            type: elicit
+            message: Confirm the note
+            fields:
+              confirmed:
+                type: boolean
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9318
+    namespace: notes-mcp
+    description: Note tools
+    tools:
+      save-then-confirm:
+        description: Save a note, then confirm
+        ref: notes.save-then-confirm
+        hints: { readOnly: false }
+      describe-then-confirm:
+        description: Read a note's metadata, then confirm
+        ref: notes.describe-then-confirm

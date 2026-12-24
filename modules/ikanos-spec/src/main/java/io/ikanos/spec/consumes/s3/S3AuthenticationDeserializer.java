@@ -1,0 +1,52 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.spec.consumes.s3;
+
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.jsontype.TypeDeserializer;
+import io.ikanos.spec.consumes.http.AuthenticationSpec;
+
+/**
+ * Reads the {@code authentication} of a {@code type: s3} entry: {@code awsCredentialChain} into
+ * {@link AwsCredentialChainAuthenticationSpec}, any other type through {@link AuthenticationSpec}'s
+ * own subtypes ({@code awsSigV4}, and the types the S3 adapter refuses at load).
+ */
+public class S3AuthenticationDeserializer extends ValueDeserializer<AuthenticationSpec> {
+
+    @Override
+    public AuthenticationSpec deserialize(JsonParser parser, DeserializationContext ctx) {
+        JsonNode node = parser.objectReadContext().readTree(parser);
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        JsonNode type = node.get("type");
+        if (type != null && AwsCredentialChainAuthenticationSpec.TYPE.equals(type.asString())) {
+            return ctx.readTreeAsValue(node, AwsCredentialChainAuthenticationSpec.class);
+        }
+        return ctx.readTreeAsValue(node, AuthenticationSpec.class);
+    }
+
+    /**
+     * The property is polymorphic, so Jackson calls this rather than {@link #deserialize}; the
+     * type is resolved above, not by {@link AuthenticationSpec}'s subtypes.
+     */
+    @Override
+    public Object deserializeWithType(JsonParser parser, DeserializationContext ctx,
+            TypeDeserializer typeDeserializer) {
+        return deserialize(parser, ctx);
+    }
+}
