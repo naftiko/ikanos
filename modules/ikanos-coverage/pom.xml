@@ -117,6 +117,12 @@
 
         <dependency>
             <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-client-s3</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
             <artifactId>ikanos-script-groovy</artifactId>
             <version>${project.version}</version>
         </dependency>
