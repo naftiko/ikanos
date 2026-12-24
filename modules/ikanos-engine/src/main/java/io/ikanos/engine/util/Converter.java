@@ -537,6 +537,18 @@ public class Converter {
      */
     static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets,
             String authored) {
+        return jsonPathFind(root, mapping, retryWithBrackets, authored, JsonPathLimits.DEFAULT);
+    }
+
+    /**
+     * Same as {@link #jsonPathFind(JsonNode, String, boolean, String)}, within the given limits
+     * (#1462).
+     *
+     * @throws JsonPathLimitException when the evaluation reads more nodes, or returns more
+     *         values, than {@code limits} allow
+     */
+    static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets,
+            String authored, JsonPathLimits limits) {
         if (mapping == null || mapping.isEmpty()) {
             return MissingNode.getInstance();
         }
@@ -547,10 +559,13 @@ public class Converter {
             return root == null ? MissingNode.getInstance() : root;
         }
 
+        String named = authored != null ? authored : m;
         try {
-            return JsonPath.using(JSON_PATH).parse(root).read(m, JsonNode.class);
+            return readWithin(root, m, named, limits);
         } catch (PathNotFoundException pnfe) {
             return MissingNode.getInstance();
+        } catch (JsonPathLimitException e) {
+            throw e;
         } catch (Exception e) {
             // If the path contains properties with spaces, try to fix it by converting to bracket
             // notation
@@ -560,10 +575,11 @@ public class Converter {
 
                 if (!fixedMapping.equals(m)) {
                     try {
-                        return JsonPath.using(JSON_PATH).parse(root).read(fixedMapping,
-                                JsonNode.class);
+                        return readWithin(root, fixedMapping, named, limits);
                     } catch (PathNotFoundException pnfe) {
                         return MissingNode.getInstance();
+                    } catch (JsonPathLimitException e2) {
+                        throw e2;
                     } catch (Exception e2) {
                         warnOnce(fixedMapping, e2);
                         return MissingNode.getInstance();
@@ -578,6 +594,272 @@ public class Converter {
                 warnOnce(m, e);
             }
             return MissingNode.getInstance();
+        }
+    }
+
+    /**
+     * Reads {@code text} within {@code limits}: the functions of the text that is actually read
+     * are checked, and their path arguments charged, before Jayway evaluates it, whether that
+     * text is the mapping as written or its bracket-notation retry (#1462).
+     */
+    private static JsonNode readWithin(JsonNode root, String text, String named,
+            JsonPathLimits limits) {
+        FunctionArguments functions = FunctionArguments.of(text);
+        if (functions.perElement()) {
+            // Jayway serializes the document for each path argument of each element: never run
+            warnOnce(named, new IllegalArgumentException("a function with a path argument after"
+                    + " a wildcard, a filter or a scan is not evaluated"));
+            return MissingNode.getInstance();
+        }
+        if (functions.pathArguments() > 0 || functions.appends()) {
+            // Each path argument of a function serializes the whole document, and append reads
+            // a copy of it: charged first, once at least
+            long cap = limits.maxNodes() + 1L;
+            long nodes = BoundedMappingProvider.nodesOf(root, cap);
+            if (nodes * Math.max(1, functions.pathArguments()) > limits.maxNodes()) {
+                throw new JsonPathLimitException("JSONPath mapping '" + named
+                        + "' reads more than " + limits.maxNodes() + " nodes");
+            }
+        }
+        try {
+            // append changes the array it reads: a copy keeps the caller's document as it was
+            com.jayway.jsonpath.DocumentContext context = bounded(limits, named)
+                    .parse(functions.appends() && root != null ? root.deepCopy() : root);
+            // Jayway keeps the value of each path argument on the compiled path, and its cache
+            // shares one compiled path between threads: a fresh one per read keeps callers apart
+            JsonNode found = functions.pathArguments() > 0
+                    ? context.read(JsonPath.compile(text), JsonNode.class)
+                    : context.read(text, JsonNode.class);
+            return checkResults(found, limits, named);
+        } catch (StackOverflowError e) {
+            // A function result that holds itself, such as $.a.append($), converts without end
+            throw new JsonPathLimitException("JSONPath mapping '" + named + "' nests too deeply");
+        }
+    }
+
+    /**
+     * A JSONPath context for one evaluation within {@code limits}: a provider that counts the
+     * nodes the evaluation reads, and a mapping provider that charges the same count with the
+     * nodes of each value a filter converts to compare it (#1462). Both throw a
+     * {@link JsonPathLimitException} naming {@code mapping} once the limit is passed, so the
+     * evaluation stops there instead of walking the rest of the document. The values returned
+     * are counted once the evaluation ends ({@link #checkResults}): a filter reads its operands
+     * through the same configuration, so counting them as they are found would count every
+     * element a filter visits, not only those it returns.
+     *
+     * @param limits the limits of this evaluation
+     * @param mapping the mapping as authored, for the error: never a text bound to inputs
+     */
+    static com.jayway.jsonpath.ParseContext bounded(JsonPathLimits limits, String mapping) {
+        BoundedJsonProvider provider = new BoundedJsonProvider(limits.maxNodes(), mapping);
+        Configuration configuration = JSON_PATH.jsonProvider(provider)
+                .mappingProvider(new BoundedMappingProvider(
+                        JSON_PATH.mappingProvider(), provider));
+        return JsonPath.using(configuration);
+    }
+
+    /**
+     * Fails an evaluation that returned more than {@code limits.maxResults()} values.
+     *
+     * @return {@code result}
+     * @throws JsonPathLimitException naming {@code mapping} when it returned too many
+     */
+    static JsonNode checkResults(JsonNode result, JsonPathLimits limits, String mapping) {
+        if (result != null && result.isArray() && result.size() > limits.maxResults()) {
+            throw new JsonPathLimitException("JSONPath mapping '" + mapping
+                    + "' returns more than " + limits.maxResults() + " values");
+        }
+        return result;
+    }
+
+    /**
+     * The JSON provider of one evaluation, counting the nodes it reads: one per property or array
+     * element read, and one per key or element of a node a scan or a wildcard goes through
+     * (#1462). Not thread-safe: one instance per evaluation.
+     */
+    static final class BoundedJsonProvider extends Jackson3JsonNodeJsonProvider {
+
+        private final int maxNodes;
+        private final String mapping;
+        private long read;
+
+        BoundedJsonProvider(int maxNodes, String mapping) {
+            super(MAPPER);
+            this.maxNodes = maxNodes;
+            this.mapping = mapping;
+        }
+
+        void count(long nodes) {
+            read += nodes;
+            if (read > maxNodes) {
+                throw new JsonPathLimitException("JSONPath mapping '" + mapping
+                        + "' reads more than " + maxNodes + " nodes");
+            }
+        }
+
+        /** @return the nodes still allowed before the limit */
+        long remaining() {
+            return maxNodes - read;
+        }
+
+        @Override
+        public Object getMapValue(Object obj, String key) {
+            count(1);
+            return super.getMapValue(obj, key);
+        }
+
+        @Override
+        public Object getArrayIndex(Object obj, int idx) {
+            count(1);
+            return super.getArrayIndex(obj, idx);
+        }
+
+        @Override
+        public java.util.Collection<String> getPropertyKeys(Object obj) {
+            java.util.Collection<String> keys = super.getPropertyKeys(obj);
+            count(keys.size());
+            return keys;
+        }
+
+        @Override
+        public Iterable<?> toIterable(Object obj) {
+            count(length(obj));
+            return super.toIterable(obj);
+        }
+    }
+
+    /**
+     * The mapping provider of one evaluation: a filter converts an operand that is an array or an
+     * object with it, once per element it visits, outside the JSON provider. Each conversion is
+     * charged to the evaluation's node count with the nodes of the converted value, so a filter
+     * such as {@code $.a[?(@.id in $.b)]} stops at the limit instead of doing quadratic work.
+     */
+    static final class BoundedMappingProvider
+            implements com.jayway.jsonpath.spi.mapper.MappingProvider {
+
+        private final com.jayway.jsonpath.spi.mapper.MappingProvider delegate;
+        private final BoundedJsonProvider counter;
+
+        BoundedMappingProvider(com.jayway.jsonpath.spi.mapper.MappingProvider delegate,
+                BoundedJsonProvider counter) {
+            this.delegate = delegate;
+            this.counter = counter;
+        }
+
+        @Override
+        public <T> T map(Object source, Class<T> targetType, Configuration configuration) {
+            // Only a filter's conversion of an operand to a list or a map copies it; the final
+            // conversion of the result to a tree reads nothing more
+            if (java.util.Collection.class.isAssignableFrom(targetType)
+                    || java.util.Map.class.isAssignableFrom(targetType)) {
+                counter.count(nodesOf(source, counter.remaining() + 1));
+            }
+            return delegate.map(source, targetType, configuration);
+        }
+
+        @Override
+        public <T> T map(Object source, com.jayway.jsonpath.TypeRef<T> targetType,
+                Configuration configuration) {
+            counter.count(nodesOf(source, counter.remaining() + 1));
+            return delegate.map(source, targetType, configuration);
+        }
+
+        /**
+         * The nodes of {@code source}, itself included, counted up to {@code cap}: the count
+         * stops there, so charging a large value costs no more than the limit it passes.
+         */
+        static long nodesOf(Object source, long cap) {
+            if (!(source instanceof JsonNode root)) {
+                return 1;
+            }
+            long nodes = 0;
+            java.util.ArrayDeque<JsonNode> pending = new java.util.ArrayDeque<>();
+            pending.push(root);
+            while (!pending.isEmpty() && nodes < cap) {
+                JsonNode node = pending.pop();
+                nodes++;
+                if (node.isContainer()) {
+                    for (JsonNode child : node) {
+                        pending.push(child);
+                    }
+                }
+            }
+            return nodes;
+        }
+    }
+
+    /**
+     * The functions of a mapping that take a path argument, such as
+     * {@code $.a.concat($.b)}: Jayway evaluates such an argument over a serialized copy of the
+     * whole document, outside the counters of the JSON provider, once per argument, and once
+     * per element when a wildcard, a filter or a scan comes before the function (#1462).
+     *
+     * @param pathArguments the path arguments of the functions the mapping calls once
+     * @param perElement whether a function with a path argument comes after a wildcard, a
+     *        filter or a scan
+     */
+    record FunctionArguments(int pathArguments, boolean perElement, boolean appends) {
+
+        FunctionArguments(int pathArguments, boolean perElement) {
+            this(pathArguments, perElement, false);
+        }
+
+        /**
+         * Reads the functions of {@code mapping} from its compiled path, whatever its spelling
+         * (a dot or none before the function, a slice, a union, quotes in a regex literal): a
+         * function is evaluated once per element when a token before it is not definite.
+         * Functions in the arguments of a function are read too.
+         */
+        static FunctionArguments of(String mapping) {
+            com.jayway.jsonpath.internal.Path path;
+            try {
+                path = com.jayway.jsonpath.internal.path.PathCompiler.compile(mapping);
+            } catch (RuntimeException e) {
+                // The read fails the same way, and reads nothing
+                return new FunctionArguments(0, false);
+            }
+            int[] pathArguments = {0};
+            boolean[] perElement = {false};
+            walk(path, pathArguments, perElement, 0);
+            // A deep scan does not always show in the tokens ($..id.concat(...) compiles to the
+            // root and the function), and an indefinite path may apply the function per element:
+            // both are refused when a function takes a path argument. The text test also matches
+            // ".." inside a quoted literal, which refuses a definite mapping: the safe side
+            if (pathArguments[0] > 0 && (!path.isDefinite() || mapping.contains(".."))) {
+                perElement[0] = true;
+            }
+            // append adds to the array it is called on, in the document read
+            return new FunctionArguments(pathArguments[0], perElement[0],
+                    path.toString().contains(".append("));
+        }
+
+        private static void walk(com.jayway.jsonpath.internal.Path path, int[] pathArguments,
+                boolean[] perElement, int depth) {
+            if (!(path instanceof com.jayway.jsonpath.internal.path.CompiledPath compiled)
+                    || depth > 32) {
+                return;
+            }
+            boolean definite = true;
+            for (com.jayway.jsonpath.internal.path.PathToken token = compiled.getRoot();
+                    token != null; token = token.getNext()) {
+                if (token instanceof com.jayway.jsonpath.internal.path.FunctionPathToken f
+                        && f.getParameters() != null) {
+                    int paths = 0;
+                    for (com.jayway.jsonpath.internal.function.Parameter parameter
+                            : f.getParameters()) {
+                        if (parameter.getType()
+                                == com.jayway.jsonpath.internal.function.ParamType.PATH) {
+                            paths++;
+                            walk(parameter.getPath(), pathArguments, perElement, depth + 1);
+                        }
+                    }
+                    if (paths > 0 && !definite) {
+                        perElement[0] = true;
+                    }
+                    pathArguments[0] += paths;
+                }
+                definite &= token.isTokenDefinite();
+            }
         }
     }
 
