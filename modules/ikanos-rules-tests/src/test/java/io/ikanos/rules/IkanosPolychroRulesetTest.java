@@ -3357,7 +3357,7 @@ public class IkanosPolychroRulesetTest {
         LintResult result = lintFixture(CODE_MODE_VIOLATIONS);
         String output = result.output();
         // Not read-status, drop-table, page-oncall, probe, hidden, nor the tool of reports
-        assertEquals(3, findings(result, "ikanos-code-mode-tool-hints"), output);
+        assertEquals(4, findings(result, "ikanos-code-mode-tool-hints"), output);
         assertTrue(output.lines().allMatch(line -> !line.contains("ikanos-code-mode-tool-hints")
             || line.contains("  warn  ")), output);
         assertTrue(output.contains("MCP tool 'purge-cache' of code mode adapter 'ops' says"
@@ -3366,6 +3366,9 @@ public class IkanosPolychroRulesetTest {
             "$.capability.exposes[0].tools.restart-service");
         assertReportsAt(CODE_MODE_VIOLATIONS, "ikanos-code-mode-tool-hints",
             "$.capability.exposes[0].tools.rotate-keys");
+        // Calls through flows that never ask for input: still offered, so still reported
+        assertReportsAt(CODE_MODE_VIOLATIONS, "ikanos-code-mode-tool-hints",
+            "$.capability.exposes[0].tools.clean-up-keys");
     }
 
     @Test
