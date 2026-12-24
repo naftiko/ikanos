@@ -15,6 +15,7 @@ package io.ikanos.engine.events;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -79,6 +80,10 @@ class ScheduleTriggerIntegrationTest {
     private Capability capability;
     /** Whether the capability declares nothing of MCP Events but the schedule. */
     private boolean scheduleOnly;
+    /** Whether the capability declares no MCP Events at all: neither the schedule nor an event. */
+    private boolean noEvents;
+    /** The capability's title, which its schedule state is kept under. */
+    private String title = "Finance";
     private int upstreamPort;
     private int controlPort;
 
@@ -131,7 +136,7 @@ class ScheduleTriggerIntegrationTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  title: Finance
+                  title: %s
                   description: Reconciles the ledger on a schedule
                 capability:
                   consumes:
@@ -177,9 +182,19 @@ class ScheduleTriggerIntegrationTest {
                       address: localhost
                       port: %d
                 %s
-                """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, controlPort,
-                durability);
-        if (scheduleOnly) {
+                """.formatted(VersionHelper.getSchemaVersion(), title, upstreamPort,
+                controlPort, durability);
+        if (noEvents) {
+            String on = """
+                          on:
+                            schedule:
+                              everyMs: 3600000
+                            with: { day: "$.data.scheduledAt" }
+                """;
+            assertTrue(yaml.contains(on), yaml);
+            yaml = yaml.replace(on, "");
+        }
+        if (scheduleOnly || noEvents) {
             String contract = """
                           events:
                             reconciliation-done:
@@ -369,6 +384,83 @@ class ScheduleTriggerIntegrationTest {
 
         await(() -> reconciled.size() == 1, "the run reaching the ledger");
         assertEquals(1, schedule().path("fired").asInt());
+    }
+
+    // ── The schedule state of a capability, and of another on the same store (#1566) ──
+
+    /** The schedule entries the store keeps, whatever the capability: read with the store closed. */
+    private List<String> storedScheduleEntries() throws Exception {
+        try (io.ikanos.durable.store.Stores stores = io.ikanos.durable.store.StoreProvider
+                .find("h2").orElseThrow().open(java.util.Map.of("path",
+                        folder.resolve("store").toString()))) {
+            List<String> ids = new ArrayList<>();
+            for (String name : List.of(SourceCheckpoints.NAME, SourceCheckpoints.PAUSED_NAME)) {
+                stores.subscriptions().list(name).forEach(entry -> ids.add(entry.id()));
+            }
+            return ids;
+        }
+    }
+
+    private void stopCapability() throws Exception {
+        capability.stop();
+        capability = null;
+    }
+
+    @Test
+    void capabilityLoadedWithoutEventsShouldRemoveItsScheduleStateSoTheScheduleStartsAgainFromNow()
+            throws Exception {
+        start(local());
+        String cursor = awaitCursor();
+        act("pause", 200);
+        stopCapability();
+        assertEquals(2, storedScheduleEntries().size());
+
+        // The next version declares no MCP Events: no runtime, and still the state is removed
+        noEvents = true;
+        start(local());
+        assertNull(capability.getEvents());
+        stopCapability();
+        assertEquals(List.of(), storedScheduleEntries());
+
+        // The schedule is declared again: it starts from now, not paused
+        noEvents = false;
+        Thread.sleep(5);
+        start(local());
+        String restarted = awaitCursor();
+
+        assertTrue(Instant.parse(restarted).isAfter(Instant.parse(cursor)),
+                restarted + " after " + cursor);
+        assertFalse(schedule().path("paused").asBoolean(true));
+    }
+
+    @Test
+    void anotherCapabilityOnTheSameStoreShouldLeaveTheScheduleStateOfThisOne() throws Exception {
+        start(local());
+        String cursor = awaitCursor();
+        act("pause", 200);
+        stopCapability();
+        List<String> entries = storedScheduleEntries();
+
+        // Another capability, on the same store, which declares no MCP Events
+        title = "Treasury";
+        noEvents = true;
+        start(local());
+        stopCapability();
+        assertEquals(entries, storedScheduleEntries());
+
+        // And one that declares the same flow's schedule: it has its own state
+        noEvents = false;
+        start(local());
+        awaitCursor();
+        assertFalse(schedule().path("paused").asBoolean(true));
+        // Its purge removes nothing of the first capability's
+        assertEquals(0, capability.getEvents().purge().path("schedules").asInt(-1));
+        stopCapability();
+
+        title = "Finance";
+        start(local());
+        assertEquals(cursor, awaitCursor());
+        assertTrue(schedule().path("paused").asBoolean(false));
     }
 
     @Test
