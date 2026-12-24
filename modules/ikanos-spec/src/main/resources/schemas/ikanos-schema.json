@@ -5764,9 +5764,87 @@
       },
       "additionalProperties": false
     },
+    "Schedule": {
+      "type": "object",
+      "description": "Starts the flow on a clock: at the times a five-field `cron` gives in `timezone`, or every `everyMs` milliseconds. One replica fires each scheduled time, and the last one fired is kept in the durability store under `local` and `distributed`, so a restart or another replica goes on from it and `catchUp` decides what the times missed meanwhile do. Under `none` and `memory` each replica fires on its own and a restart starts from now. A scheduled time fires once: its event ID, `namespace.flow@scheduledAt`, is the idempotency key, kept by the engine for longer than `maxCatchUp` periods. A schedule first loaded starts from now, and so does one whose `cron`, `everyMs` or `timezone` changed, without catching up.\n\n**Example**:\n```yaml\non:\n  schedule:\n    cron: \"0 2 * * *\"\n    timezone: Europe/Paris\n  with: { day: \"$.data.scheduledAt\" }\n```",
+      "properties": {
+        "cron": {
+          "type": "string",
+          "pattern": "^\\s*\\S+(\\s+\\S+){4}\\s*$",
+          "description": "A cron expression of five fields: minute (0-59), hour (0-23), day of month (1-31), month (1-12 or `JAN`-`DEC`) and day of week (0-7 or `SUN`-`SAT`, 0 and 7 are Sunday). A field is `*`, a value, a range (`1-5`), a list (`1,15`) or a step (`*/15`, `8-18/2`). When both the day of month and the day of week are restricted, a day that matches either fires. No seconds field, no macro (`@daily`) and no `?`, `L`, `W` or `#`."
+        },
+        "everyMs": {
+          "type": "integer",
+          "minimum": 60000,
+          "description": "A fixed period in milliseconds, at least one minute, counted from `startAt`, or from the moment the schedule is first loaded. It ignores daylight saving."
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "default": "UTC",
+          "description": "The IANA time zone the `cron` is read in, such as `Europe/Paris`. A local time that a daylight-saving change skips fires at the first valid instant after it; one that it repeats fires once, on its first occurrence, so a schedule of several times an hour pauses for the repeated hour: use `UTC` or `everyMs` for an even cadence."
+        },
+        "startAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "No time before this RFC 3339 instant fires. With `everyMs`, the period is counted from it."
+        },
+        "endAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "No time after this RFC 3339 instant fires."
+        },
+        "overlap": {
+          "type": "string",
+          "enum": [
+            "skip",
+            "queue",
+            "allow"
+          ],
+          "default": "skip",
+          "description": "What a scheduled time does while a run of the flow is still going: it is not started, counted and logged (`skip`); it starts when the run ends, one time waiting at most and the later ones skipped (`queue`); or it starts beside it (`allow`). Exact for journaled executions; under durability `none`, each replica knows its own runs only."
+        },
+        "catchUp": {
+          "type": "string",
+          "enum": [
+            "none",
+            "one",
+            "all"
+          ],
+          "default": "one",
+          "description": "What the scheduled times missed while no replica ran the schedule, or while it was paused, do: nothing (`none`); one firing for the latest, with the number of the others in `data.missed` (`one`); or one firing each, the oldest first, the latest `maxCatchUp` at most (`all`). Each still follows `overlap`: with `all`, declare `queue` to run them one after another or `allow` to run them together. Needs durability `local` or `distributed`: otherwise a restart starts from now."
+        },
+        "maxCatchUp": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 100,
+          "description": "The most missed times `catchUp: all` fires: older ones are dropped and counted."
+        },
+        "jitterMs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Delays each firing by up to this many milliseconds, an amount that depends on the scheduled time, so that many schedules of the same time do not start together. With `everyMs`, less than the period."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "cron"
+          ]
+        },
+        {
+          "required": [
+            "everyMs"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
     "FlowTrigger": {
       "type": "object",
-      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. With `ordered`, the executions of one key run one at a time. A stateful trigger keeps events across one execution, with one of `correlate`, `window`, `debounce` and `throttle`; its state is kept in the durability store, so it needs `memory`, `local` or `distributed` (`local` to keep it across a restart), and a correlation and a window are bounded by `maxEvents`.\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
+      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. With `ordered`, the executions of one key run one at a time. A stateful trigger keeps events across one execution, with one of `correlate`, `window`, `debounce` and `throttle`; its state is kept in the durability store, so it needs `memory`, `local` or `distributed` (`local` to keep it across a restart), and a correlation and a window are bounded by `maxEvents`. With `schedule` instead of `event` or `events`, the flow starts on a clock: each scheduled time is an event named `namespace.flow.schedule`, with `data.scheduledAt`, `data.previousScheduledAt`, `data.missed` and `data.manual`; `when`, `with` and `key` read it as any other, and `keyTtlMs`, `ordered` and the stateful options are not allowed beside it.\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
       "properties": {
         "event": {
           "type": "string",
@@ -5782,6 +5860,9 @@
           "minItems": 2,
           "uniqueItems": true,
           "description": "The triggering events, when several start the flow."
+        },
+        "schedule": {
+          "$ref": "#/$defs/Schedule"
         },
         "when": {
           "type": "string",
@@ -5908,6 +5989,24 @@
           "maxEvents"
         ]
       },
+      "dependentSchemas": {
+        "schedule": {
+          "properties": {
+            "keyTtlMs": false,
+            "ordered": false,
+            "correlate": false,
+            "complete": false,
+            "withinMs": false,
+            "onTimeout": false,
+            "window": false,
+            "groupBy": false,
+            "debounce": false,
+            "throttle": false,
+            "maxEvents": false,
+            "onOverflow": false
+          }
+        }
+      },
       "oneOf": [
         {
           "required": [
@@ -5917,6 +6016,11 @@
         {
           "required": [
             "events"
+          ]
+        },
+        {
+          "required": [
+            "schedule"
           ]
         }
       ],

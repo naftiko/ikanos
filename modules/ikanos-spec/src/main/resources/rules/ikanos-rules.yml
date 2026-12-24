@@ -3208,3 +3208,124 @@ rules:
       function: events
       functionOptions:
         check: event-ordered-redundant
+
+  ikanos-schedule-one-form:
+    message: "{{error}}"
+    description: >
+      A schedule (`on.schedule`) declares exactly one form, `cron` or
+      `everyMs`, and a flow starts on a schedule or on events (`event`,
+      `events`), not both. To do both, start a second flow on the events, or
+      emit an event from the scheduled flow.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-one-form
+
+  ikanos-schedule-cron-valid:
+    message: "{{error}}"
+    description: >
+      A schedule's `cron` has five fields (minute, hour, day of month, month,
+      day of week), each `*`, a value, a range, a list or a step: no seconds
+      field, no macro such as `@daily`, and none of `?`, `L`, `W` and `#`. Its
+      `timezone` is an IANA zone such as `Europe/Paris`. The engine refuses
+      another when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-cron-valid
+
+  ikanos-schedule-min-period:
+    message: "{{error}}"
+    description: >
+      A schedule fires once a minute at most: `everyMs` is at least 60000.
+      For a faster cadence, poll an event source (`delivery.type: poll`).
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-min-period
+
+  ikanos-schedule-inputs-bound:
+    message: "{{error}}"
+    description: >
+      A schedule has no caller to give the flow its inputs: every required
+      input is bound by `on.with` from the firing (such as
+      `$.data.scheduledAt`) or has a default. Otherwise the schedule could
+      never start the flow, and the engine refuses the capability.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-inputs-bound
+
+  ikanos-schedule-no-stateful-options:
+    message: "{{error}}"
+    description: >
+      `correlate`, `window`, `debounce` and `throttle` collect events, with
+      their fields (`complete`, `withinMs`, `onTimeout`, `groupBy`,
+      `maxEvents`, `onOverflow`), and `keyTtlMs` and `ordered` read an event
+      source: none applies to a schedule, whose firings the engine keys and
+      keeps itself.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-no-stateful-options
+
+  ikanos-schedule-needs-durability:
+    message: "{{error}}"
+    description: >
+      Under durability mode `none` or `memory`, each replica fires the
+      schedule on its own, and a restart starts from now: the times missed
+      meanwhile are forgotten, whatever `catchUp` says. Declare `local` to
+      fire once and catch up after a restart, or `distributed` for several
+      replicas.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-needs-durability
+
+  ikanos-schedule-replay-idempotent:
+    message: "{{error}}"
+    description: >
+      With `catchUp: all` a flow runs once per missed time after downtime,
+      and with `overlap: allow` its runs overlap. A call that is neither safe
+      nor idempotent (a `POST` or `PATCH`, or a flow whose `semantics` say so)
+      then repeats its effect. Make the call idempotent, or declare
+      `semantics.idempotent` on the scheduled flow once it is.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-replay-idempotent
+
+  ikanos-schedule-has-effect:
+    message: "{{error}}"
+    description: >
+      A scheduled flow has no caller to return its result to. One that emits
+      no event and makes only safe calls leaves nothing behind: emit an event
+      with what it found, or call the operation that acts on it.
+    severity: info
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedule-has-effect

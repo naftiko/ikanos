@@ -3464,6 +3464,72 @@ public class IkanosPolychroRulesetTest {
             output);
     }
 
+    // ── Schedules (on.schedule) ──
+
+    private static final String SCHEDULES_VIOLATIONS = "rules/polychro-schedules-violations.yaml";
+
+    @Test
+    public void scheduleOneFormRuleShouldFireOnBothFormsNoFormAndAScheduleBesideAnEvent() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-one-form", List.of(
+            FLOWS + "both-forms.on.schedule", FLOWS + "no-form.on.schedule",
+            FLOWS + "beside-event.on.event"));
+    }
+
+    @Test
+    public void scheduleCronValidRuleShouldFireOnACronAndAZoneTheEngineDoesNotRead() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-cron-valid", List.of(
+            FLOWS + "bad-cron.on.schedule.cron", FLOWS + "bad-cron.on.schedule.timezone",
+            FLOWS + "six-fields.on.schedule.cron", FLOWS + "never-comes.on.schedule.cron",
+            FLOWS + "wrong-case.on.schedule.timezone",
+            FLOWS + "wrong-case-link.on.schedule.timezone"));
+    }
+
+    @Test
+    public void scheduleMinPeriodRuleShouldFireOnAPeriodUnderAMinute() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-min-period", List.of(
+            FLOWS + "too-often.on.schedule.everyMs"));
+    }
+
+    @Test
+    public void scheduleInputsBoundRuleShouldFireOnARequiredInputWithoutBindingOrDefault() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-inputs-bound", List.of(
+            FLOWS + "unbound.on"));
+    }
+
+    @Test
+    public void scheduleNoStatefulOptionsRuleShouldFireOnTheOptionsOnlyEventsRead() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-no-stateful-options", List.of(
+            FLOWS + "stateful.on.debounce", FLOWS + "stateful.on.keyTtlMs",
+            FLOWS + "stateful.on.maxEvents"));
+    }
+
+    @Test
+    public void scheduleNeedsDurabilityRuleShouldWarnOnEachScheduleUnderNone() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-needs-durability", Stream.of(
+            "both-forms", "no-form", "beside-event", "bad-cron", "six-fields", "never-comes",
+            "wrong-case", "wrong-case-link", "too-often", "unbound", "stateful", "replays", "idle")
+            .map(flow -> FLOWS + flow + ".on.schedule").toList());
+    }
+
+    @Test
+    public void scheduleReplayIdempotentRuleShouldWarnOnAPostThatCatchUpAllRepeats() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-replay-idempotent", List.of(
+            FLOWS + "replays.steps[0].what"));
+    }
+
+    @Test
+    public void scheduleHasEffectRuleShouldTellOfAScheduledFlowThatOnlyReads() {
+        assertFiresOn(SCHEDULES_VIOLATIONS, "ikanos-schedule-has-effect", List.of(
+            FLOWS + "idle.steps"));
+    }
+
+    @Test
+    public void scheduleRulesShouldNotFireOnTheCompliantFixture() {
+        String output = lintFixtureAtSeverity("rules/polychro-schedules-compliant.yaml", "info")
+            .output();
+        assertFalse(output.contains("ikanos-schedule-"), output);
+    }
+
     /**
      * Lint a fixture file under {@code src/test/resources/}, failing on findings at
      * {@code severity} or above.
