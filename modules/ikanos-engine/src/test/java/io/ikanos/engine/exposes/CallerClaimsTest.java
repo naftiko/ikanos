@@ -71,6 +71,29 @@ class CallerClaimsTest {
     }
 
     @Test
+    void ofClaimsShouldTreatAClaimWithANullValueAsAbsent() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "alice");
+        claims.put("tenant", null);
+
+        Map<String, Object> root = CallerClaims.of(claims);
+
+        assertEquals("alice", CallerClaims.claim(root, "sub"));
+        assertNull(CallerClaims.claim(root, "tenant"));
+        assertEquals(Map.of("sub", "alice"), ((CallerRoot) root).validatedClaims());
+    }
+
+    @Test
+    void ofShouldTreatAJsonNullClaimOfAValidatedTokenAsAbsent() throws Exception {
+        Map<String, Object> root = rootOf(
+                JWTClaimsSet.parse("{\"sub\":\"alice\",\"tenant\":null}"));
+
+        assertEquals("alice", CallerClaims.claim(root, "sub"));
+        assertNull(CallerClaims.claim(root, "tenant"));
+        assertFalse(((CallerRoot) root).validatedClaims().containsKey("tenant"));
+    }
+
+    @Test
     void ofClaimsShouldReturnACallerRoot() {
         assertInstanceOf(CallerRoot.class, CallerClaims.of(Map.of("sub", "alice")));
     }

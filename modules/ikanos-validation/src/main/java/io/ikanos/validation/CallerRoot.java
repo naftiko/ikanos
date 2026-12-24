@@ -14,6 +14,7 @@
 package io.ikanos.validation;
 
 import java.util.AbstractMap;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -39,11 +40,23 @@ public final class CallerRoot extends AbstractMap<String, Object> {
     /**
      * @param content the root's entries, such as {@code claims}; copied, never changed
      * @param validatedClaims the claims as the token carries them, which {@link #validatedClaims}
-     *        returns, or {@code null}
+     *        returns, or {@code null}. A claim whose name or value is {@code null}, such as a
+     *        JSON {@code null} in the token, is left out: it counts as absent (#1556)
      */
     public CallerRoot(Map<String, Object> content, Map<String, Object> validatedClaims) {
-        this.content = Map.copyOf(content);
-        this.validatedClaims = validatedClaims == null ? null : Map.copyOf(validatedClaims);
+        this.content = withoutNulls(content);
+        this.validatedClaims = validatedClaims == null ? null : withoutNulls(validatedClaims);
+    }
+
+    /** An unmodifiable copy of {@code entries}, less those of a {@code null} key or value. */
+    private static Map<String, Object> withoutNulls(Map<String, Object> entries) {
+        Map<String, Object> kept = new HashMap<>();
+        entries.forEach((key, value) -> {
+            if (key != null && value != null) {
+                kept.put(key, value);
+            }
+        });
+        return Map.copyOf(kept);
     }
 
     /**
