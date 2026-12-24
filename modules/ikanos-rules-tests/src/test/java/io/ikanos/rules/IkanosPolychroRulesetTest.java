@@ -2035,6 +2035,38 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void s3NoInlineCredentialsRuleShouldFireForLiteralKeysOnly() {
+        LintResult result = lintFixture("rules/polychro-s3-credentials-violations.yaml");
+        assertEquals(2, findings(result, "ikanos-s3-no-inline-credentials"),
+            "Expected ikanos-s3-no-inline-credentials on the literal accessKeyId and"
+                + " secretAccessKey, and none on the bound keys.\n" + result.output());
+    }
+
+    @Test
+    public void elicitSafetyRuleShouldCountAnS3PutAsUnsafeAndAnS3HeadAsSafe() {
+        // The put flow fires; the flow that reads the metadata before asking does not.
+        LintResult result = lintFixture("rules/polychro-durability-s3-write-elicit.yaml");
+        assertEquals(1, findings(result, "ikanos-elicit-after-unsafe-requires-durability"),
+            "Expected one replay finding, on the question after the S3 put."
+                + System.lineSeparator() + result.output());
+        assertTrue(result.output().lines().anyMatch(line -> line.contains("save-then-confirm")
+                && line.contains("ikanos-elicit-after-unsafe-requires-durability")),
+            result.output());
+    }
+
+    @Test
+    public void flowCallSemanticsRuleShouldReadS3ActionsAsTheirHttpMethods() {
+        // get, head, list and presignGet are safe; put and delete idempotent; presignPut neither.
+        LintResult result = lintFixtureAtSeverity("rules/polychro-s3-flow-semantics.yaml", "warn");
+        List<String> lines = result.output().lines()
+            .filter(line -> line.contains("ikanos-flow-call-semantics-conservative")).toList();
+        assertEquals(2, lines.size(), "Expected findings on the two upload-link flows only.\n"
+            + result.output());
+        assertTrue(lines.stream().allMatch(line -> line.contains("upload-link")),
+            result.output());
+    }
+
+    @Test
     public void sqlStatementReadOnlyRuleShouldAcceptAParenthesizedSelect() {
         LintResult result = lintFixture("rules/polychro-sql-credentials-violations.yaml");
         assertEquals(0, findings(result, "ikanos-sql-statement-read-only"),

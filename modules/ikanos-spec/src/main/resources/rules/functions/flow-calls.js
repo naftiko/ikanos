@@ -16,7 +16,11 @@
  *                  conjunction of its own declaration and those of every target
  *                  it calls: another flow (its effective semantics), a consumed
  *                  MCP tool (its local `hints`), or a consumed HTTP operation
- *                  (its method, per RFC 9110). A target without a declaration
+ *                  (its method, per RFC 9110), or a consumed S3 operation (the
+ *                  method its action stands for: `get`, `list` and
+ *                  `presignGet` GET, `head` HEAD, `put` PUT, `delete`
+ *                  DELETE, `presignPut` POST, since it hands out a
+ *                  write). A target without a declaration
  *                  counts as neither safe nor idempotent. A target in an
  *                  imported consumes namespace (`import:` / `as:`) is skipped:
  *                  its operations live in another document, out of reach of a
@@ -33,6 +37,11 @@
  */
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+// The HTTP method each action of a consumed S3 operation stands for (#1550)
+const S3_ACTION_METHODS = {
+  get: "GET", head: "HEAD", list: "GET", presignGet: "GET",
+  put: "PUT", delete: "DELETE", presignPut: "POST",
+};
 
 export default function flowCalls(targetVal, options) {
   if (!targetVal || typeof targetVal !== "object") {
@@ -178,6 +187,15 @@ function buildModel(capability) {
       for (const t of entries(consumed.tools)) {
         mcpTools.set(consumed.namespace + "." + t.key,
           t.value && typeof t.value.hints === "object" ? t.value.hints : null);
+      }
+    } else if (consumed.type === "s3") {
+      for (const r of entries(consumed.resources)) {
+        for (const o of entries(r.value && r.value.operations)) {
+          const op = o.value;
+          if (op && Object.hasOwn(S3_ACTION_METHODS, op.action)) {
+            httpOperations.set(consumed.namespace + "." + o.key, S3_ACTION_METHODS[op.action]);
+          }
+        }
       }
     } else if (consumed.type === "http") {
       for (const r of entries(consumed.resources)) {

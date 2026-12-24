@@ -1,0 +1,88 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Flow semantics over S3 operations
+  description: >-
+    Mixed fixture: flows declare semantics over S3 operations. A safe flow that
+    lists and reads objects and signs a download URL, and an idempotent flow
+    that puts and deletes objects, are consistent. A safe flow that signs an
+    upload URL, and an idempotent one that does the same, are not: presignPut
+    hands out a write and stands for POST.
+    MUST FIRE ikanos-flow-call-semantics-conservative twice, on
+    upload-link-safe and upload-link-idempotent.
+capability:
+  consumes:
+  - type: s3
+    namespace: docs
+    description: Customer documents.
+    bucket: "{{DOCS_BUCKET}}"
+    region: eu-west-3
+    authentication:
+      type: awsCredentialChain
+    resources:
+      document:
+        key: "{{file}}"
+        operations:
+          read-document: { action: get, description: Reads one document. }
+          describe-document: { action: head, description: Reads its metadata. }
+          save-document:
+            action: put
+            description: Writes one document.
+            body: "{{text}}"
+          delete-document: { action: delete, description: Deletes one document. }
+          download-link: { action: presignGet, description: Signs a download URL. }
+          upload-link: { action: presignPut, description: Signs an upload URL. }
+      all-documents:
+        key: ""
+        operations:
+          list-documents: { action: list, description: Lists the documents. }
+  aggregates:
+  - title: document flows
+    namespace: documents
+    flows:
+      read-safe:
+        description: Lists, reads and links documents
+        semantics: { safe: true, idempotent: true }
+        inputParameters:
+          file: { type: string, description: File name }
+        steps:
+          - { name: list, type: call, what: docs.list-documents }
+          - { name: read, type: call, what: docs.read-document, with: { file: documents.file } }
+          - { name: head, type: call, what: docs.describe-document, with: { file: documents.file } }
+          - { name: link, type: call, what: docs.download-link, with: { file: documents.file } }
+      write-idempotent:
+        description: Puts then deletes a document
+        semantics: { idempotent: true }
+        inputParameters:
+          file: { type: string, description: File name }
+          text: { type: string, description: Text }
+        steps:
+          - name: save
+            type: call
+            what: docs.save-document
+            with: { file: documents.file, text: documents.text }
+          - { name: delete, type: call, what: docs.delete-document, with: { file: documents.file } }
+      upload-link-safe:
+        description: Signs an upload URL
+        semantics: { safe: true }
+        inputParameters:
+          file: { type: string, description: File name }
+        call: docs.upload-link
+        with: { file: "{{file}}" }
+      upload-link-idempotent:
+        description: Signs an upload URL
+        semantics: { idempotent: true }
+        inputParameters:
+          file: { type: string, description: File name }
+        call: docs.upload-link
+        with: { file: "{{file}}" }
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9318
+    namespace: documents-mcp
+    description: Document tools
+    tools:
+      read-safe: { description: Read, ref: documents.read-safe }
+      write-idempotent: { description: Write, ref: documents.write-idempotent }
+      upload-link-safe: { description: Upload link, ref: documents.upload-link-safe }
+      upload-link-idempotent: { description: Upload link, ref: documents.upload-link-idempotent }

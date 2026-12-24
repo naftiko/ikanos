@@ -37,6 +37,9 @@
             "$ref": "#/$defs/ConsumesSmithy"
           },
           {
+            "$ref": "#/$defs/ConsumesS3"
+          },
+          {
             "$ref": "#/$defs/ConsumesOas"
           },
           {
@@ -45,7 +48,7 @@
         ]
       },
       "minItems": 1,
-      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), `ConsumesOas` (`type: oas`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
+      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), `ConsumesS3` (`type: s3`), `ConsumesOas` (`type: oas`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
     },
     "exposes": {
       "type": "array",
@@ -1289,7 +1292,7 @@
         },
         "consumes": {
           "type": "array",
-          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy` or `ConsumesOas` entries, or `ImportEntry` references to a shared consumes file.",
+          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy`, `ConsumesS3` or `ConsumesOas` entries, or `ImportEntry` references to a shared consumes file.",
           "items": {
             "oneOf": [
               {
@@ -1309,6 +1312,9 @@
               },
               {
                 "$ref": "#/$defs/ConsumesSmithy"
+              },
+              {
+                "$ref": "#/$defs/ConsumesS3"
               },
               {
                 "$ref": "#/$defs/ConsumesOas"
@@ -7132,6 +7138,472 @@
         "operation"
       ],
       "additionalProperties": false
+    },
+    "ConsumesS3": {
+      "type": "object",
+      "description": "Object store adapter (`type: s3`): one bucket of AWS S3 or of a service that speaks the S3 API (MinIO, Ceph RGW, Cloudflare R2, Backblaze B2, Wasabi, Google Cloud Storage interoperability). Declares the objects a capability may reach, keyed by resource name, and the operations on them, callable exactly like a consumed HTTP operation (`namespace.operation`).\n\n**When to use** \u2014 Read, write, list or delete files in an object store, or hand a browser a presigned URL so a large file goes to the store directly.\n**Execution model** \u2014 Every request is signed with AWS Signature Version 4, and only the operations every S3-compatible service supports are used (no S3 Express, Object Lambda or AWS-specific headers, and no checksum trailers or `aws-chunked` bodies). Object bodies are held in memory, up to `maxSize`. `bucket`, `region`, `endpoint` and the credentials are resolved once at load time from `binds`, never from call parameters. Ikanos runs it with the optional `ikanos-client-s3` module (in the image, the `/app/lib` extension directory).\n**See also** \u2014 `ConsumesHttp`, `ConsumedS3Operation`.",
+      "properties": {
+        "namespace": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "Unique adapter identifier (kebab-case). Used as the call target, `namespace.operation`."
+        },
+        "type": {
+          "type": "string",
+          "const": "s3"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human- and agent-readable description of this bucket."
+        },
+        "bucket": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Bucket name, such as `acme-uploads`, or a placeholder resolved once from `binds` (`{{UPLOADS_BUCKET}}`)."
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Region signed into every request and, without `endpoint`, the AWS region of the bucket, such as `eu-west-3`. An S3-compatible service takes the region it is configured with (`us-east-1` for MinIO by default, `auto` for Cloudflare R2). Placeholders are resolved from `binds`."
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base URL of an S3-compatible service, such as `https://minio.internal:9000` or `https://<account>.r2.cloudflarestorage.com`, or a placeholder resolved from `binds`; it must be an absolute `http` or `https` URI with a host. Default: the AWS endpoint of `region` (`https://s3.<region>.amazonaws.com`)."
+        },
+        "pathStyle": {
+          "type": "boolean",
+          "default": false,
+          "description": "`true`: the bucket goes in the path (`https://host/bucket/key`), which many S3-compatible services require, MinIO among them. `false` (default): virtual-hosted style, the bucket in the host name (`https://bucket.host/key`), as AWS expects."
+        },
+        "maxSize": {
+          "$ref": "#/$defs/BinarySize",
+          "default": "10MiB",
+          "description": "Largest object a `get` reads or a `put` sends: object bodies are held in memory. A larger object fails the call. Default: `10MiB`. Move larger files with `presignGet` and `presignPut`."
+        },
+        "authentication": {
+          "$ref": "#/$defs/S3Authentication"
+        },
+        "resources": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedS3Resource"
+          },
+          "minProperties": 1,
+          "description": "Objects and key prefixes of the bucket, keyed by resource name."
+        }
+      },
+      "required": [
+        "namespace",
+        "type",
+        "bucket",
+        "region",
+        "resources"
+      ],
+      "additionalProperties": false
+    },
+    "S3Authentication": {
+      "description": "Credential of a `ConsumesS3`. `awsSigV4` signs with static keys, which every S3-compatible service accepts; `awsCredentialChain` takes them from where the engine runs, through the standard AWS credential chain. Without `authentication`, requests are sent unsigned (anonymous), for a public bucket; `presignGet` and `presignPut` then fail to load.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/S3AwsSigV4"
+        },
+        {
+          "$ref": "#/$defs/AwsCredentialChain"
+        }
+      ]
+    },
+    "S3AwsSigV4": {
+      "type": "object",
+      "description": "Static AWS Signature Version 4 keys of a `ConsumesS3`. The region is the entry's `region` and the service is `s3`, so neither is set here. Bind the keys from secrets (`{{secrets.S3_SECRET_ACCESS_KEY}}`); never hardcode them.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "awsSigV4"
+        },
+        "accessKeyId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Access key ID. Bind it from secrets."
+        },
+        "secretAccessKey": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Secret access key. Bind it from secrets; never hardcode it."
+        },
+        "sessionToken": {
+          "type": "string",
+          "description": "Session token of temporary credentials (AWS STS). Bind it from secrets."
+        }
+      },
+      "required": [
+        "type",
+        "accessKeyId",
+        "secretAccessKey"
+      ],
+      "additionalProperties": false
+    },
+    "AwsCredentialChain": {
+      "type": "object",
+      "description": "The standard AWS credential chain, read where the engine runs: Java system properties, the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` environment variables, web identity (an EKS service account, `AWS_WEB_IDENTITY_TOKEN_FILE`), the shared credentials and config files (`AWS_PROFILE`), ECS container credentials, then the EC2 instance metadata service. Temporary credentials are refreshed before they expire. Only for `ConsumesS3`.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "awsCredentialChain"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedS3Resource": {
+      "type": "object",
+      "description": "An object, or a key prefix for `list`, of a `ConsumesS3`.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Human-readable title for editors and documentation. Does not affect runtime behavior."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Arbitrary string tags for filtering and discovery.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string",
+          "description": "What this object or prefix holds."
+        },
+        "key": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Object key, such as `users/{{user}}/{{file}}`; for `list`, the prefix of the keys listed, such as `users/{{user}}/` (empty for the whole bucket). A `{{name}}` placeholder takes the call parameter of the same name. A value that holds `/`, `\\` or a control character, or is `.` or `..`, is refused, so a caller names one object, never another prefix: write the levels in the key itself. The rendered key is at most 1,024 UTF-8 bytes, does not start with `/`, and is empty only for `list`."
+        },
+        "operations": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedS3Operation"
+          },
+          "minProperties": 1,
+          "description": "Operations on this object or prefix, keyed by operation name, unique across the resources of the entry."
+        }
+      },
+      "required": [
+        "key",
+        "operations"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedS3Operation": {
+      "type": "object",
+      "description": "One operation on an object or a prefix of a `ConsumesS3`. `get`, `head`, `list` and `presignGet` only read; `put`, `delete` and `presignPut` (which lets whoever holds the URL write) count as writes: a read-only MCP tool, an MCP resource, a REST operation with a safe method, or a flow with `semantics.safe: true` cannot reach them. Failures carry the nearest HTTP status: 404 for a missing object or bucket, 412 for a failed precondition, 503 when the service throttles, 502 for anything else the service refuses (access denied, a bad signature) or when it does not answer, 413 for a `put` body above `maxSize`.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Human-readable title for editors and documentation. Does not affect runtime behavior."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Arbitrary string tags for filtering and discovery.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string",
+          "description": "Used to provide *meaningful* information about the operation. Remember, in a world of agents, context is king."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "head",
+            "put",
+            "delete",
+            "list",
+            "presignGet",
+            "presignPut"
+          ],
+          "description": "`get`: the content of one object, parsed by `outputRawFormat`. `head`: its metadata, `{key, contentLength, contentType, eTag, lastModified, metadata}`. `put`: create or replace it with `body`, answering `{key, eTag, versionId}` (`versionId` on a versioned bucket only). `delete`: delete it, answering `{key}`, whether it existed or not, as S3 does. `list`: the objects whose key starts with the resource's `key`, `{objects: [{key, size, lastModified, eTag}], prefixes, truncated, nextContinuationToken}`. `presignGet` and `presignPut`: a URL that reads or writes the object without credentials until it expires, `{url, method, expiresAt, headers}`, where `headers` lists the headers the request must send (the `Content-Type` of a `presignPut` that sets `contentType`). Signing is local: a presigned URL is not checked against the bucket."
+        },
+        "maxSize": {
+          "$ref": "#/$defs/BinarySize",
+          "description": "Largest object this `get` reads or this `put` sends, replacing the entry's `maxSize`."
+        },
+        "outputRawFormat": {
+          "type": "string",
+          "enum": [
+            "json",
+            "xml",
+            "avro",
+            "protobuf",
+            "csv",
+            "tsv",
+            "psv",
+            "yaml",
+            "html",
+            "markdown",
+            "binary"
+          ],
+          "default": "binary",
+          "description": "Format of the object a `get` reads, parsed as by `ConsumedHttpOperation.outputRawFormat`. Default: `binary`, the bytes passed through with their media type. Only for `get`."
+        },
+        "outputSchema": {
+          "type": "string",
+          "description": "Format-specific schema or selector of a `get`, as on `ConsumedHttpOperation`."
+        },
+        "outputMediaType": {
+          "type": "string",
+          "description": "Media type of the object a `get` reads, as on `ConsumedHttpOperation`. Default: the object's `Content-Type`, else `application/octet-stream`."
+        },
+        "maxBinarySize": {
+          "$ref": "#/$defs/BinarySize",
+          "description": "Per-operation override of the exposing adapter's `maxBinarySize`, as on `ConsumedHttpOperation`. Only for a `binary` `get`."
+        },
+        "outputParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOutputParameter"
+          },
+          "description": "Values extracted with JsonPath from the parsed object or the JSON answer, as on `ConsumedHttpOperation`."
+        },
+        "body": {
+          "$ref": "#/$defs/S3RequestBody",
+          "description": "Content a `put` writes. Required for `put`, refused otherwise."
+        },
+        "contentType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Media type stored with the object, Mustache-rendered. On `put`, it replaces the body's own (`application/json` for `json`, `text/plain` for `text`, the `contentType` of a `binary` body). On `presignPut`, it is signed into the URL, so the upload must send that `Content-Type`. Only for `put` and `presignPut`."
+        },
+        "delimiter": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Groups the keys of a `list` that share a part up to this string, such as `/`, into `prefixes`, so a list reads one level. Only for `list`."
+        },
+        "maxKeys": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 1000,
+          "description": "Most objects and prefixes one `list` returns. Only for `list`."
+        },
+        "continuationToken": {
+          "type": "string",
+          "description": "Template of the token a `list` resumes from, such as `{{cursor}}`: the previous answer's `nextContinuationToken`. A value that renders empty starts from the beginning. Only for `list`."
+        },
+        "expiresIn": {
+          "$ref": "#/$defs/IsoDuration",
+          "not": {
+            "pattern": "^P(0+D)?(T(0+H)?(0+M)?(0+(\\.0+)?S)?)?$"
+          },
+          "default": "PT15M",
+          "description": "How long a presigned URL stays valid, as a positive ISO 8601 duration, at most `P7D` (the Signature Version 4 limit). With `awsCredentialChain`, the URL also stops working when the temporary credentials that signed it expire. Default: `PT15M`. Only for `presignGet` and `presignPut`."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "put"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "body"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "body"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "get"
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "outputRawFormat"
+                  ]
+                },
+                {
+                  "required": [
+                    "outputSchema"
+                  ]
+                },
+                {
+                  "required": [
+                    "outputMediaType"
+                  ]
+                },
+                {
+                  "required": [
+                    "maxBinarySize"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "get",
+                  "put"
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "maxSize"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "put",
+                  "presignPut"
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "contentType"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "list"
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "delimiter"
+                  ]
+                },
+                {
+                  "required": [
+                    "maxKeys"
+                  ]
+                },
+                {
+                  "required": [
+                    "continuationToken"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "presignGet",
+                  "presignPut"
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expiresIn"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "S3RequestBody": {
+      "description": "Content of a `put`, in the request body forms of a `ConsumedHttpOperation`: `json`, `text`, `xml`, `binary` (the decoded bytes of a base64 value, such as a file input's `{{report.data}}`), or a raw string sent as UTF-8 text.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RequestBodyJson"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/RequestBodyText"
+            },
+            {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "text",
+                    "xml"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/RequestBodyBinary"
+        },
+        {
+          "$ref": "#/$defs/RequestBodyRaw"
+        }
+      ]
     },
     "ConsumesOas": {
       "type": "object",
