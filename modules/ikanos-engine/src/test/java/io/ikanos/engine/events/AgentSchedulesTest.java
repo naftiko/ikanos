@@ -874,6 +874,39 @@ class AgentSchedulesTest {
     }
 
     @Test
+    void fireDueShouldWakeForTheNextScheduleWhileAnotherIsSetAside() {
+        stores.schedules().create(new StoredSchedule("sch_unreadable", FLOW, ALICE.owner(),
+                "alice", "desk", "cron", "0 * * * *", "Mars/Olympus",
+                clock.instant().plus(Duration.ofHours(1)),
+                clock.instant().plus(Duration.ofDays(30)), clock.instant(), null, null,
+                new byte[] {1}), 5);
+        create(BOB, "Q-2", "{\"at\": \"2026-12-24T12:00:04Z\"}");
+        clock.plus(Duration.ofHours(2));
+
+        assertEquals(Duration.ofSeconds(4), replica.schedules.fireDue(),
+                "The schedule set aside delays no other");
+    }
+
+    @Test
+    void fireDueShouldRemoveAnUnreadableScheduleOnceItExpired() {
+        stores.schedules().create(new StoredSchedule("sch_unreadable", FLOW, ALICE.owner(),
+                "alice", "desk", "cron", "0 * * * *", "Mars/Olympus",
+                clock.instant().plus(Duration.ofHours(1)),
+                clock.instant().plus(Duration.ofHours(3)), clock.instant(), null, null,
+                new byte[] {1}), 5);
+        clock.plus(Duration.ofHours(2));
+        replica.schedules.fireDue();
+        assertTrue(stores.schedules().get("sch_unreadable").isPresent());
+        clock.plus(Duration.ofHours(2));
+
+        replica.schedules.fireDue();
+
+        assertTrue(stores.schedules().get("sch_unreadable").isEmpty());
+        assertTrue(audit.stream().anyMatch(line -> line.startsWith(
+                "schedule.expired id=sch_unreadable")), audit.toString());
+    }
+
+    @Test
     void fireDueShouldTryAScheduleSetAsideAgainAfterAnHour() {
         Instant due = clock.instant().plus(Duration.ofHours(1));
         stores.schedules().create(new StoredSchedule("sch_unreadable", FLOW, ALICE.owner(),

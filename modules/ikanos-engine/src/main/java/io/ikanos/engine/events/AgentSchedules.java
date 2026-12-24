@@ -95,7 +95,7 @@ public final class AgentSchedules {
     static final Duration ZONE_CHANGE_WINDOW = Duration.ofHours(3);
 
     /** The schedules set aside at once at most; past it, the oldest is tried again sooner. */
-    static final int MAX_ASIDE = 10_000;
+    static final int MAX_ASIDE = 1_000;
 
     /** How long a schedule that cannot be read waits before it is tried again. */
     static final Duration UNREADABLE_RETRY = Duration.ofHours(1);
@@ -724,7 +724,18 @@ public final class AgentSchedules {
         Duration wait = Duration.between(clock.instant(), earliest.get());
         if (wait.isNegative()) {
             // Due already: one that came due meanwhile, read at once, or one set aside
-            return setAside(clock.instant()).isEmpty() ? Duration.ZERO : RECHECK;
+            Set<String> left = setAside(clock.instant());
+            if (left.isEmpty()) {
+                return Duration.ZERO;
+            }
+            // The earliest among the others, so that those set aside delay none of them
+            Instant from = clock.instant();
+            Optional<Instant> soonest = store.due(targets.keySet(), from.plus(RECHECK),
+                    BATCH + left.size()).stream()
+                    .filter(schedule -> !left.contains(schedule.id()))
+                    .map(StoredSchedule::nextAt).min(java.util.Comparator.naturalOrder());
+            wait = soonest.map(next -> Duration.between(from, next)).orElse(RECHECK);
+            return wait.isNegative() ? Duration.ZERO : wait;
         }
         return wait.compareTo(RECHECK) > 0 ? RECHECK : wait;
     }
@@ -732,7 +743,8 @@ public final class AgentSchedules {
     /**
      * Sets aside a schedule this replica cannot read, such as a zone its time zone data does
      * not know: it is left as it is in the store, and not looked at again by this process for
-     * {@link #UNREADABLE_RETRY}, so that it fires its own times once it reads.
+     * {@link #UNREADABLE_RETRY}, so that it fires its own times once it reads. One that has
+     * expired is removed.
      */
     private void unreadable(StoredSchedule schedule, Instant now, RuntimeException cause) {
         LOGGER.log(Level.WARNING, cause, () -> "Schedule '" + schedule.id() + "' of flow '"
@@ -741,6 +753,13 @@ public final class AgentSchedules {
         skip(schedule.flow(), REFUSED);
         audit("fired", schedule, "scheduledAt=" + schedule.nextAt() + " status=" + SKIPPED
                 + REFUSED);
+        if (!schedule.expiresAt().isAfter(now)) {
+            // Past its expiry: nothing of it is kept for a time it could never fire
+            if (store.delete(schedule.id())) {
+                audit("expired", schedule, "expiresAt=" + schedule.expiresAt());
+            }
+            return;
+        }
         synchronized (aside) {
             aside.put(schedule.id(), now.plus(UNREADABLE_RETRY));
         }
