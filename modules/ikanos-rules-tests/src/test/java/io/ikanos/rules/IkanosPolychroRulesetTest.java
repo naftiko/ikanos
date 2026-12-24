@@ -2776,6 +2776,12 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void elicitSafetyRuleShouldCountACallToAConsumedToolThatMaySample() {
+        assertRuleFires("rules/polychro-durability-upstream-sample.yaml",
+            "ikanos-elicit-after-unsafe-requires-durability");
+    }
+
+    @Test
     public void elicitSafetyRuleShouldCountACallToAFlowThatMayAsk() {
         // The called flow asks through its singleton call to a consumed tool that may ask.
         assertRuleFires("rules/polychro-durability-nested-elicit.yaml",
@@ -2881,6 +2887,20 @@ public class IkanosPolychroRulesetTest {
             result.output());
         assertTrue(result.output().contains("Operation 'draft' reaches the sample step"
                 + " 'steps/draft'"), result.output());
+    }
+
+    @Test
+    public void mcpOnlyRuleShouldFireOnRestOperationsThatReachAConsumedToolThatMaySampleOrListRoots() {
+        LintResult result = lintFixture("rules/polychro-sample-roots-consumed-tool.yaml");
+        assertEquals(List.of(
+                "$.capability.exposes[0].resources.replies.operations.draft",
+                "$.capability.exposes[0].resources.workspace.operations.roots"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-sample-roots-mcp-only"))
+                .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),
+            result.output());
+        assertTrue(result.output().contains("consumed MCP tool 'docs.draft' at 'steps/draft'"
+                + " (it declares maySample)"), result.output());
     }
 
     // URL mode elicitation (#1151)

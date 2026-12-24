@@ -94,13 +94,62 @@ final class UpstreamMethods {
      */
     private final Map<String, Kept> definitions = new ConcurrentHashMap<>();
 
+    /**
+     * The definitions {@code discovery: search} found with the upstream's search meta-tool, by
+     * tool name: a call of one of these tools sends with it, rather than look it up in a
+     * {@code tools/list} that may not list it. Replaced by the next search, kept across list
+     * changes until then.
+     */
+    private volatile Map<String, McpSchema.Tool> searched = Map.of();
+
     UpstreamMethods(RestletUpstreamTransport transport) {
         this.transport = transport;
     }
 
-    /** Forgets what was kept of the upstream, as when the transport stops. */
+    /** Forgets the definitions kept from listings, as when the upstream's tools changed. */
     void clear() {
         definitions.clear();
+    }
+
+    /** Forgets all that was kept of the upstream, searched definitions too, as at a stop. */
+    synchronized void clearAll() {
+        definitions.clear();
+        searched = Map.of();
+    }
+
+    /**
+     * Keeps the definitions a search found ({@code discovery: search}), as they are on the wire,
+     * in place of those of the previous search.
+     *
+     * @throws McpClientException when one cannot be read as a tool definition
+     */
+    synchronized void keepSearched(Map<String, JsonNode> found) {
+        Map<String, McpSchema.Tool> tools = new LinkedHashMap<>();
+        found.forEach((name, definition) -> {
+            try {
+                tools.put(name, McpJsonDefaults.getMapper().readValue(
+                        JSON.writeValueAsString(definition), McpSchema.Tool.class));
+            } catch (IOException | IllegalArgumentException | JacksonException e) {
+                throw new McpClientException("The upstream's search gave a definition of tool '"
+                        + name + "' that is not a tool definition: " + e.getMessage(), e);
+            }
+        });
+        searched = Map.copyOf(tools);
+    }
+
+    /** Drops the definition a search found for {@code name}, which the upstream refused. */
+    private synchronized void forgetSearched(String name) {
+        Map<String, McpSchema.Tool> kept = searched;
+        if (kept.containsKey(name)) {
+            Map<String, McpSchema.Tool> rest = new LinkedHashMap<>(kept);
+            rest.remove(name);
+            searched = Map.copyOf(rest);
+        }
+    }
+
+    /** The definition a search found for {@code name}, or {@code null}. */
+    McpSchema.Tool searched(String name) {
+        return searched.get(name);
     }
 
     /**
@@ -198,7 +247,11 @@ final class UpstreamMethods {
         if (capabilities.path("extensions").has(McpTask.EXTENSION_ID)) {
             return callToolAsTask(params, arguments, capabilities.has("elicitation"), context);
         }
-        McpAsyncClient.ToolSpec call = client.tool(params.path("name").asString())
+        String name = params.path("name").asString();
+        McpSchema.Tool found = searched(name);
+        // A tool found by a search is called with its definition: the SDK would otherwise look
+        // for its x-mcp-header annotations in a tools/list that may not list it
+        McpAsyncClient.ToolSpec call = (found != null ? client.tool(found) : client.tool(name))
                 .arguments(arguments == null ? Map.of() : arguments).meta(trace());
         JsonNode requestState = params.get("requestState");
         if (requestState != null && requestState.isString()) {
@@ -218,6 +271,7 @@ final class UpstreamMethods {
         if (progress != null) {
             call = call.progress(progress);
         }
+        // On HeaderMismatch the SDK retries once itself, with a fresh listing
         return result(call.callOnce().contextWrite(context).block(transport.timeout()));
     }
 
@@ -245,8 +299,12 @@ final class UpstreamMethods {
                 throw e;
             }
             // The definition kept may predate an x-mcp-header annotation of the tool: as the
-            // Streamable HTTP transport asks of a client, list the tools again and retry once
+            // Streamable HTTP transport asks of a client, list the tools again and retry once.
+            // A searched definition is dropped too, so the retry does not repeat it: the tool is
+            // then sent with its listed definition, or none when only the search finds it (the
+            // next tools list change searches again)
             definitions.remove(name);
+            forgetSearched(name);
             return result(tasksClient.callTool(request, definition(name, context))
                     .contextWrite(context).block(transport.timeout()));
         }
@@ -340,6 +398,10 @@ final class UpstreamMethods {
      * gets {@code HeaderMismatch}. A tool the upstream does not list has none.
      */
     private McpSchema.Tool definition(String name, Context context) {
+        McpSchema.Tool found = searched(name);
+        if (found != null) {
+            return found;
+        }
         long now = System.currentTimeMillis();
         Kept known = definitions.get(name);
         if (known != null && known.expiresAt() > now) {

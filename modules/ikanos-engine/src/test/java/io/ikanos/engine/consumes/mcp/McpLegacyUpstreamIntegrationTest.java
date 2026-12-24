@@ -39,6 +39,7 @@ import tools.jackson.databind.ObjectMapper;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.memory.MemoryStoreProvider;
+import io.ikanos.engine.LogCapture;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.execution.JsonPayloadCodec;
@@ -129,7 +130,13 @@ class McpLegacyUpstreamIntegrationTest {
             case "tools/list" -> """
                     "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object",\
                     "properties":{"invoice-id":{"type":"string"},"token":{"type":"string"}}}}]}""";
-            case "tools/call" -> """
+            case "tools/call" -> "search_tools".equals(rpc.path("params").path("name").asString())
+                    // FastMCP's search, which finds a tool its tools/list does not list
+                    ? """
+                    "result":{"content":[{"type":"text","text":"found"}],\
+                    "structuredContent":{"result":[{"name":"hidden","inputSchema":\
+                    {"type":"object"}}]}}"""
+                    : """
                     "result":{"content":[{"type":"text","text":"{\\"total\\":42}"}],\
                     "structuredContent":{"total":42}}""";
             case "resources/read" -> {
@@ -226,6 +233,82 @@ class McpLegacyUpstreamIntegrationTest {
         // Verify lists the tools only: Restlet lists no legacy resource or prompt
         assertEquals(1, requests("tools/list").size(), seen.toString());
         assertTrue(requests("resources/list").isEmpty(), seen.toString());
+    }
+
+    @Test
+    void searchDiscoveryShouldFindAndCallAToolTheLegacyUpstreamDoesNotList() throws Exception {
+        adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: old
+                endpoint: http://localhost:%d/mcp
+                protocolVersion: legacy
+                discovery: { mode: search, searchTool: search_tools }
+                tools:
+                  hidden:
+                    description: Found by search only
+                """.formatted(port), ClientSpec.class));
+        adapter.start();
+
+        ConsumedResult result = adapter.prepare("hidden", Map.of()).invoke();
+
+        assertEquals(42, result.document().path("total").asInt());
+        assertEquals(2, requests("tools/call").size(), "The search, then the call: " + seen);
+    }
+
+    /** The warnings of a start of the consumed adapter {@code yaml}. */
+    private List<String> startWarnings(String yaml) throws Exception {
+        try (LogCapture logs = new LogCapture()) {
+            adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue(
+                    yaml.formatted(port), ClientSpec.class));
+            adapter.start();
+            return logs.messages().stream().filter(m -> m.contains("has no effect there"))
+                    .toList();
+        }
+    }
+
+    private static final String PER_REQUEST = """
+            type: mcp
+            namespace: old
+            endpoint: http://localhost:%%d/mcp
+            protocolVersion: %s
+            discovery: %s
+            files: {}
+            tools:
+              get-invoice:
+                description: Retrieve one invoice
+                maySample: true
+            """;
+
+    @Test
+    void startShouldWarnThatALegacyUpstreamFoundByVerifyReadsNoPerRequestDeclaration()
+            throws Exception {
+        List<String> warnings = startWarnings(PER_REQUEST.formatted("auto", "verify"));
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("files, get-invoice.maySample"),
+                warnings.toString());
+    }
+
+    @Test
+    void startShouldWarnWhenTheLegacyRevisionIsDeclaredAndDiscoveryIsOff() throws Exception {
+        List<String> warnings = startWarnings(PER_REQUEST.formatted("legacy", "off"));
+
+        assertEquals(1, warnings.size(), warnings.toString());
+    }
+
+    @Test
+    void startShouldNotWarnWhenNothingIsDeclaredPerRequest() throws Exception {
+        List<String> warnings = startWarnings("""
+                type: mcp
+                namespace: old
+                endpoint: http://localhost:%d/mcp
+                protocolVersion: auto
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                """);
+
+        assertTrue(warnings.isEmpty(), warnings.toString());
     }
 
     @Test

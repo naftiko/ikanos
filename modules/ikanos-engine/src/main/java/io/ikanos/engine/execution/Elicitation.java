@@ -49,8 +49,8 @@ import io.ikanos.spec.util.OperationStepSpec;
 /**
  * Whether an exposed entry may ask its caller for input: its steps, the flow it references, or
  * the target of its singleton {@code call:}, hold an {@code elicit}, {@code sample} or
- * {@code roots} step, or call a consumed MCP
- * tool declared {@code mayElicit: true}, whose questions pass through, directly or through flows
+ * {@code roots} step, or call a consumed MCP tool declared {@code mayElicit},
+ * {@code maySample} or {@code mayListRoots}, whose requests pass through, directly or through flows
  * they call, at any depth. Only such an entry needs the machinery of input requests; one that
  * cannot ask runs as before. Also renders the message an {@code elicit} step asks with and,
  * in URL mode, the URL it sends its caller to, with the question's id.
@@ -477,8 +477,10 @@ public final class Elicitation {
      * What an exposed entry may ask its caller for, each a capability the caller must declare:
      * the elicitation modes {@code form} and {@code url} of its {@code elicit} steps, and form
      * for a consumed MCP tool declared {@code mayElicit: true}, whose questions pass through in
-     * form mode only; {@link ClientRequests#SAMPLING} for a {@code sample} step and
-     * {@link ClientRequests#ROOTS} for a {@code roots} step. Empty when the entry cannot ask.
+     * form mode only; {@link ClientRequests#SAMPLING} for a {@code sample} step or a consumed
+     * MCP tool declared {@code maySample: true}, and {@link ClientRequests#ROOTS} for a
+     * {@code roots} step or one declared {@code mayListRoots: true}. Empty when the entry cannot
+     * ask.
      *
      * @param ref the flow the entry references with {@code ref:}, or {@code null}
      * @param call the entry's singleton {@code call:}, used when it references no flow; may be
@@ -517,9 +519,7 @@ public final class Elicitation {
 
     private static void collectTarget(Capability capability, String target,
             Set<AggregateFlow> seen, Set<String> modes) {
-        if (consumedToolAsks(capability, target)) {
-            modes.add(OperationStepElicitSpec.FORM);
-        }
+        modes.addAll(consumedToolModes(capability, target));
         collect(capability, findFlow(capability, target), seen, modes);
     }
 
@@ -542,23 +542,46 @@ public final class Elicitation {
         }
     }
 
-    /** Whether {@code call} names a consumed MCP tool declared {@code mayElicit: true}. */
-    public static boolean consumedToolAsks(Capability capability, String call) {
+    /**
+     * What a consumed MCP tool's upstream may ask the caller for, through Ikanos: {@code form}
+     * for {@code mayElicit} (its questions pass through in form mode only),
+     * {@link ClientRequests#SAMPLING} for {@code maySample} and {@link ClientRequests#ROOTS} for
+     * {@code mayListRoots}. Empty when {@code call} names no such tool.
+     */
+    public static Set<String> consumedToolModes(Capability capability, String call) {
+        McpClientToolSpec spec = consumedTool(capability, call);
+        if (spec == null) {
+            return Set.of();
+        }
+        Set<String> modes = new TreeSet<>();
+        if (spec.mayElicit()) {
+            modes.add(OperationStepElicitSpec.FORM);
+        }
+        if (spec.maySample()) {
+            modes.add(ClientRequests.SAMPLING);
+        }
+        if (spec.mayListRoots()) {
+            modes.add(ClientRequests.ROOTS);
+        }
+        return modes;
+    }
+
+    /** The consumed MCP tool {@code call} names ({@code namespace.tool}), or {@code null}. */
+    private static McpClientToolSpec consumedTool(Capability capability, String call) {
         int dot = call.indexOf('.');
         if (dot <= 0 || capability.getSpec() == null || capability.getSpec().getCapability() == null
                 || capability.getSpec().getCapability().getConsumes() == null) {
-            return false;
+            return null;
         }
         String namespace = call.substring(0, dot);
         String tool = call.substring(dot + 1);
         for (ClientSpec client : capability.getSpec().getCapability().getConsumes()) {
             if (client instanceof McpClientSpec mcp && namespace.equals(mcp.getNamespace())
                     && mcp.getTools() != null) {
-                McpClientToolSpec spec = mcp.getTools().get(tool);
-                return spec != null && spec.mayElicit();
+                return mcp.getTools().get(tool);
             }
         }
-        return false;
+        return null;
     }
 
     private static AggregateFlow findFlow(Capability capability, String ref) {

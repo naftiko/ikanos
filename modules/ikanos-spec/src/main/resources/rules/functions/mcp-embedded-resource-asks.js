@@ -17,7 +17,7 @@
  *   - a unit may ask (`Elicitation.modes`) when it has an `elicit`, `sample` or `roots` step
  *     (#1211), at any depth of its steps (`steps`, `tracks`, `then`, `else`, `do`), or calls,
  *     with its `call:` or the `what` of a `call` step, a consumed MCP tool declared
- *     `mayElicit: true` or a flow that may ask.
+ *     `mayElicit`, `maySample` or `mayListRoots: true`, or a flow that may ask.
  *
  * Walks both `capability.*` and root-level sections (shared section documents). A namespace
  * imported from another document is out of reach of a single-document lint and is skipped.
@@ -167,7 +167,8 @@ function buildModel(doc) {
       }
       for (const [key, tool] of entries(consumed.tools)) {
         const name = tool && typeof tool.name === "string" ? tool.name : key;
-        if (tool && tool.mayElicit === true) {
+        if (tool && (tool.mayElicit === true || tool.maySample === true
+          || tool.mayListRoots === true)) {
           asks.add(consumed.namespace + "." + name);
         }
       }

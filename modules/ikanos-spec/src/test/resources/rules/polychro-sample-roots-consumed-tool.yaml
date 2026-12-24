@@ -1,0 +1,58 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Consumed tools that sample or list roots, reached from REST
+  description: >-
+    Negative fixture: REST operations reach consumed MCP tools whose upstream
+    may ask the caller's model (maySample) or the caller's roots
+    (mayListRoots), which no REST caller can answer.
+capability:
+  consumes:
+  - type: mcp
+    namespace: docs
+    description: Docs capability
+    endpoint: https://docs.example.com/mcp
+    tools:
+      draft:
+        description: Draft a reply
+        maySample: true
+      workspace:
+        description: List the workspace
+        mayListRoots: true
+      lookup:
+        description: Look a document up
+  aggregates:
+  - namespace: support
+    flows:
+      draft-reply:
+        description: Drafts a reply through the upstream
+        steps:
+          - name: draft
+            type: call
+            what: docs.draft
+  exposes:
+  - type: rest
+    address: localhost
+    port: 9318
+    namespace: support-api
+    resources:
+      replies:
+        path: /replies
+        operations:
+          draft:
+            method: POST
+            description: Reaches a maySample tool through a flow
+            ref: support.draft-reply
+      workspace:
+        path: /workspace
+        operations:
+          roots:
+            method: GET
+            description: Calls a mayListRoots tool
+            call: docs.workspace
+      documents:
+        path: /documents
+        operations:
+          lookup:
+            method: GET
+            description: Calls a tool that asks nothing, which is fine
+            call: docs.lookup

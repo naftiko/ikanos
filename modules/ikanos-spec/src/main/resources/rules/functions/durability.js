@@ -308,7 +308,8 @@ function checkTaskMode(capability) {
 function buildSafety(capability) {
   const safe = new Map(); // "ns.name" -> true | false
   const imported = new Set();
-  const asks = new Set(); // "ns.tool" of consumed MCP tools declared mayElicit: true
+  // "ns.tool" of consumed MCP tools declared mayElicit, maySample or mayListRoots: true
+  const asks = new Set();
   for (const c of entries(capability.consumes)) {
     const consumed = c.value;
     if (consumed && typeof consumed.import === "string") {
@@ -322,7 +323,8 @@ function buildSafety(capability) {
       for (const t of entries(consumed.tools)) {
         const hints = t.value && t.value.hints;
         safe.set(consumed.namespace + "." + t.key, !!(hints && hints.readOnly === true));
-        if (t.value && t.value.mayElicit === true) {
+        if (t.value && (t.value.mayElicit === true || t.value.maySample === true
+          || t.value.mayListRoots === true)) {
           asks.add(consumed.namespace + "." + t.key);
         }
       }
