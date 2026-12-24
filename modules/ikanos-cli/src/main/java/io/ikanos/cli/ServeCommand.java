@@ -42,8 +42,8 @@ public class ServeCommand implements Callable<Integer> {
 
     @Option(names = "--allow-invalid",
         description = "Serve the file even when it fails validation (as ikanos validate "
-            + "checks it), logging its errors as warnings. By default an invalid file is "
-            + "refused.")
+            + "checks it), logging its errors as warnings. An error the engine itself "
+            + "refuses at load still stops it. By default an invalid file is refused.")
     private boolean allowInvalid;
 
     public ServeCommand() {
