@@ -22,6 +22,7 @@ import org.restlet.data.Preference;
 import org.restlet.data.Protocol;
 import org.restlet.data.Reference;
 import org.restlet.data.Status;
+import org.restlet.representation.EmptyRepresentation;
 import org.restlet.representation.StringRepresentation;
 
 /**
@@ -68,6 +69,19 @@ class ControlPortClient {
     ControlPortResponse put(String path, String jsonBody) throws ControlPortUnreachableException {
         Request request = new Request(Method.PUT, new Reference(baseUrl + path));
         request.setEntity(new StringRepresentation(jsonBody, MediaType.APPLICATION_JSON));
+        request.getClientInfo().getAcceptedMediaTypes()
+                .add(new Preference<>(MediaType.APPLICATION_JSON));
+        return execute(request);
+    }
+
+    /**
+     * Sends a POST request without a body to the given path, accepting JSON.
+     *
+     * @throws ControlPortUnreachableException if the control port cannot be reached
+     */
+    ControlPortResponse post(String path) throws ControlPortUnreachableException {
+        Request request = new Request(Method.POST, new Reference(baseUrl + path));
+        request.setEntity(new EmptyRepresentation());
         request.getClientInfo().getAcceptedMediaTypes()
                 .add(new Preference<>(MediaType.APPLICATION_JSON));
         return execute(request);

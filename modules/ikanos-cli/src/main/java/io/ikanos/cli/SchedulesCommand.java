@@ -1,0 +1,153 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ * 
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ * 
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * 
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.cli;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import picocli.CommandLine.Command;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import io.ikanos.spec.util.IkanosMappers;
+
+/**
+ * CLI commands that operate the schedules of flows ({@code on.schedule}) of a running capability
+ * via the control port: {@code ikanos schedules list}, {@code pause}, {@code resume} and
+ * {@code run}. They wrap {@code GET /events/schedules} and
+ * {@code POST /events/schedules/{flow}/{pause|resume|run}}.
+ */
+@Command(
+    name = "schedules",
+    mixinStandardHelpOptions = true,
+    description = "List, pause, resume and run the schedules of a running capability via the"
+            + " control port.",
+    subcommands = {SchedulesListCommand.class, SchedulesPauseCommand.class,
+        SchedulesResumeCommand.class, SchedulesRunCommand.class}
+)
+public class SchedulesCommand implements Runnable {
+
+    static final String PATH = "/events/schedules";
+    static final ObjectMapper MAPPER = IkanosMappers.json();
+    private static final Logger logger = LoggerFactory.getLogger(SchedulesCommand.class);
+
+    @Override
+    public void run() {
+        System.out.println("Use 'ikanos schedules --help' for available options");
+    }
+
+    /** What a schedules command does once it has a client of the control port. */
+    @FunctionalInterface
+    interface Operation {
+        int run(ControlPortClient client) throws Exception;
+    }
+
+    /**
+     * Runs a command against the control port, and reports a control port that cannot be reached
+     * as the other control port commands do.
+     *
+     * @return the exit code: 0 when the control port did what was asked, 1 otherwise
+     */
+    static int execute(ControlPortMixin controlPort, Operation operation) {
+        String baseUrl = controlPort.baseUrl();
+        try {
+            return operation.run(new ControlPortClient(baseUrl));
+        } catch (ControlPortClient.ControlPortUnreachableException e) {
+            ControlPortMixin.printUnreachableError(baseUrl);
+            return 1;
+        } catch (Exception e) {
+            System.err.println("Error: " + e.getMessage());
+            logger.debug("Schedules command failed", e);
+            return 1;
+        }
+    }
+
+    /** The path of an action on the schedule of a flow, the flow's name encoded. */
+    static String actionPath(String flow, String action) {
+        return PATH + "/" + URLEncoder.encode(flow, StandardCharsets.UTF_8).replace("+", "%20")
+                + "/" + action;
+    }
+
+    /**
+     * Pauses or resumes the schedule of a flow, and prints its state.
+     *
+     * @param action {@code pause} or {@code resume}
+     */
+    static int pauseOrResume(ControlPortClient client, String flow, String action)
+            throws ControlPortClient.ControlPortUnreachableException {
+        ControlPortClient.ControlPortResponse response = client.post(actionPath(flow, action));
+        if (response.statusCode() != 200) {
+            return printRefusal(response, flow);
+        }
+        JsonNode schedule = json(response.body());
+        boolean paused = schedule.path("paused").asBoolean("pause".equals(action));
+        String next = schedule.path("next").asString("");
+        System.out.println("Schedule of " + schedule.path("flow").asString(flow) + ": "
+                + (paused ? "PAUSED" : "ACTIVE") + (next.isEmpty() ? "" : ", next at " + next));
+        return 0;
+    }
+
+    /**
+     * Prints why the control port did not do what was asked: no schedule on this capability or
+     * this flow, a control port that requires a credential, a store that cannot record now.
+     *
+     * @param flow the flow the command names, or {@code null} for the list
+     * @return the exit code, 1
+     */
+    static int printRefusal(ControlPortClient.ControlPortResponse response, String flow) {
+        int code = response.statusCode();
+        String error = json(response.body()).path("error").asString("");
+        if (code == 404 && error.isEmpty()) {
+            // No route: the control port serves the schedules only when the capability has any
+            System.err.println("Error: This capability declares no schedule.");
+            System.err.println("Hint: A flow starts on a schedule with on.schedule:");
+            System.err.println("  on:");
+            System.err.println("    schedule:");
+            System.err.println("      cron: \"0 2 * * *\"");
+        } else if (code == 404) {
+            System.err.println("Error: " + error);
+            if (flow != null) {
+                System.err.println("Hint: Name the flow as 'ikanos schedules list' shows it,"
+                        + " <namespace>.<flow>.");
+            }
+        } else if (code == 401 || code == 403) {
+            System.err.println("Error: The control port refused the request (HTTP " + code
+                    + "): it requires a credential, and the CLI sends none.");
+        } else if (code == 503) {
+            System.err.println("Error: " + (error.isEmpty()
+                    ? "The control port cannot record this now (HTTP 503)" : error));
+            System.err.println("Hint: The capability's store may be unavailable; try again.");
+        } else {
+            System.err.println("Error: " + PATH + " returned HTTP " + code
+                    + (error.isEmpty() ? "" : ": " + error));
+        }
+        return 1;
+    }
+
+    /** A JSON answer of the control port, or an empty object when the body is not JSON. */
+    static JsonNode json(String body) {
+        if (body != null && !body.isBlank()) {
+            try {
+                JsonNode node = MAPPER.readTree(body);
+                if (node != null && node.isObject()) {
+                    return node;
+                }
+            } catch (JacksonException e) {
+                logger.debug("The control port answered something else than JSON", e);
+            }
+        }
+        return MAPPER.createObjectNode();
+    }
+}
