@@ -14,11 +14,19 @@
 package io.ikanos.engine.exposes.mcp.handler;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.consumes.mcp.McpClientAdapter;
+import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -32,7 +40,9 @@ import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.validation.QualifiedName;
 
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
@@ -50,8 +60,16 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
  * answer with none. An unknown prompt name, a {@code ref/resource} URI that matches no resource
  * template, and a malformed request get {@code -32602}, as the spec recommends.</p>
  *
+ * <p>A prompt that re-exposes a consumed MCP prompt ({@code call}), and a resource template whose
+ * single {@code call} reads a consumed MCP resource of a URI template, ask the upstream for the
+ * completions of an argument they declare none for (MCP {@code 2026-07-28} only), its variable
+ * named as the consumed URI template names it. The variables a resource template's {@code with}
+ * fills, from the caller's claims or a constant, go with the values a read would give them; when
+ * one renders to nothing, the completion is empty rather than asked outside that scope.</p>
+ *
  * <p>Registered, and the {@code completions} capability advertised, only when the adapter
- * declares completions somewhere ({@link #servesCompletions(McpServerSpec)}).</p>
+ * declares completions somewhere ({@link #servesCompletions(McpServerSpec)}), or asks a consumed
+ * MCP server for them ({@code McpServerAdapter#servesCompletions()}).</p>
  */
 public class CompletionCompleteHandler extends McpCallHandler {
 
@@ -119,6 +137,7 @@ public class CompletionCompleteHandler extends McpCallHandler {
         String typed = valueNode == null ? "" : valueNode.asString();
 
         String type = ref.path("type").asString("");
+        Map<String, String> others = otherArguments(params);
         McpCompletionSpec completion;
         if (PROMPT_REF.equals(type)) {
             if (!ref.path("name").isString()) {
@@ -131,6 +150,22 @@ public class CompletionCompleteHandler extends McpCallHandler {
             }
             McpPromptArgumentSpec declared = prompt.getArguments().get(argumentName);
             completion = declared == null ? null : declared.getCompletions();
+            Set<String> upstreamArguments = completion == null && declared != null
+                    ? adapter.consumedPromptArguments(prompt) : null;
+            if (upstreamArguments != null) {
+                // A consumed MCP prompt, whose arguments keep their names: only those the
+                // consumed prompt declares go upstream; an argument of this prompt alone has none
+                if (!upstreamArguments.contains(argumentName)) {
+                    return none();
+                }
+                Map<String, String> context = new LinkedHashMap<>();
+                others.forEach((other, value) -> {
+                    if (upstreamArguments.contains(other)) {
+                        context.put(other, value);
+                    }
+                });
+                return forward(idNode, prompt.getCall(), argumentName, typed, context);
+            }
         } else if (RESOURCE_REF.equals(type)) {
             if (!ref.path("uri").isString()) {
                 return invalid(idNode, "ref.uri is required for " + RESOURCE_REF);
@@ -141,6 +176,19 @@ public class CompletionCompleteHandler extends McpCallHandler {
                 return invalid(idNode, "unknown resource template: " + uri);
             }
             completion = template.getCompletions().get(argumentName);
+            String upstream = completion == null
+                    ? adapter.consumedTemplateVariable(template, argumentName) : null;
+            if (upstream != null) {
+                // A consumed MCP resource template, whose variables may be named otherwise, and
+                // those its with fills valued as a read values them
+                Map<String, String> context =
+                        adapter.consumedTemplateContext(template, upstream, others);
+                if (context == null) {
+                    return none();
+                }
+                return forward(idNode, template.getCall().getOperation(), upstream, typed,
+                        context);
+            }
         } else {
             return invalid(idNode, "ref.type must be " + PROMPT_REF + " or " + RESOURCE_REF);
         }
@@ -154,6 +202,86 @@ public class CompletionCompleteHandler extends McpCallHandler {
         completionNode.put("hasMore", matches.size() > MAX_VALUES);
         result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
         return new HandlerSuccessResult(result);
+    }
+
+    /** An empty completion: no values, none left out. */
+    private HandlerResult none() {
+        ObjectNode none = MAPPER.createObjectNode();
+        ObjectNode empty = none.putObject("completion");
+        empty.putArray("values");
+        empty.put("hasMore", false);
+        none.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+        return new HandlerSuccessResult(none);
+    }
+
+    /** The other arguments' values ({@code context.arguments}), the strings among them. */
+    private static Map<String, String> otherArguments(JsonNode params) {
+        Map<String, String> values = new LinkedHashMap<>();
+        params.path("context").path("arguments").properties().forEach(entry -> {
+            if (entry.getValue().isString()) {
+                values.put(entry.getKey(), entry.getValue().asString());
+            }
+        });
+        return values;
+    }
+
+    /**
+     * Asks the consumed MCP server {@code call} names for the completions of {@code argument}
+     * ({@code McpClientAdapter#complete}), with the caller's claims for its credential, as a
+     * {@code prompts/get} or read of the same item has, and answers with its values, at most
+     * {@value #MAX_VALUES}, as they came: they are suggestions, which the client may ignore. A
+     * legacy upstream, which Restlet's client asks no completion of, gives none; a failure is
+     * answered with a reference to the log.
+     */
+    private HandlerResult forward(JsonNode idNode, String call, String argument, String typed,
+            Map<String, String> context) {
+        QualifiedName target = QualifiedName.parse(call);
+        McpClientAdapter upstream = target == null ? null : consumed(target.namespace());
+        if (upstream == null) {
+            return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.internalError(idNode,
+                    "completion/complete", new IllegalStateException("No consumed MCP adapter"
+                            + " for " + call)));
+        }
+        Map<String, Object> parameters = new HashMap<>();
+        CallerClaims.putInto(parameters, CallerClaims.current());
+        JsonNode completion;
+        try {
+            completion = upstream.complete(target.name(), argument, typed, context, parameters);
+        } catch (RuntimeException e) {
+            return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.internalError(idNode,
+                    "completion/complete of " + call, e));
+        }
+        List<String> values = new ArrayList<>();
+        for (JsonNode value : completion.path("values")) {
+            if (value.isString() && values.size() < MAX_VALUES) {
+                values.add(value.asString());
+            }
+        }
+        int received = completion.path("values").size();
+        ObjectNode result = MAPPER.createObjectNode();
+        ObjectNode completionNode = result.putObject("completion");
+        values.forEach(completionNode.putArray("values")::add);
+        if (completion.path("total").isIntegralNumber()) {
+            completionNode.put("total", completion.path("total").asLong());
+        }
+        completionNode.put("hasMore", completion.path("hasMore").asBoolean(false)
+                || received > values.size());
+        result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+        return new HandlerSuccessResult(result);
+    }
+
+    /** The consumed MCP adapter of {@code namespace}, or {@code null}. */
+    private McpClientAdapter consumed(String namespace) {
+        if (adapter.getCapability() == null
+                || adapter.getCapability().getClientAdapters() == null) {
+            return null;
+        }
+        for (ClientAdapter client : adapter.getCapability().getClientAdapters()) {
+            if (client instanceof McpClientAdapter mcp && namespace.equals(mcp.getNamespace())) {
+                return mcp;
+            }
+        }
+        return null;
     }
 
     /**

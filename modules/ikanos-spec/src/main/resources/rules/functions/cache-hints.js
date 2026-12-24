@@ -176,7 +176,8 @@ function ttlFromUpstreamNoEffect(resource, context) {
 
 /**
  * Why a `namespace.operation` call yields no upstream freshness, or null when it can. A consumed
- * MCP resource gives its upstream's `ttlMs`; a consumed MCP tool gives none.
+ * MCP resource, or skill (fetched as a resource read), gives its upstream's `ttlMs`; a consumed
+ * MCP tool gives none.
  */
 function callTargetReason(call, context) {
   const dot = call.indexOf(".");
@@ -186,10 +187,11 @@ function callTargetReason(call, context) {
   if (!consumed || consumed.type !== "mcp") {
     return null;
   }
-  const resources = consumed.resources;
-  if (resources && typeof resources === "object"
-      && Object.prototype.hasOwnProperty.call(resources, name)) {
-    return null;
+  for (const reads of [consumed.resources, consumed.skills]) {
+    if (reads && typeof reads === "object"
+        && Object.prototype.hasOwnProperty.call(reads, name)) {
+      return null;
+    }
   }
   return "MCP tools send no caching hints";
 }

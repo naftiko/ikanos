@@ -294,7 +294,8 @@ class RestletUpstreamTransportTest {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
 
         McpClientException error = assertThrows(McpClientException.class,
-                () -> transport.call("completion/complete", "r1", IkanosMappers.json().createObjectNode(),
+                () -> transport.call("resources/subscribe", "r1",
+                        IkanosMappers.json().createObjectNode(),
                         Map.of()));
 
         assertTrue(error.getMessage().contains("not supported by the Restlet MCP client"),

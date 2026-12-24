@@ -147,8 +147,9 @@ public class McpCallHandlersFactory {
                     validators, List.of(cacheDataAppender, serverDataAppender)));
         }
         // completion/complete exists only when a prompt argument or resource template declares
-        // completions, as the completions capability is advertised then only.
-        if (CompletionCompleteHandler.servesCompletions(spec)) {
+        // completions, or asks a consumed MCP server for them, as the completions capability is
+        // advertised then only.
+        if (adapter.servesCompletions()) {
             handlers.add(new CompletionCompleteHandler(adapter,
                     List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
                     validators, List.of(serverDataAppender)));

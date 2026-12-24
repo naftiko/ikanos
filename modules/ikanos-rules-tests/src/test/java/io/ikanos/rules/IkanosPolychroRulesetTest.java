@@ -1391,9 +1391,15 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void promptResourceRuleShouldAcceptUriMatchingResourceTemplate() {
         LintResult result = lintFixture(PROMPT_CONTENT_VIOLATIONS);
-        assertEquals(3, findings(result, "ikanos-mcp-prompt-resource-declared"),
-            "docs://pages/naming matches docs://pages/{id}: only three findings.\n"
-                + result.output());
+        assertEquals(4, findings(result, "ikanos-mcp-prompt-resource-declared"),
+            "docs://pages/naming matches docs://pages/{id}, and a re-exposed skill serves its"
+                + " SKILL.md: only four findings.\n" + result.output());
+    }
+
+    @Test
+    public void promptResourceRuleShouldFireForAnotherFileOfAReExposedSkill() {
+        assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-resource-declared",
+            "$.capability.exposes[0].prompts.review-architecture.template[6].resource");
     }
 
     @Test
@@ -1605,11 +1611,12 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void flowCallSemanticsShouldNotFireWhenASafeFlowReadsAConsumedMcpResourceOrPrompt() {
+    public void flowCallSemanticsShouldNotFireWhenASafeFlowReadsAConsumedMcpResourcePromptOrSkill() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-consumes-compliant.yaml",
             "info");
         assertTrue(!result.output().contains("ikanos-flow-call-semantics-conservative"),
-            "Expected resources/read and prompts/get to count as safe and idempotent.\n"
+            "Expected resources/read, prompts/get and skill fetches to count as safe and"
+                + " idempotent.\n"
                 + result.output());
     }
 

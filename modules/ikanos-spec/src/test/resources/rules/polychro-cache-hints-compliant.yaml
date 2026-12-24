@@ -18,6 +18,9 @@ capability:
         page:
           uri: "docs://pages/main"
           description: "The main page."
+      skills:
+        style-guide:
+          description: "The house style, whose fetch carries a ttlMs."
     - type: "http"
       namespace: "shop"
       description: "Shop API."
@@ -125,6 +128,12 @@ capability:
           description: "A consumed MCP resource, read with its upstream ttlMs."
           ttlFromUpstream: true
           call: "docs.page"
+        style:
+          title: "Style"
+          uri: "data://style"
+          description: "A consumed MCP skill, fetched with its upstream ttlMs."
+          ttlFromUpstream: true
+          call: "docs.style-guide"
     - type: "rest"
       port: 8084
       namespace: "fixed-tenant-rest"

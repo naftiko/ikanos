@@ -35,7 +35,8 @@ import tools.jackson.databind.ObjectMapper;
  * <ul>
  *   <li>a resource: its single content, parsed as JSON when its {@code mimeType} is JSON
  *       ({@code application/json} or a {@code +json} type), else the {@code contents} array;</li>
- *   <li>a prompt: its {@code messages} array, as the upstream sent it.</li>
+ *   <li>a prompt: its {@code messages} array, as the upstream sent it;</li>
+ *   <li>a skill: {@code { name, version, markdown }}, from its {@code SKILL.md}.</li>
  * </ul>
  *
  * <p>An exposed resource that re-exposes a consumed one reads the upstream's {@link #contents()}
@@ -46,17 +47,25 @@ public final class McpReadResult implements ConsumedResult {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
 
+    /** What was read. */
+    enum Kind {
+        RESOURCE, PROMPT, SKILL
+    }
+
     private final ConsumedOperationView operation;
     private final JsonNode result;
-    private final boolean resource;
+    private final Kind kind;
     private final long receivedAt;
+    /** The document of a skill, or {@code null}. */
+    private final JsonNode skill;
 
-    private McpReadResult(ConsumedOperationView operation, JsonNode result, boolean resource,
-            long receivedAt) {
+    private McpReadResult(ConsumedOperationView operation, JsonNode result, Kind kind,
+            long receivedAt, JsonNode skill) {
         this.operation = operation;
         this.result = result;
-        this.resource = resource;
+        this.kind = kind;
         this.receivedAt = receivedAt;
+        this.skill = skill;
     }
 
     /**
@@ -66,22 +75,48 @@ public final class McpReadResult implements ConsumedResult {
      */
     static McpReadResult resource(ConsumedOperationView operation, JsonNode result,
             long receivedAt) {
-        return new McpReadResult(operation, result, true, receivedAt);
+        return new McpReadResult(operation, result, Kind.RESOURCE, receivedAt, null);
     }
 
     /** The result of a {@code prompts/get}. */
     static McpReadResult prompt(ConsumedOperationView operation, JsonNode result) {
-        return new McpReadResult(operation, result, false, System.currentTimeMillis());
+        return new McpReadResult(operation, result, Kind.PROMPT, System.currentTimeMillis(),
+                null);
     }
 
-    /** @return whether this is the result of a {@code resources/read} */
+    /**
+     * The result of the {@code resources/read} of a skill's {@code SKILL.md}.
+     *
+     * @param document {@code { name, version, markdown }}, as {@link McpSkills#document} gives it
+     */
+    static McpReadResult skill(ConsumedOperationView operation, JsonNode result,
+            long receivedAt, JsonNode document) {
+        return new McpReadResult(operation, result, Kind.SKILL, receivedAt, document);
+    }
+
+    /** @return whether this is the result of a {@code resources/read} of a resource */
     public boolean isResource() {
-        return resource;
+        return kind == Kind.RESOURCE;
+    }
+
+    /** @return whether this is the result of a {@code prompts/get} */
+    public boolean isPrompt() {
+        return kind == Kind.PROMPT;
+    }
+
+    /** @return whether this is the fetch of a skill */
+    public boolean isSkill() {
+        return kind == Kind.SKILL;
+    }
+
+    /** @return the {@code SKILL.md} of a skill, as the upstream served it, or {@code null} */
+    public String markdown() {
+        return skill == null ? null : skill.path("markdown").asString(null);
     }
 
     /** @return the upstream's {@code contents} of a read, or its {@code messages} of a get */
     public JsonNode contents() {
-        return result.path(resource ? "contents" : "messages");
+        return result.path(kind == Kind.PROMPT ? "messages" : "contents");
     }
 
     /** @return the whole result, as the upstream sent it */
@@ -112,11 +147,15 @@ public final class McpReadResult implements ConsumedResult {
     /** The single content of a read, or {@code null} when it has none or several. */
     private JsonNode single() {
         JsonNode contents = contents();
-        return resource && contents.isArray() && contents.size() == 1 ? contents.get(0) : null;
+        return kind == Kind.RESOURCE && contents.isArray() && contents.size() == 1
+                ? contents.get(0) : null;
     }
 
     @Override
     public String mediaType() {
+        if (skill != null) {
+            return "application/json";
+        }
         JsonNode single = single();
         if (single != null && single.hasNonNull("mimeType")) {
             return single.path("mimeType").asString();
@@ -135,6 +174,9 @@ public final class McpReadResult implements ConsumedResult {
 
     @Override
     public String text() throws IOException {
+        if (skill != null) {
+            return JSON.writeValueAsString(skill);
+        }
         JsonNode single = single();
         if (single != null && single.has("text")) {
             return single.path("text").asString("");
@@ -144,6 +186,9 @@ public final class McpReadResult implements ConsumedResult {
 
     @Override
     public JsonNode document() {
+        if (skill != null) {
+            return skill;
+        }
         JsonNode single = single();
         if (single != null && single.has("text") && isJson(single.path("mimeType").asString(null))) {
             try {
@@ -184,12 +229,12 @@ public final class McpReadResult implements ConsumedResult {
     }
 
     /**
-     * The upstream's {@code ttlMs} of a read, less the time since it came, and private when its
-     * {@code cacheScope} is; unknown for a get, or a read without one.
+     * The upstream's {@code ttlMs} of a read (a skill's too), less the time since it came, and
+     * private when its {@code cacheScope} is; unknown for a get, or a read without one.
      */
     @Override
     public Freshness freshness() {
-        if (!resource || !result.path("ttlMs").isNumber()) {
+        if (kind == Kind.PROMPT || !result.path("ttlMs").isNumber()) {
             return Freshness.UNKNOWN;
         }
         boolean privateOnly = "private".equals(result.path("cacheScope").asString(null));

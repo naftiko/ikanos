@@ -253,6 +253,19 @@ class McpClientResourcesPromptsIntegrationTest {
                 consumerPort);
     }
 
+    /**
+     * Waits until the listen stream of the consumed adapter was acknowledged, whose first
+     * acknowledgement drops the reads kept before it.
+     */
+    private void awaitSubscribed() throws InterruptedException {
+        McpClientAdapter adapter = (McpClientAdapter) consumer.getClientAdapters().get(0);
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (!adapter.subscribedOnce() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(adapter.subscribedOnce(), "the listen stream was not acknowledged");
+    }
+
     private void startConsumer(String yaml) throws Exception {
         consumer = capability(yaml);
         consumer.start();
@@ -387,6 +400,7 @@ class McpClientResourcesPromptsIntegrationTest {
     @Test
     void readShouldKeepAPublicUpstreamReadForItsTtl() throws Exception {
         startConsumer(consumerYaml("off"));
+        awaitSubscribed();
 
         read("mine://INV-8");
         read("mine://INV-8");
@@ -454,7 +468,8 @@ class McpClientResourcesPromptsIntegrationTest {
                             hints: { readOnly: true }
                         """)));
 
-        assertTrue(error.getMessage().contains("unique across tools, resources and prompts"),
+        assertTrue(
+                error.getMessage().contains("unique across tools, resources, prompts and skills"),
                 error.getMessage());
     }
 

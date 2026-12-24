@@ -130,7 +130,14 @@ function checkMedia(owner, holder, kind, path, results) {
 /** Whether the adapter serves `uri`, by the rule resources/read uses to pick a resource. */
 function serves(adapter, uri) {
   if (uri.startsWith(SKILL)) {
-    return publishesSkill(adapter, uri.slice(SKILL.length).split("/")[0]);
+    const rest = uri.slice(SKILL.length);
+    const slash = rest.indexOf("/");
+    const name = slash < 0 ? rest : rest.slice(0, slash);
+    if (reExposesSkill(adapter, name)) {
+      // A skill that re-exposes a consumed one serves its SKILL.md alone
+      return slash >= 0 && rest.slice(slash + 1) === "SKILL.md";
+    }
+    return publishesSkill(adapter, name);
   }
   for (const [, resource] of entries(adapter.resources)) {
     if (!resource || typeof resource.uri !== "string") {
@@ -161,7 +168,11 @@ function mayServe(adapter, prefix) {
     if (slash < 0) {
       return entries(adapter.skills).some(([name]) => String(name).startsWith(rest));
     }
-    return publishesSkill(adapter, rest.slice(0, slash));
+    const name = rest.slice(0, slash);
+    if (reExposesSkill(adapter, name)) {
+      return "SKILL.md".startsWith(rest.slice(slash + 1));
+    }
+    return publishesSkill(adapter, name);
   }
   for (const [, resource] of entries(adapter.resources)) {
     if (!resource || typeof resource.uri !== "string") {
@@ -176,6 +187,12 @@ function mayServe(adapter, prefix) {
     }
   }
   return false;
+}
+
+/** Whether the skill `name` of the adapter re-exposes a consumed MCP skill (`call`). */
+function reExposesSkill(adapter, name) {
+  return entries(adapter.skills).some(([key, skill]) => String(key) === name && skill
+    && typeof skill.call === "string");
 }
 
 function publishesSkill(adapter, name) {
