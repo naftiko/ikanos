@@ -2011,6 +2011,19 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void bodyMarkerRulesShouldFireForTheBodyOfAnS3Put() {
+        // #1550: an s3 put sends its body as an http operation does, markers included
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-body-markers-s3-violations.yaml", "warn");
+        assertEquals(2, findings(result, "ikanos-body-markers"),
+            "Expected ikanos-body-markers on the root $onlyIf and the placeholder.\n"
+                + result.output());
+        assertEquals(2, findings(result, "ikanos-body-onlyif-unknown-input"),
+            "Expected silent, which save-tags never gets, and the placeholder of save-note.\n"
+                + result.output());
+    }
+
+    @Test
     public void bodyMarkerRulesShouldNotFireForAWellShapedOasBody() {
         LintResult result = lintFixtureAtSeverity(
             "rules/polychro-body-markers-oas-compliant.yaml", "info");
