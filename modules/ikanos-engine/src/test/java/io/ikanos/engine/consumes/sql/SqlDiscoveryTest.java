@@ -149,6 +149,31 @@ class SqlDiscoveryTest {
     }
 
     @Test
+    void startShouldFailWhenAStoredProcedureDeclaresMorePositionsThanTheDatabaseLists()
+            throws Exception {
+        adapter = new SqlClientAdapter(null, spec(url, "verify", VALID.replace(
+                "id: { type: string, position: 1 }",
+                "id: { type: string, position: 1 }\n    extra: { type: string, position: 3 }")));
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, adapter::start);
+
+        assertTrue(e.getMessage().contains("procedure 'get-name' does not match stored procedure"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains("takes 2 parameters where the procedure declares 3"),
+                e.getMessage());
+    }
+
+    @Test
+    void startShouldNotFailOnAnInputTypeOutsidePostgres() throws Exception {
+        // HSQLDB converts a bound value to the parameter's type: only PostgreSQL picks a routine
+        // by argument types
+        adapter = new SqlClientAdapter(null, spec(url, "verify", VALID.replace(
+                "id: { type: string, position: 1 }", "id: { type: integer, position: 1 }")));
+
+        assertDoesNotThrow(adapter::start);
+    }
+
+    @Test
     void startShouldFindAStoredProcedureQualifiedByItsSchema() throws Exception {
         adapter = new SqlClientAdapter(null, spec(url, "verify", VALID.replace(
                 "storedProcedure: get_name", "storedProcedure: public.get_name")));
@@ -248,6 +273,9 @@ class SqlDiscoveryTest {
                             return rows(Objects.equals(args[0], catalog)
                                     && Objects.equals(args[1], schema)
                                     && "GET\\_NAME".equals(args[2]));
+                        case "getProcedureColumns":
+                        case "getFunctionColumns":
+                            return rows(false); // lists no parameters: a warning only
                         default:
                             throw new UnsupportedOperationException(method.getName());
                     }
