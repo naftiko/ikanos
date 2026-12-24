@@ -208,7 +208,7 @@ public class McpServerAdapter extends ServerAdapter {
         this.resourceHandler = new ResourceHandler(capability, serverSpec.getResources(),
                 serverSpec.getNamespace(), serverSpec.getMaxBinarySize());
 
-        // MCP Apps: every tool ui.resourceUri must resolve to a declared static ui:// view
+        // MCP Apps: every tool meta.ui.resourceUri must resolve to a declared static ui:// view
         McpAppsMetadata.validate(serverSpec.getTools().values(),
                 serverSpec.getResources().values(), resourceHandler);
 
@@ -514,7 +514,7 @@ public class McpServerAdapter extends ServerAdapter {
         return McpSchema.Tool.builder(toolSpec.getName(), inputSchema)
                 .description(toolSpec.getDescription())
                 .outputSchema(contract != null ? contract.schema() : null)
-                .annotations(annotations).meta(McpAppsMetadata.toolMeta(toolSpec.getUi()))
+                .annotations(annotations).meta(McpAppsMetadata.toolMeta(toolSpec.getMeta()))
                 .build();
     }
 

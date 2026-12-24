@@ -417,8 +417,9 @@ class McpSkillsIntegrationTest {
                       tools:
                         get-forecast:
                           description: "Forecast."
-                          ui:
-                            resourceUri: "ui://weather/forecast/index.html"
+                          meta:
+                            ui:
+                              resourceUri: "ui://weather/forecast/index.html"
                           outputParameters:
                             - type: "string"
                               value: "sunny"
