@@ -108,13 +108,14 @@ capability:
               type: emit
               event: finance.reconciliation-done
               with: { day: "{{day}}" }
-        # ikanos-schedule-no-stateful-options: debounce and keyTtlMs beside a schedule
+        # ikanos-schedule-no-stateful-options: debounce, keyTtlMs and maxEvents beside a schedule
         stateful:
           description: Reconciles a day
           on:
             schedule: { cron: "0 2 * * *" }
             debounce: 1000
             keyTtlMs: 60000
+            maxEvents: 10
           steps:
             - name: publish
               type: emit

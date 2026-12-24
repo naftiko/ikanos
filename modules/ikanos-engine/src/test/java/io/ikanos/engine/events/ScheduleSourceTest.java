@@ -758,6 +758,21 @@ class ScheduleSourceTest {
     }
 
     @Test
+    void pruneShouldKeepTheCheckpointAndThePauseOfAScheduleAnotherReplicaReads() {
+        SourceCheckpoints old = stored("old");
+        SourceCheckpoints updated = stored("new");
+        // A replica of the next version reads a schedule this one does not declare
+        assertTrue(updated.claim(NAME, Duration.ofMinutes(2)));
+        updated.write(NAME, "c");
+        updated.pause(NAME, true);
+
+        assertEquals(0, old.prune(EventsRuntime::isScheduleName));
+
+        assertEquals(Optional.of(Optional.of("c")), updated.read(NAME));
+        assertTrue(updated.isPaused(NAME));
+    }
+
+    @Test
     void scheduleNameShouldBeToldFromAConsumedSourceName() {
         assertTrue(EventsRuntime.isScheduleName(NAME));
         assertFalse(EventsRuntime.isScheduleName("registry.ship-changed"));

@@ -123,24 +123,32 @@ final class SourceCheckpoints {
             return 0;
         }
         int pruned = 0;
-        for (StoredSubscription entry : store.list(NAME)) {
-            if (entry.id().startsWith(ID_PREFIX)
-                    && removed.test(entry.id().substring(ID_PREFIX.length()))
-                    // Taken only when no replica holds it: one still running the flow, during a
-                    // rolling update, keeps its cursor
-                    && store.claim(entry.id(), owner, Duration.ofSeconds(1))
+        // The pauses first, while the checkpoints that say whether a replica reads them exist
+        for (StoredSubscription entry : store.list(PAUSED_NAME)) {
+            if (entry.id().startsWith(PAUSED_PREFIX)
+                    && removed.test(entry.id().substring(PAUSED_PREFIX.length()))
+                    && unread(id(entry.id().substring(PAUSED_PREFIX.length())))
                     && store.delete(entry.id())) {
                 pruned++;
             }
         }
-        for (StoredSubscription entry : store.list(PAUSED_NAME)) {
-            if (entry.id().startsWith(PAUSED_PREFIX)
-                    && removed.test(entry.id().substring(PAUSED_PREFIX.length()))
-                    && store.delete(entry.id())) {
+        for (StoredSubscription entry : store.list(NAME)) {
+            if (entry.id().startsWith(ID_PREFIX)
+                    && removed.test(entry.id().substring(ID_PREFIX.length()))
+                    && unread(entry.id()) && store.delete(entry.id())) {
                 pruned++;
             }
         }
         return pruned;
+    }
+
+    /**
+     * Whether no replica holds the lease of the checkpoint {@code id}: one still running the
+     * flow, during a rolling update, keeps its cursor and its pause. Takes the lease for a
+     * second when it is free; a checkpoint that does not exist is read by none.
+     */
+    private boolean unread(String id) {
+        return store.get(id).isEmpty() || store.claim(id, owner, Duration.ofSeconds(1));
     }
 
     /**
