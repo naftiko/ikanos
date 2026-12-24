@@ -200,6 +200,9 @@ public final class EventsRuntime {
     private final List<WebhookServerAdapter> webhooks = new ArrayList<>();
     private final List<WebhookRegistrar> registrars = new ArrayList<>();
     private final Map<String, CheckSource> checkSources = new LinkedHashMap<>();
+    /** The schedules ({@code on.schedule}), by flow: check sources too. */
+    private final Map<String, ScheduleSource> schedules = new LinkedHashMap<>();
+    private final AtomicReference<SourceCheckpoints> sourceCheckpoints = new AtomicReference<>();
     private final List<WebSocketClient> webSocketClients =
             java.util.Collections.synchronizedList(new ArrayList<>());
     private final DeadLetters deadLetters;
@@ -300,6 +303,7 @@ public final class EventsRuntime {
         List<OperationStepAwaitSpec> awaitSteps = new ArrayList<>();
         Set<String> awaitingFlows = new LinkedHashSet<>();
         Map<String, String> sourceTypes = new LinkedHashMap<>();
+        List<FlowTrigger> scheduled = new ArrayList<>();
         long limit = capability.getGuardEvaluationLimit();
         for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
             aggregate.getEvents().forEach((key, contract) -> contractSpecs.put(
@@ -338,6 +342,13 @@ public final class EventsRuntime {
                 FlowTrigger trigger = new FlowTrigger(flow, flowSpec.getOn(), limit);
                 for (String event : flowSpec.getOn().getEventNames()) {
                     triggers.computeIfAbsent(event, e -> new ArrayList<>()).add(trigger);
+                }
+                if (flowSpec.getOn().getSchedule() != null) {
+                    // Each scheduled time is an event of the flow's own name, that it alone
+                    // starts on
+                    triggers.computeIfAbsent(FlowTrigger.scheduleName(trigger.ref()),
+                            e -> new ArrayList<>()).add(trigger);
+                    scheduled.add(trigger);
                 }
             }
         }
@@ -406,7 +417,7 @@ public final class EventsRuntime {
         runtime.awaitingFlows = Set.copyOf(awaitingFlows);
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
-            runtime.buildCheckSources(capability, durability, checked, limit);
+            runtime.buildCheckSources(capability, durability, checked, scheduled, limit);
             runtime.serve(capability, durability, served,
                     callbackOrigins(System::getenv, System::getProperty));
         } catch (RuntimeException e) {
@@ -630,21 +641,46 @@ public final class EventsRuntime {
      * The polled, upstream MCP and stream sources, each read by one replica at a time from the
      * cursor checkpointed in the store's subscriptions (in memory under {@code none}, or when the
      * store keeps none). A source that starts no flow and feeds no direct route is not read.
+     * The schedules of flows ({@code on.schedule}) are read the same way, from the clock.
      */
     private void buildCheckSources(Capability capability, Durability durability,
-            Map<String, ClientSpec> checked, long limit) {
-        if (checked.isEmpty()) {
+            Map<String, ClientSpec> checked, List<FlowTrigger> scheduled, long limit) {
+        if (checked.isEmpty() && scheduled.isEmpty()) {
             return;
         }
         SubscriptionStore store = durability.subscriptions();
         if (store != null && store.features().isEmpty()) {
             LOGGER.log(Level.WARNING, "The durability store keeps no subscriptions: the cursors"
                     + " of polled and upstream MCP event sources are kept in memory, and read"
-                    + " from their startFrom again after a restart");
+                    + " from their startFrom again after a restart; a schedule starts from now"
+                    + " again");
             store = null;
         }
         SourceCheckpoints checkpoints = new SourceCheckpoints(store, clock,
                 UUID.randomUUID().toString());
+        sourceCheckpoints.set(checkpoints);
+        for (FlowTrigger trigger : scheduled) {
+            ScheduleSource schedule = new ScheduleSource(trigger.ref(),
+                    new ScheduleTimes(trigger.spec().getSchedule()), checkpoints,
+                    new ScheduleSource.Flow() {
+                        @Override
+                        public ScheduleSource.Fired fire(EventEnvelope event) {
+                            Delivery delivery = deliver(List.of(event), true);
+                            if (delivery.started() > 0) {
+                                return ScheduleSource.Fired.STARTED;
+                            }
+                            return delivery.repeated() > 0 ? ScheduleSource.Fired.REPEATED
+                                    : ScheduleSource.Fired.GUARDED;
+                        }
+
+                        @Override
+                        public boolean isRunning() {
+                            return executions.isRunning(trigger.ref());
+                        }
+                    }, clock);
+            schedules.put(trigger.ref(), schedule);
+            checkSources.put(schedule.name(), schedule);
+        }
         OperationStepExecutor executor = new OperationStepExecutor(capability);
         Map<String, Object> bindings = capability.getBindings();
         CheckSource.Sink sink = sink(true);
@@ -841,7 +877,8 @@ public final class EventsRuntime {
      * stateful triggers past {@link #BUFFER_RETENTION} (events taken, and buffers no trigger
      * keeps any more). Run every {@link #PURGE_INTERVAL}, and on demand from the control port.
      *
-     * @return how many of each were removed: {@code {"waits": n, "bufferedEvents": m}}
+     * @return how many of each were removed: {@code {"waits": n, "bufferedEvents": m}}, and
+     *         {@code "schedules"}, the checkpoints and pauses of schedules that are gone
      */
     public ObjectNode purge() {
         Instant now = clock.instant();
@@ -886,11 +923,81 @@ public final class EventsRuntime {
             LOGGER.log(Level.FINE, () -> "Purged " + purgedWaits + " ended wait(s) and "
                     + purgedEvents + " buffered event(s)");
         }
+        int pruned = 0;
+        SourceCheckpoints checkpoints = sourceCheckpoints.get();
+        if (checkpoints != null) {
+            try {
+                // The cursor and the pause of a schedule whose flow, or schedule, is gone
+                pruned = checkpoints.prune(source -> isScheduleName(source)
+                        && !checkSources.containsKey(source));
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Pruning the checkpoints of removed schedules failed;"
+                        + " the next purge tries again", e);
+            }
+        }
         ObjectNode purged = IkanosMappers.json().createObjectNode();
         purged.put("waits", waits);
         purged.put("bufferedEvents", buffered);
+        purged.put("schedules", pruned);
         purged.put("at", now.toString());
         return purged;
+    }
+
+    /**
+     * Whether a check source's name is a schedule's, {@code <namespace>.<flow>.schedule}: a
+     * consumed source's, {@code <namespace>.<source>}, has one dot.
+     */
+    static boolean isScheduleName(String source) {
+        String suffix = FlowTrigger.scheduleName("");
+        return source.endsWith(suffix)
+                && source.indexOf('.') < source.length() - suffix.length();
+    }
+
+    /**
+     * The schedules of flows ({@code on.schedule}), as the control port lists them: each with
+     * its flow, form, next time, whether it is paused, and what this replica fired and skipped.
+     */
+    public ObjectNode schedulesView() {
+        ObjectNode root = IkanosMappers.json().createObjectNode();
+        ArrayNode list = root.putArray("schedules");
+        schedules.values().forEach(schedule -> list.add(schedule.view()));
+        return root;
+    }
+
+    /**
+     * Pauses the schedule of {@code flow}, or resumes it. A pause is kept in the store, so every
+     * replica follows it and a restart keeps it; a resume applies {@code catchUp} to the times
+     * that came due meanwhile.
+     *
+     * @return the schedule, as {@link #schedulesView} gives it
+     * @throws java.util.NoSuchElementException when the flow has no schedule
+     */
+    public ObjectNode pauseSchedule(String flow, boolean paused) {
+        ScheduleSource schedule = scheduleOf(flow);
+        if (sourceCheckpoints.get().pause(schedule.name(), paused)) {
+            LOGGER.log(Level.INFO, () -> "The schedule of flow '" + flow + "' is "
+                    + (paused ? "paused" : "resumed"));
+        }
+        return schedule.view();
+    }
+
+    /**
+     * Starts the flow of a schedule now, without moving its cursor.
+     *
+     * @return {@code {"started": true|false, ...}}, as {@link ScheduleSource#runNow} gives it
+     * @throws java.util.NoSuchElementException when the flow has no schedule
+     * @throws IllegalStateException when the start cannot be recorded now
+     */
+    public ObjectNode runSchedule(String flow) {
+        return scheduleOf(flow).runNow();
+    }
+
+    private ScheduleSource scheduleOf(String flow) {
+        ScheduleSource schedule = schedules.get(flow);
+        if (schedule == null) {
+            throw new java.util.NoSuchElementException("Flow '" + flow + "' has no schedule");
+        }
+        return schedule;
     }
 
     /**

@@ -93,6 +93,9 @@ public class ControlServerAdapter extends ServerAdapter {
                     EventsResource.ASYNCAPI)) {
                 router.attach("/events/" + view, EventsResource.class);
             }
+            // The schedules of flows (on.schedule): their list, pause, resume and run now
+            router.attach("/events/schedules", SchedulesResource.class);
+            router.attach("/events/schedules/{flow}/{action}", SchedulesResource.class);
         }
 
         // Observability endpoints — metrics and traces live under observability

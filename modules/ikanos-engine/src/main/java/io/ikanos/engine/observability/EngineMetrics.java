@@ -59,6 +59,9 @@ public class EngineMetrics {
     private final LongCounter eventFlows;
     private final LongCounter eventDeadLetters;
     private final LongCounter eventOverflows;
+    private final LongCounter schedulesFired;
+    private final LongCounter schedulesSkipped;
+    private final DoubleHistogram scheduleLag;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -177,6 +180,25 @@ public class EngineMetrics {
         this.eventOverflows = meter.counterBuilder("ikanos.events.overflows")
                 .setDescription("Events a stateful trigger dropped, or whose oldest it dropped, "
                         + "past maxEvents, by flow")
+                .build();
+
+        this.schedulesFired = meter.counterBuilder("ikanos.schedules.fired")
+                .setDescription("Scheduled times that started their flow (on.schedule), a run "
+                        + "asked by an operator included, by flow")
+                .build();
+
+        this.schedulesSkipped = meter.counterBuilder("ikanos.schedules.skipped")
+                .setDescription("Scheduled times that started no flow, by flow and reason: "
+                        + "guard (on.when did not hold), overlap (a run was going), missed "
+                        + "(catchUp dropped a time missed while nothing ran the schedule), "
+                        + "catch-up-cap (past maxCatchUp), paused (missed while paused) or "
+                        + "refused (the flow could not start on it)")
+                .build();
+
+        this.scheduleLag = meter.histogramBuilder("ikanos.schedules.lag.seconds")
+                .setDescription("How long after its scheduled time a flow started, in seconds, "
+                        + "by flow: jitter, a wait for the previous run, and catch-up")
+                .setUnit("s")
                 .build();
 
         // Read on each collection, from each capability's own snapshot (EventGauges)
@@ -300,6 +322,26 @@ public class EngineMetrics {
     public void recordEventOverflow(String flow) {
         if (!enabled) return;
         eventOverflows.add(1, flowAttributes(flow));
+    }
+
+    /** Record one scheduled time that started {@code flow}, {@code lagSeconds} after it. */
+    public void recordScheduleFired(String flow, double lagSeconds) {
+        if (!enabled) return;
+        schedulesFired.add(1, flowAttributes(flow));
+        scheduleLag.record(lagSeconds, flowAttributes(flow));
+    }
+
+    /**
+     * Record scheduled times that started no flow.
+     *
+     * @param reason {@code guard}, {@code overlap}, {@code missed}, {@code catch-up-cap},
+     *        {@code paused} or {@code refused}
+     */
+    public void recordScheduleSkipped(String flow, String reason, long count) {
+        if (!enabled) return;
+        schedulesSkipped.add(count, nonNull(Attributes.builder()
+                .put(stringKey(ATTR_FLOW), nonNull(flow))
+                .put(stringKey("ikanos.schedules.reason"), nonNull(reason)).build()));
     }
 
     /** The attribute naming a flow ({@code namespace.flow}). */

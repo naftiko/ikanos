@@ -35,12 +35,17 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * correlation ({@code correlate}, {@code complete}, {@code withinMs}, {@code onTimeout}), a
  * window ({@code window}, {@code groupBy}), {@code debounce} or {@code throttle}, at most one of
  * them. A correlation and a window are bounded by {@code maxEvents} ({@code onOverflow}).</p>
+ *
+ * <p>With {@code schedule} instead of events, the flow starts on a clock ({@link ScheduleSpec}):
+ * each scheduled time is an event named {@code <namespace>.<flow>.schedule}, which {@code when},
+ * {@code with} and {@code key} read as any other.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class FlowTriggerSpec {
 
     private volatile String event;
     private volatile List<String> events;
+    private volatile ScheduleSpec schedule;
     private volatile String when;
     private volatile Map<String, String> with;
     private volatile String key;
@@ -88,6 +93,10 @@ public class FlowTriggerSpec {
     public void setEvents(List<String> events) {
         this.events = events != null ? List.copyOf(events) : null;
     }
+
+    /** @return the schedule that starts the flow, or {@code null} when events do */
+    public ScheduleSpec getSchedule() { return schedule; }
+    public void setSchedule(ScheduleSpec schedule) { this.schedule = schedule; }
 
     /** @return the triggering events, from {@code event} or {@code events}, in order */
     @JsonIgnore
