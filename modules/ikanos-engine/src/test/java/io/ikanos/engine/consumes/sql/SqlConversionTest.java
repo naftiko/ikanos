@@ -137,4 +137,20 @@ class SqlConversionTest {
         assertEquals(Types.INTEGER, SqlBind.of(integer(null), null, "db.p", 1).jdbcType());
         assertEquals(Types.BIGINT, SqlBind.of(integer("BIGINT"), null, "db.p", 1).jdbcType());
     }
+
+    @Test
+    void ofShouldBindAnInRangeValueAsAnIntegerForAnIntegerOutType() {
+        SqlBind bind = SqlBind.of(integer(null), "12", "db.p", 1, JDBCType.INTEGER);
+
+        assertEquals(Integer.valueOf(12), bind.value());
+        assertEquals(Types.INTEGER, bind.jdbcType());
+    }
+
+    @Test
+    void ofShouldRefuseAValuePastTheIntRangeForAnIntegerOutType() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> SqlBind.of(integer(null), 5_000_000_000L, "db.p", 1, JDBCType.INTEGER));
+
+        assertEquals("Input 'n' of SQL procedure db.p is not a valid INTEGER", e.getMessage());
+    }
 }
