@@ -65,7 +65,10 @@ class RestletMcpServerIntegrationTest {
 
     @BeforeAll
     static void startServer() throws Exception {
-        client = HttpClient.newHttpClient();
+        // TODO(restlet-framework-java#1782): back to the default version with Restlet 3.0.0-m5.
+        // Its h2c upgrade offer makes m4 stop reading a connection when it answers before the
+        // request's body has arrived.
+        client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         restlet = start();
     }
 
