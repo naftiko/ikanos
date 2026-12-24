@@ -225,6 +225,55 @@ public class PromptHandlerTest {
     }
 
     @Test
+    public void renderInlineShouldFillUnescapedTagsLikePlainTags() throws Exception {
+        // #1536: {{{x}}} and {{&x}} give the same text as {{x}}, as wherever JMustache renders
+        McpPromptMessageSpec msg = new McpPromptMessageSpec();
+        msg.setRole("user");
+        msg.setContent("Ship {{{ship-id}}} to {{&port}}, then {{& berth}} via {{route}}");
+
+        McpServerPromptSpec spec = new McpServerPromptSpec();
+        spec.setName("voyage");
+        spec.getTemplate().add(msg);
+
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+        List<PromptHandler.RenderedMessage> result = handler.render("voyage", Map.of(
+                "ship-id", "IMO-9321483", "port", "Rotterdam", "berth", "B<7>", "route",
+                "North & Baltic"));
+
+        assertEquals("Ship IMO-9321483 to Rotterdam, then B<7> via North & Baltic",
+                result.get(0).text);
+    }
+
+    @Test
+    public void substituteShouldLeaveUnescapedTagsWithoutArgumentWhole() {
+        String result = PromptHandler.substitute("{{{ship}}} {{&port}} {{{a}} {{&}}",
+                Map.of("a", "x"));
+
+        assertEquals("{{{ship}}} {{&port}} {x {{&}}", result);
+    }
+
+    @Test
+    public void substituteShouldNotReinterpolateAValueGivenToAnUnescapedTag() {
+        String result = PromptHandler.substitute("{{{a}}} {{&b}}",
+                Map.of("a", "{{b}}", "b", "{{{a}}}"));
+
+        assertEquals("{{b}} {{{a}}}", result);
+    }
+
+    @Test
+    public void embeddedUrisShouldReadArgumentsAndStepValuesInUnescapedTags() {
+        McpServerPromptSpec spec = new McpServerPromptSpec();
+        spec.setName("embedding");
+        spec.getArguments().put("doc", new io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec());
+        spec.getTemplate().addAll(java.util.List.of(resource("docs://{{{doc}}}"),
+                resource("docs://{{&doc}}/x"), resource("docs://{{&step.id}}")));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertEquals(java.util.List.of("docs://admin", "docs://admin/x"),
+                handler.embeddedUris("embedding", Map.of("doc", "admin")));
+    }
+
+    @Test
     public void substituteShouldHandleMultiplePlaceholders() {
         String template = "Name: {{first}} {{last}}, Age: {{age}}";
         Map<String, String> args = Map.of("first", "John", "last", "Doe", "age", "30");
