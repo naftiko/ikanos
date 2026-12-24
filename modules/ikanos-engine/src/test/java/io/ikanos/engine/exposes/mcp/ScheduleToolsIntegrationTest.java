@@ -542,7 +542,7 @@ class ScheduleToolsIntegrationTest {
     @Test
     void aScheduleShouldRunItsFlowWithItsInputsAndWhoCreatedIt() throws Exception {
         start();
-        String id = create("alice", "Q-7", "{\"at\": \"" + Instant.now().plusMillis(1500)
+        String id = create("alice", "Q-7", "{\"at\": \"" + Instant.now().plusSeconds(6)
                 + "\"}");
 
         // The reader looks at the store every 15 s at most: the wait is for it, not for a time

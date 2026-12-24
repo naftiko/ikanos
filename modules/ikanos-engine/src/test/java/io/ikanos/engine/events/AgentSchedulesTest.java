@@ -563,6 +563,8 @@ class AgentSchedulesTest {
     @Test
     void listShouldGiveAnAdministratorEveryScheduleWithoutTheOthersInputs() {
         create(ALICE, "Q-1", "{\"everyMs\": 7200000}");
+        // The list is oldest first
+        clock.plus(Duration.ofSeconds(1));
         create(BOB, "Q-2", "{\"everyMs\": 7200000}");
 
         ArrayNode listed = replica.schedules.list(ALICE, Set.of(FLOW), true);
@@ -863,9 +865,43 @@ class AgentSchedulesTest {
         replica.schedules.fireDue();
 
         assertEquals(1, replica.started.size(), "The schedule after it is not held up");
-        StoredSchedule aside = stored("sch_unreadable");
-        assertEquals("skipped: refused", aside.lastStatus());
-        assertEquals(clock.instant().plus(AgentSchedules.UNREADABLE_RETRY), aside.nextAt());
+        assertEquals(due, stored("sch_unreadable").nextAt(), "Its own time is kept");
+        assertEquals(AgentSchedules.RECHECK, replica.schedules.fireDue(),
+                "It is left alone meanwhile, without reading the store in a loop");
+        assertEquals(1, audit.stream().filter(line -> line.startsWith(
+                "schedule.fired id=sch_unreadable") && line.endsWith("status=skipped: refused"))
+                .count(), audit.toString());
+    }
+
+    @Test
+    void fireDueShouldTryAScheduleSetAsideAgainAfterAnHour() {
+        Instant due = clock.instant().plus(Duration.ofHours(1));
+        stores.schedules().create(new StoredSchedule("sch_unreadable", FLOW, ALICE.owner(),
+                "alice", "desk", "cron", "0 * * * *", "Mars/Olympus", due,
+                clock.instant().plus(Duration.ofDays(30)), clock.instant(), null, null,
+                new byte[] {1}), 5);
+        clock.plus(Duration.ofHours(2));
+        replica.schedules.fireDue();
+        clock.plus(AgentSchedules.UNREADABLE_RETRY);
+
+        replica.schedules.fireDue();
+
+        assertEquals(2, audit.stream().filter(line -> line.startsWith(
+                "schedule.fired id=sch_unreadable")).count(), audit.toString());
+    }
+
+    @Test
+    void planShouldRefuseACronWhoseOrdinaryTimesADaylightSavingChangeBringsNearer() {
+        SchedulableSpec bounds = bounds(List.of("cron"), 8 * HOUR, 5, 365 * DAY);
+
+        // Every eight hours in Paris: 23:00Z then 06:00Z on 2028-03-26, seven hours apart,
+        // more than 500 times after the schedule is created
+        RefusedException refused = assertThrows(RefusedException.class,
+                () -> AgentSchedules.plan(bounds, schedule(
+                        "{\"cron\": \"0 */8 * * *\", \"timezone\": \"Europe/Paris\"}"),
+                        Instant.parse("2027-09-01T00:00:00Z")));
+
+        assertTrue(refused.getMessage().contains("2028-03-2"), refused.getMessage());
     }
 
     @Test
