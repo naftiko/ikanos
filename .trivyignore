@@ -3,3 +3,8 @@
 # Dockerfile misconfiguration (not a CVE): the image runs as root, no USER in deployment/Dockerfile
 # DS-0002  # accepted: image runs as root (no USER in deployment/Dockerfile), non-root user to be added in a separate image change, revisit on 2026-12-30
 DS-0002
+
+# jjwt-impl 0.13.0 (latest, no fix): memory exhaustion when a compressed JWE is decrypted. Only pulled by the OpenZiti SDK (0.35.0; 0.36.1 still uses it) in
+# ikanos-tunnel-ziti, which is not in ikanos.jar or the image. The SDK uses jjwt only in its Enroller, for signed tokens with no decryption key; Ikanos never calls it
+# CVE-2026-142242  # accepted: jjwt-impl 0.13.0, no upstream fix, only used by the OpenZiti SDK's enrollment, which Ikanos never calls, revisit on 2027-01-07
+CVE-2026-142242 exp:2027-01-07
