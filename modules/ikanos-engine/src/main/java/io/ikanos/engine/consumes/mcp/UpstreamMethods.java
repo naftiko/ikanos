@@ -74,6 +74,9 @@ final class UpstreamMethods {
     private static final TextMapSetter<ObjectNode> META_SETTER =
             (carrier, key, value) -> carrier.put(key, value);
 
+    /** The store entry of the listing: {@code tools}, by name, each {@code tool} and {@code expiresAt}. */
+    static final String LISTING_KEY = "mcp/tool-listing";
+
     /** A definition kept, until {@code expiresAt} (epoch millis). */
     private record Kept(McpSchema.Tool tool, long expiresAt) {
     }
@@ -90,12 +93,13 @@ final class UpstreamMethods {
      * a tool that gained or changed an {@code x-mcp-header} annotation since is called with the
      * headers it now asks for.
      *
-     * <p>Under a durability mode they are kept in the durability store instead ({@link #state}),
-     * sealed, so every replica and the next start share one listing.</p>
+     * <p>Under durability {@code local} or {@code distributed} they are also kept in the durability store ({@link #state}),
+     * sealed, as one entry ({@link #LISTING_KEY}: each definition with its own end), written off
+     * the call path (#1512), so every replica and the next start share one listing.</p>
      */
     private final Map<String, Kept> definitions = new ConcurrentHashMap<>();
 
-    /** The store the definitions are kept in under a durability mode; {@code null} under none. */
+    /** The store of the definitions under {@code local} or {@code distributed}, or null. */
     private volatile ClientState state;
 
     UpstreamMethods(RestletUpstreamTransport transport) {
@@ -367,13 +371,74 @@ final class UpstreamMethods {
         if (store == null) {
             return null;
         }
-        // The store judges the expiry; the entry holds the tool, or null when it is not listed
-        return store.read(definitionKey(name)).map(entry -> {
-            JsonNode tool = entry.value().get("tool");
-            return new Kept(tool == null || tool.isNull() ? null : McpJsonDefaults.getMapper()
+        // The listing another replica, or this one before a restart, kept: each definition
+        // still fresh is kept in memory too, so the next calls do not read the store
+        Kept found = null;
+        for (Map.Entry<String, JsonNode> entry : storedListing(store, now).entrySet()) {
+            JsonNode tool = entry.getValue().get("tool");
+            Kept kept = new Kept(tool == null || tool.isNull() ? null : McpJsonDefaults.getMapper()
                     .convertValue(JSON.treeToValue(tool, Map.class), McpSchema.Tool.class),
-                    Long.MAX_VALUE);
-        }).orElse(null);
+                    entry.getValue().path("expiresAt").asLong());
+            // A fresher definition this process listed since wins over the stored one
+            definitions.merge(entry.getKey(), kept,
+                    (mine, stored) -> stored.expiresAt() > mine.expiresAt() ? stored : mine);
+            if (entry.getKey().equals(name)) {
+                found = definitions.get(name);
+            }
+        }
+        return found;
+    }
+
+    /** The definitions of the stored listing that are still fresh, by tool name. */
+    private static Map<String, JsonNode> storedListing(ClientState store, long now) {
+        Map<String, JsonNode> fresh = new LinkedHashMap<>();
+        store.read(LISTING_KEY).ifPresent(entry -> entry.value().path("tools").properties()
+                .forEach(tool -> {
+                    if (tool.getValue().path("expiresAt").asLong(0) > now) {
+                        fresh.put(tool.getKey(), tool.getValue());
+                    }
+                }));
+        return fresh;
+    }
+
+    /**
+     * Writes the stored listing: what is still fresh of it (read on the call path), with
+     * {@code changes} applied (a {@code null} value drops the tool), living as long as its
+     * freshest definition; none left deletes it. {@code later} writes it off the call path, as a
+     * listing kept is; a tool dropped is written at once. Two replicas that write at once may lose one
+     * another's change: the tool is then listed again on its next call.
+     */
+    private static void storeListing(ClientState store, long now, Map<String, JsonNode> changes,
+            boolean later) {
+        Map<String, JsonNode> tools = storedListing(store, now);
+        changes.forEach((name, value) -> {
+            if (value == null) {
+                tools.remove(name);
+            } else {
+                tools.put(name, value);
+            }
+        });
+        long last = tools.values().stream().mapToLong(tool -> tool.path("expiresAt").asLong())
+                .max().orElse(now);
+        if (last <= now) {
+            store.delete(LISTING_KEY);
+            return;
+        }
+        ObjectNode entry = JSON.createObjectNode();
+        ObjectNode listed = entry.putObject("tools");
+        tools.forEach(listed::set);
+        // Bounded in life and size, as reads are: the upstream picks the ttl and the tools
+        java.time.Duration ttl = java.time.Duration.ofMillis(Math.min(last - now,
+                McpClientAdapter.MAX_STORED_READ_TTL.toMillis()));
+        if (JSON.writeValueAsBytes(entry).length > McpClientAdapter.MAX_STORED_READ_BYTES) {
+            store.delete(LISTING_KEY);
+            return;
+        }
+        if (later) {
+            store.writeLater(LISTING_KEY, entry, ttl);
+        } else {
+            store.write(LISTING_KEY, entry, ttl);
+        }
     }
 
     /** Keeps a listing for {@code ttlMs}, and {@code name} as absent when it is not listed. */
@@ -386,17 +451,22 @@ final class UpstreamMethods {
         if (store == null) {
             return;
         }
-        java.time.Duration ttl = java.time.Duration.ofMillis(ttlMs);
+        // The stored copy lives at most as long as the store keeps a listing, however rewritten
+        long storedUntil = now + Math.min(ttlMs, McpClientAdapter.MAX_STORED_READ_TTL.toMillis());
+        Map<String, JsonNode> changes = new LinkedHashMap<>();
         listed.forEach((tool, definition) -> {
             ObjectNode entry = JSON.createObjectNode();
             entry.set("tool", result(definition));
-            store.write(definitionKey(tool), entry, ttl);
+            entry.put("expiresAt", storedUntil);
+            changes.put(tool, entry);
         });
         if (!listed.containsKey(name)) {
             ObjectNode entry = JSON.createObjectNode();
             entry.putNull("tool");
-            store.write(definitionKey(name), entry, ttl);
+            entry.put("expiresAt", storedUntil);
+            changes.put(name, entry);
         }
+        storeListing(store, now, changes, true);
     }
 
     /** Drops what is kept of {@code name}, so the next call lists the tools again. */
@@ -404,12 +474,13 @@ final class UpstreamMethods {
         definitions.remove(name);
         ClientState store = state;
         if (store != null) {
-            store.delete(definitionKey(name));
+            Map<String, JsonNode> changes = new LinkedHashMap<>();
+            changes.put(name, null);
+            // At once: the call lists again right after, and must not read the dropped one. A
+            // listing still being written can land after and bring it back: the next call then
+            // meets the same header mismatch and drops it again, at the cost of one listing.
+            storeListing(store, System.currentTimeMillis(), changes, false);
         }
-    }
-
-    private static String definitionKey(String name) {
-        return "mcp/tool-definition/" + name;
     }
 
     /** Whether a definition of {@code name} is kept now, for the tests. */

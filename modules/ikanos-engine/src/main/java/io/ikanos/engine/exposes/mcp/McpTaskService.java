@@ -13,9 +13,6 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -791,13 +788,7 @@ public final class McpTaskService {
 
     /** The SHA-256 of a principal, so the store never holds the caller's identity in clear. */
     static String digest(String principal) {
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256")
-                    .digest(String.valueOf(principal).getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is not available", e);
-        }
+        return io.ikanos.engine.util.Digests.sha256Hex(String.valueOf(principal));
     }
 
     static String newTaskId() {

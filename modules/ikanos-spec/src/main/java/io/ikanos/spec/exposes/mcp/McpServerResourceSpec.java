@@ -62,6 +62,7 @@ public class McpServerResourceSpec {
     private final AtomicReference<String> cacheScope = new AtomicReference<>();
     private final AtomicReference<Boolean> ttlFromUpstream = new AtomicReference<>();
     private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
+    private final AtomicReference<McpCacheSpec> cache = new AtomicReference<>();
     /** Completion values by template variable name, for {@code completion/complete}. */
     private final Map<String, McpCompletionSpec> completions =
             Collections.synchronizedMap(new LinkedHashMap<>());
@@ -164,6 +165,11 @@ public class McpServerResourceSpec {
     public void setAuthorization(AuthorizationSpec authorization) {
         this.authorization.set(authorization);
     }
+
+    /** @return the response cache of this resource ({@code cache}), or {@code null} when off */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public McpCacheSpec getCache() { return cache.get(); }
+    public void setCache(McpCacheSpec cache) { this.cache.set(cache); }
 
     /** @return completion values by template variable name, empty when none is declared */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)

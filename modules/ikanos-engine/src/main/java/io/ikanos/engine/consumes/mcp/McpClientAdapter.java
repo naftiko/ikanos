@@ -123,6 +123,15 @@ public class McpClientAdapter extends ClientAdapter {
     /** The most resource reads kept at once ({@link #reads}). */
     static final int MAX_KEPT_READS = 256;
 
+    /**
+     * The largest read, or tool listing, kept in the durability store: a larger one is kept in
+     * memory only.
+     */
+    static final int MAX_STORED_READ_BYTES = 1024 * 1024;
+
+    /** The longest a read, or tool listing, lives in the durability store, whatever its ttl. */
+    static final java.time.Duration MAX_STORED_READ_TTL = java.time.Duration.ofHours(24);
+
     /** A resource read kept: its result, when it came and when it stops being fresh. */
     private record KeptRead(tools.jackson.databind.JsonNode result, long receivedAt,
             long expiresAt) {
@@ -131,6 +140,9 @@ public class McpClientAdapter extends ClientAdapter {
     private final Client client;
     /** {@code endpoint} after binding resolution; never resolved from call parameters. */
     private final String endpoint;
+
+    /** The declared credential with the binding values it names, for {@link #upstreamNamespace}. */
+    private final String credential;
     /** The transport to the upstream, on Restlet's MCP client: started and stopped with the adapter. */
     private final RestletUpstreamTransport transport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
@@ -139,6 +151,12 @@ public class McpClientAdapter extends ClientAdapter {
      * keyed by URI: a later read of the same URI within that time is answered from here.
      */
     private final Map<String, KeptRead> reads = new ConcurrentHashMap<>();
+    /**
+     * The store the reads are also kept in under durability {@code local} or {@code distributed},
+     * sealed, so every replica and the next start share them; {@code null} under {@code none} or
+     * {@code memory}.
+     */
+    private volatile ClientState state;
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -184,7 +202,64 @@ public class McpClientAdapter extends ClientAdapter {
         McpServerCards.Card card = cardUrl == null ? null
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
+        this.credential = credentialOf(spec, bindings);
         this.transport = transport(capability, spec, card, bindings);
+        this.state = ClientState.outOfProcess(capability, upstreamNamespace());
+    }
+
+    /**
+     * The declared authentication, serialized, with the value of each binding it names in
+     * {@code {{...}}}, sorted: what tells one credential from another, never sent anywhere.
+     */
+    static String credentialOf(McpClientSpec spec, Map<String, Object> bindings) {
+        if (spec.getAuthentication() == null) {
+            return "";
+        }
+        String declared = JSON.writeValueAsString(spec.getAuthentication());
+        // The top-level names the templates read, as sealCredentials finds them: a bind
+        // namespace ({{vault.KEY}}) is one, its whole map then going in
+        java.util.TreeSet<String> names = new java.util.TreeSet<>();
+        for (String template : ConsumedAuthentication
+                .credentials(spec.getAuthentication(), "").values()) {
+            names.addAll(Resolver.referencedNames(template));
+        }
+        StringBuilder credential = new StringBuilder(declared);
+        for (String name : names) {
+            Object value = bindings != null ? bindings.get(name) : null;
+            credential.append('\n').append(name).append('=').append(JSON.writeValueAsString(
+                    value instanceof Map<?, ?> map ? new java.util.TreeMap<>(map) : value));
+        }
+        return credential.toString();
+    }
+
+    /**
+     * The store namespace of what is kept of the upstream (reads, tool listing, legacy session):
+     * the adapter's, bound to the endpoint, so an adapter moved to another upstream under the
+     * same namespace never offers the old one's session nor serves its reads or listing. The
+     * whole endpoint goes in, under an HMAC keyed by the sealing key, as the namespace is stored
+     * in clear and the endpoint may hold a bound secret; without a key (no store, or the tests),
+     * a plain digest. The credential goes in too, so a rotated one, or another capability's on
+     * the same store, never shares a session or listing opened under another.
+     */
+    String upstreamNamespace() {
+        javax.crypto.SecretKey key = getCapability() != null
+                ? getCapability().getSealingKey() : null;
+        String digest = key != null
+                ? io.ikanos.engine.util.Digests.hmacSha256Hex(key,
+                        "mcp-upstream\n" + endpoint + "\n" + credential)
+                : io.ikanos.engine.util.Digests.sha256Hex(endpoint + "\n" + credential);
+        return getSpec().getNamespace() + "/upstream/" + digest.substring(0, 16);
+    }
+
+    /**
+     * Keeps what this adapter keeps of its upstream (resource reads, tool listing, legacy
+     * session) in {@code state}, as durability {@code local} or {@code distributed} does; {@code null} for
+     * memory only. For the
+     * tests: the adapter takes its capability's on its own.
+     */
+    void keepIn(ClientState state) {
+        this.state = state;
+        transport.keepIn(state);
     }
 
     /**
@@ -263,7 +338,7 @@ public class McpClientAdapter extends ClientAdapter {
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
                 tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card))
-                .keepIn(ClientState.of(capability, spec.getNamespace()));
+                .keepIn(ClientState.outOfProcess(capability, upstreamNamespace()));
     }
 
     /**
@@ -645,8 +720,8 @@ public class McpClientAdapter extends ClientAdapter {
         // A journaled run reads through its journal, which restores what it read on a restart,
         // maybe long ago: neither the reads kept nor the journal's content mix with the other
         boolean journaled = io.ikanos.engine.execution.DurableScope.isJournaled();
-        KeptRead kept = journaled ? null : reads.get(uri);
-        if (kept != null && kept.expiresAt() > now) {
+        KeptRead kept = journaled ? null : keptRead(uri, now);
+        if (kept != null) {
             return McpReadResult.resource(view, kept.result(), kept.receivedAt());
         }
         JsonNode result = new UpstreamRead(this, transport, UpstreamMethods.RESOURCES_READ, name,
@@ -657,12 +732,59 @@ public class McpClientAdapter extends ClientAdapter {
         return McpReadResult.resource(view, result, now);
     }
 
+    /**
+     * The read of {@code uri} kept and still fresh, or {@code null}: kept in memory, else in the
+     * durability store, where another replica, or this one before a restart, may have kept it.
+     */
+    private KeptRead keptRead(String uri, long now) {
+        KeptRead kept = reads.get(uri);
+        if (kept != null && kept.expiresAt() > now) {
+            return kept;
+        }
+        ClientState store = state;
+        if (store == null) {
+            return null;
+        }
+        KeptRead stored = store.read(readKey(store, uri))
+                .map(ClientState.Entry::value)
+                .filter(entry -> entry.path("expiresAt").asLong(0) > now
+                        && entry.path("uri").asString("").equals(uri))
+                .map(entry -> new KeptRead(entry.get("result"),
+                        entry.path("receivedAt").asLong(), entry.path("expiresAt").asLong()))
+                .orElse(null);
+        if (stored != null && (reads.size() < MAX_KEPT_READS || reads.containsKey(uri))) {
+            // Kept in memory too, so the next reads of this process skip the store
+            reads.put(uri, stored);
+        }
+        return stored;
+    }
+
+    /**
+     * The store key of the read of {@code uri}: a keyed digest, as a URI may be long and the key
+     * is stored in clear.
+     */
+    static String readKey(ClientState store, String uri) {
+        return "mcp/resource-read/" + store.keyDigest(uri);
+    }
+
     /** Keeps a read the upstream says is public and fresh for a while, within the bound. */
     private void keep(String uri, JsonNode result, long receivedAt) {
         long ttlMs = result.path("ttlMs").asLong(0);
         if (ttlMs <= 0 || !"public".equals(result.path("cacheScope").asString(null))) {
             reads.remove(uri);
             return;
+        }
+        ClientState store = state;
+        if (store != null && JSON.writeValueAsBytes(result).length <= MAX_STORED_READ_BYTES) {
+            // Off the call path: this call has its answer, the store is for later ones. Bounded
+            // in size and life, as callers may pick the URIs of a template and the upstream the ttl
+            long storedMs = Math.min(ttlMs, MAX_STORED_READ_TTL.toMillis());
+            ObjectNode entry = JSON.createObjectNode();
+            entry.put("uri", uri);
+            entry.put("receivedAt", receivedAt);
+            entry.put("expiresAt", receivedAt + storedMs);
+            entry.set("result", result);
+            store.writeLater(readKey(store, uri), entry, java.time.Duration.ofMillis(storedMs));
         }
         if (reads.size() >= MAX_KEPT_READS) {
             reads.values().removeIf(read -> read.expiresAt() <= receivedAt);

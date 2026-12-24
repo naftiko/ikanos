@@ -13,19 +13,17 @@
  */
 package io.ikanos.engine.consumes.oauth2;
 
+import io.ikanos.engine.util.Digests;
 import java.io.IOException;
 import java.io.Reader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.security.PrivateKey;
 import java.security.interfaces.ECPrivateKey;
 import java.util.Date;
-import java.util.HexFormat;
 import java.util.UUID;
 import java.util.List;
 import java.util.Map;
@@ -498,7 +496,7 @@ public final class OAuth2TokenManager {
     /** The digest of the bound refresh token, or {@code null} when it does not render. */
     private String boundRefreshTokenDigest() {
         try {
-            return sha256(render(spec.getRefreshToken(), "refresh token"));
+            return Digests.sha256Hex(render(spec.getRefreshToken(), "refresh token"));
         } catch (RuntimeException e) {
             return null;
         }
@@ -528,7 +526,7 @@ public final class OAuth2TokenManager {
                 // The bind, not a rotated token: a new bind starts from a new entry
                 scope.append(String.valueOf(boundRefreshTokenDigest()));
             }
-            storeScope = sha256(scope.toString()).substring(0, 32);
+            storeScope = Digests.sha256Hex(scope.toString()).substring(0, 32);
         }
         return prefix + storeScope;
     }
@@ -538,15 +536,6 @@ public final class OAuth2TokenManager {
             return render(template, what);
         } catch (RuntimeException e) {
             return String.valueOf(template);
-        }
-    }
-
-    private static String sha256(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 

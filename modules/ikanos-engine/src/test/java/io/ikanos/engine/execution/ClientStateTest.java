@@ -102,6 +102,22 @@ class ClientStateTest {
     }
 
     @Test
+    void readShouldNotKeepALargeEntryInTheCache() {
+        ClientState crm = new ClientState(stores.clients(), "crm", key, "pod-a",
+                Clock.fixed(java.time.Instant.parse("2026-12-22T08:00:00Z"),
+                        java.time.ZoneOffset.UTC));
+        String large = "x".repeat(ClientState.MAX_CACHED_BYTES);
+        crm.write("answer", json("{\"v\":1,\"pad\":\"" + large + "\"}"), null);
+        ClientState other = ClientState.over(stores.clients(), "crm", key, "pod-b");
+        other.write("answer", json("{\"v\":2,\"pad\":\"" + large + "\"}"), null);
+
+        // Too large to keep: read from the store, even within the moment
+        assertEquals(2, crm.read("answer").orElseThrow().value().path("v").asInt());
+        other.write("answer", json("{\"v\":3,\"pad\":\"" + large + "\"}"), null);
+        assertEquals(3, crm.read("answer").orElseThrow().value().path("v").asInt());
+    }
+
+    @Test
     void compareAndSetShouldWriteFromTheVersionRead() {
         assertTrue(crm.compareAndSet("token", ClientStateStore.ABSENT, json("{\"v\":1}"), null));
         long version = crm.readFresh("token").orElseThrow().version();
@@ -173,7 +189,40 @@ class ClientStateTest {
     }
 
     /** A store whose every operation fails, as a database that cannot be reached. */
-    private static final class FailingStore implements ClientStateStore {
+    @Test
+    void writeLaterShouldDropAWriteWhenTooManyAreInFlight() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        ClientStateStore memory = stores.clients();
+        ClientStateStore slow = new FailingStore() {
+            @Override
+            public long put(String namespace, String key, byte[] value, Duration ttl) {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return memory.put(namespace, key, value, ttl);
+            }
+        };
+        ClientState state = ClientState.over(slow, "crm", key, "pod-a");
+        java.util.List<java.util.concurrent.CompletableFuture<Boolean>> writes =
+                new java.util.ArrayList<>();
+        for (int i = 0; i < ClientState.MAX_WRITES_IN_FLIGHT; i++) {
+            writes.add(state.writeLater("k" + i, json("{}"), Duration.ofMinutes(1)));
+        }
+
+        boolean dropped = !state.writeLater("over", json("{}"), Duration.ofMinutes(1))
+                .get(5, java.util.concurrent.TimeUnit.SECONDS);
+        release.countDown();
+        // The limit is per process, and other tests may hold part of it: only the drop counts
+        for (java.util.concurrent.CompletableFuture<Boolean> write : writes) {
+            write.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+
+        assertTrue(dropped);
+    }
+
+    private static class FailingStore implements ClientStateStore {
 
         private final java.util.concurrent.atomic.AtomicInteger calls =
                 new java.util.concurrent.atomic.AtomicInteger();

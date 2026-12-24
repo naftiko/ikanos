@@ -22,16 +22,21 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.crypto.SecretKey;
 import io.ikanos.Capability;
+import io.ikanos.durable.store.ClientEntry;
 import io.ikanos.durable.store.ClientLease;
 import io.ikanos.durable.store.ClientStateStore;
 import io.ikanos.engine.util.AesGcm;
+import io.ikanos.spec.exposes.control.DurabilitySpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -64,8 +69,28 @@ public final class ClientState {
     /** The most reads kept in the cache at once. */
     static final int MAX_CACHED = 256;
 
+    /**
+     * The largest sealed entry kept in the cache: a larger one, such as a cached answer, is read
+     * from the store each time, so the cache holds at most {@link #MAX_CACHED} times this.
+     */
+    static final int MAX_CACHED_BYTES = 64 * 1024;
+
     private static final Logger LOGGER = Logger.getLogger(ClientState.class.getName());
     private static final ObjectMapper JSON = IkanosMappers.json();
+    /**
+     * The most writes {@link #writeLater} has in flight at once, in this process: past it a
+     * write is dropped (it is best effort), so a slow store never piles up memory, and these
+     * writes hold at most this many connections: well under the PostgreSQL pool's default 10,
+     * leaving the rest to the journal.
+     */
+    static final int MAX_WRITES_IN_FLIGHT = 4;
+
+    private static final java.util.concurrent.Semaphore WRITES =
+            new java.util.concurrent.Semaphore(MAX_WRITES_IN_FLIGHT);
+
+    /** Where {@link #writeLater} writes: a virtual thread per write. */
+    private static final Executor WRITER = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("ikanos-client-state-write-", 0).factory());
 
     /** An entry read: its value and the version a compare-and-set presents. */
     public record Entry(JsonNode value, long version) {
@@ -112,11 +137,25 @@ public final class ClientState {
      * durability is {@code none}, or there is no capability.
      */
     public static ClientState of(Capability capability, String namespace) {
+        return of(capability, namespace, true);
+    }
+
+    /**
+     * As {@link #of}, but {@code null} under {@code memory} too: for what is large and only worth
+     * keeping when it outlives the process or is shared (answers, reads, listings), since the
+     * {@code memory} store is unbounded and the caller's own in-process copy is bounded.
+     */
+    public static ClientState outOfProcess(Capability capability, String namespace) {
+        return of(capability, namespace, false);
+    }
+
+    private static ClientState of(Capability capability, String namespace, boolean inMemory) {
         if (capability == null || namespace == null) {
             return null;
         }
         Durability durability = capability.getDurability();
-        if (durability == null || durability.clients() == null) {
+        if (durability == null || durability.clients() == null
+                || (!inMemory && DurabilitySpec.MODE_MEMORY.equals(durability.mode()))) {
             return null;
         }
         return new ClientState(durability.clients(), namespace, capability.getSealingKey(),
@@ -142,6 +181,14 @@ public final class ClientState {
         return new ClientState(store, namespace, key, owner, Clock.systemUTC(), pause);
     }
 
+    /**
+     * A store key naming {@code value}: an HMAC-SHA256 under the sealing key, in hex, as keys are
+     * stored in clear and a value (a URI, a caller and their arguments) may be guessable.
+     */
+    public String keyDigest(String value) {
+        return io.ikanos.engine.util.Digests.hmacSha256Hex(key, "client-state-key\n" + value);
+    }
+
     /** The consumed adapter's namespace. */
     public String namespace() {
         return namespace;
@@ -162,15 +209,18 @@ public final class ClientState {
             return Optional.empty();
         }
         Entry entry;
+        int size;
         try {
-            entry = store.get(namespace, key).map(found -> open(key, found.value(),
-                    found.version())).orElse(null);
+            Optional<ClientEntry> found = store.get(namespace, key);
+            entry = found.map(stored -> open(key, stored.value(), stored.version()))
+                    .orElse(null);
+            size = found.map(stored -> stored.value().length).orElse(0);
             succeeded();
         } catch (RuntimeException e) {
             failed("read", e);
             return Optional.empty();
         }
-        remember(key, entry);
+        remember(key, entry, size);
         return Optional.ofNullable(entry);
     }
 
@@ -186,14 +236,43 @@ public final class ClientState {
             return false;
         }
         try {
-            long version = store.put(namespace, key, seal(key, value), ttl);
+            byte[] sealed = seal(key, value);
+            long version = store.put(namespace, key, sealed, ttl);
             succeeded();
-            remember(key, new Entry(value, version));
+            remember(key, new Entry(value, version), sealed.length);
             return true;
         } catch (RuntimeException e) {
             failed("write", e);
             cache.remove(key);
             return false;
+        }
+    }
+
+    /**
+     * Writes {@code value} under {@code key} as {@link #write} does, off the caller's thread: for
+     * what a call keeps for later calls, such as a listing or an answer, which the call itself
+     * has no reason to wait on the store for. Dropped, as a failed write is, when
+     * {@link #MAX_WRITES_IN_FLIGHT} writes are already in flight.
+     *
+     * @param ttl how long it lives, or {@code null} for ever
+     * @return the write, completed with whether the store kept it
+     */
+    public CompletableFuture<Boolean> writeLater(String key, JsonNode value, Duration ttl) {
+        if (!WRITES.tryAcquire()) {
+            cache.remove(key);
+            return CompletableFuture.completedFuture(false);
+        }
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    return write(key, value, ttl);
+                } finally {
+                    WRITES.release();
+                }
+            }, WRITER);
+        } catch (RuntimeException e) {
+            WRITES.release();
+            throw e;
         }
     }
 
@@ -210,11 +289,12 @@ public final class ClientState {
             return false;
         }
         try {
+            byte[] sealed = seal(key, value);
             OptionalLong version = store.compareAndSet(namespace, key, expectedVersion,
-                    seal(key, value), ttl);
+                    sealed, ttl);
             succeeded();
             if (version.isPresent()) {
-                remember(key, new Entry(value, version.getAsLong()));
+                remember(key, new Entry(value, version.getAsLong()), sealed.length);
                 return true;
             }
             cache.remove(key);
@@ -332,7 +412,11 @@ public final class ClientState {
         }
     }
 
-    private void remember(String key, Entry entry) {
+    private void remember(String key, Entry entry, int size) {
+        if (size > MAX_CACHED_BYTES) {
+            cache.remove(key);
+            return;
+        }
         if (cache.size() >= MAX_CACHED && !cache.containsKey(key)) {
             cache.clear();
         }
@@ -349,7 +433,7 @@ public final class ClientState {
             return new Entry(JSON.readTree(AesGcm.open(this.key, aad(key), sealed, 0)), version);
         } catch (GeneralSecurityException | JacksonException e) {
             // Names the entry only: never a value.
-            LOGGER.fine("consumes '" + namespace + "': the stored entry '" + key + "' cannot be "
+            LOGGER.fine("client state '" + namespace + "': the stored entry '" + key + "' cannot be "
                     + "opened with this sealing key, and reads as absent");
             return null;
         }
@@ -384,8 +468,8 @@ public final class ClientState {
             pausedUntil = until == 0 ? 1 : until;
         }
         Level level = failing.getAndSet(true) ? Level.FINE : Level.WARNING;
-        LOGGER.log(level, "consumes '" + namespace + "': the durability store failed a client "
-                + "state " + operation + " (" + e.getClass().getSimpleName() + "); this replica "
-                + "carries on with what it keeps in memory");
+        LOGGER.log(level, "client state '" + namespace + "': the durability store failed a "
+                + operation + " (" + e.getClass().getSimpleName() + "); this replica carries on "
+                + "without it, with what it keeps in memory if anything");
     }
 }
