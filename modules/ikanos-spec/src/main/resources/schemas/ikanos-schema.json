@@ -5835,7 +5835,7 @@
           "type": "integer",
           "minimum": 60000,
           "maximum": 315360000000,
-          "description": "The shortest time allowed between two runs of one schedule, in milliseconds. An `everyMs` under it, or a `cron` whose two closest times are nearer than it, is refused when the schedule is created."
+          "description": "The shortest time allowed between two runs of one schedule, in milliseconds. An `everyMs` under it, or a `cron` whose two closest times are nearer than it, is refused when the schedule is created. The time is real time, not clock time: in a zone with daylight saving, a daily `cron` has two runs 23 hours apart on the day the clocks go forward, so declare 82800000 (23 h) rather than 86400000 to let callers schedule a daily run there."
         },
         "maxPerPrincipal": {
           "type": "integer",
