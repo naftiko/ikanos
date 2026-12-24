@@ -22,6 +22,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
 import io.ikanos.spec.DefinitionsSpec;
+import io.ikanos.spec.events.EventContractMapDeserializer;
+import io.ikanos.spec.events.EventContractSpec;
 
 /**
  * Aggregate Specification Element.
@@ -53,6 +55,12 @@ public class AggregateSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<DefinitionsSpec> definitions = new AtomicReference<>();
 
+    /** Event contracts published by this aggregate's flows (MCP Events, not run yet). */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    @JsonDeserialize(using = EventContractMapDeserializer.class)
+    private final Map<String, EventContractSpec> events =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+
     @JsonDeserialize(using = AggregateFlowMapDeserializer.class)
     private final Map<String, AggregateFlowSpec> flows =
             Collections.synchronizedMap(new LinkedHashMap<>());
@@ -83,6 +91,19 @@ public class AggregateSpec {
 
     public void setDefinitions(DefinitionsSpec definitions) {
         this.definitions.set(definitions);
+    }
+
+    /** @return the event contracts, keyed by name, in declaration order; empty when none */
+    public Map<String, EventContractSpec> getEvents() {
+        return events;
+    }
+
+    public void setEvents(Map<String, EventContractSpec> events) {
+        if (events == null) return;
+        synchronized (this.events) {
+            this.events.clear();
+            this.events.putAll(events);
+        }
     }
 
     public Map<String, AggregateFlowSpec> getFlows() {

@@ -3319,6 +3319,42 @@ public class IkanosPolychroRulesetTest {
         assertEquals(0, result.exitCode(), result.output());
     }
 
+    // MCP Events (#1465)
+
+    private static final String EVENTS_VIOLATIONS = "rules/polychro-events-violations.yaml";
+
+    @Test
+    public void eventRootNameRuleShouldFireOnNamesAGuardReadsAsAnEventRoot() {
+        assertFiresOn(EVENTS_VIOLATIONS, "ikanos-event-root-name-reserved", List.of(
+            FLOWS + "wait-departure.inputParameters.event",
+            FLOWS + "wait-departure.steps[0].then.name",
+            "$.capability.exposes[0].events.status-changed.steps[0].name"));
+    }
+
+    @Test
+    public void webhookBindsRuleShouldFailOnAVariableNoBindingGives() {
+        assertRuleFires(EVENTS_VIOLATIONS, "ikanos-webhook-binds-reference");
+        assertWarnsOn(EVENTS_VIOLATIONS, "ikanos-webhook-binds-reference", "'HOOK_URL'");
+        assertWarnsOn(EVENTS_VIOLATIONS, "ikanos-webhook-binds-reference",
+            "'vault.REGISTRY_WEBHOOK_SECRET'");
+        assertEquals(2, countFindings(EVENTS_VIOLATIONS, "ikanos-webhook-binds-reference"));
+    }
+
+    @Test
+    public void webhookSecretRuleShouldWarnOnASecretWrittenIntoTheCapabilityOnly() {
+        assertFiresOn(EVENTS_VIOLATIONS, "ikanos-webhook-secret-must-bind", List.of(
+            "$.capability.consumes[0].webhooks.verification.secrets[1]"));
+        assertFalse(lintFixture(EVENTS_VIOLATIONS).output().contains("whsec_not_a_real_secret"));
+    }
+
+    @Test
+    public void eventRulesShouldNotFireOnTheCompliantFixture() {
+        String output = lintFixtureAtSeverity("rules/polychro-events-compliant.yaml", "info")
+            .output();
+        assertFalse(output.contains("ikanos-event-") || output.contains("ikanos-webhook-"),
+            output);
+    }
+
     /**
      * Lint a fixture file under {@code src/test/resources/}, failing on findings at
      * {@code severity} or above.

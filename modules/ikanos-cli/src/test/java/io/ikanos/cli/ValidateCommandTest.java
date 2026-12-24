@@ -271,6 +271,40 @@ public class ValidateCommandTest {
         assertEquals(0, exitCode, errCapture.toString() + outCapture);
     }
 
+    /** The MCP Events fixture (#1465), changed by {@code from} to {@code to}. */
+    private Path eventsCapability(String from, String to) throws Exception {
+        String yaml;
+        try (var in = getClass().getResourceAsStream("/events/events-capability.yml")) {
+            yaml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertTrue(yaml.contains(from), from);
+        Path file = tempDir.resolve("events.yml");
+        Files.writeString(file, yaml.replace(from, to));
+        return file;
+    }
+
+    @Test
+    public void callShouldAcceptMcpEventsTheEngineDoesNotRunYet() throws Exception {
+        Path yaml = eventsCapability("", "");
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        assertEquals(0, exitCode, errCapture.toString() + outCapture);
+    }
+
+    @Test
+    public void callShouldFailWhenATriggerNamesAnUnknownEvent() throws Exception {
+        Path yaml = eventsCapability("event: registry.ship-status-changed",
+                "event: registry.ship-sunk");
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode, err + outCapture);
+        assertTrue(err.contains("Invalid event: The trigger (on) of flow"
+                + " 'voyages.record-departure' names event 'registry.ship-sunk'"), err);
+    }
+
     @Test
     public void callShouldWarnWhenAuthenticationScopesAreNoLongerRequired() {
         // #999: up to 1.0.0-beta9, authentication.scopes were required on every call

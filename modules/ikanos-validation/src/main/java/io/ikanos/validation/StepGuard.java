@@ -102,13 +102,14 @@ public final class StepGuard {
      */
     static final int MAX_REGEX_PROGRAM_SIZE = 1_000;
 
-    private static final CelOptions OPTIONS = CelOptions.current()
+    /** The options of every guard: the event sites compile with them too ({@link EventExpressions}). */
+    static final CelOptions OPTIONS = CelOptions.current()
             .enableHeterogeneousNumericComparisons(true)
             // No iteration cap of CEL's own: the evaluation budget counts every iteration of
             // every macro, and management.guards.evaluationLimit raises it.
             .maxRegexProgramSize(MAX_REGEX_PROGRAM_SIZE)
             .build();
-    private static final CelCompiler PARSER = CelCompilerFactory.standardCelCompilerBuilder()
+    static final CelCompiler PARSER = CelCompilerFactory.standardCelCompilerBuilder()
             .setOptions(OPTIONS)
             .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
             .build();

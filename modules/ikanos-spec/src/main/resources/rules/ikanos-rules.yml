@@ -25,6 +25,7 @@
 #   6. Imports                      — unified import directive validation (§11 of blueprint)
 #   7. Cache hints                  — ttlMs / cacheScope / ttlFromUpstream against the spec
 #   8. MCP files (experimental)     — file inputs and file transfer targets
+#   9. MCP Events                   — event root names and webhook bindings
 
 extends: []
 
@@ -73,6 +74,7 @@ functions:
   - mcp-prompt-content
   - mcp-embedded-resource-asks
   - mcp-resource-ref
+  - events
 
 rules:
 
@@ -2923,3 +2925,58 @@ rules:
       functionOptions:
         check: upload-accept-peek
 
+  # ────────────────────────────────────────────────────────────────
+  # 9. MCP EVENTS — #1465
+  # ────────────────────────────────────────────────────────────────
+
+  ikanos-event-root-name-reserved:
+    message: "{{error}}"
+    description: >
+      A guard reads an event under a root name next to the inputs and steps
+      it sits with: in a flow with an `await` step, `match` reads the arriving
+      event as `event`; in a direct route (an exposed MCP event with `source`),
+      the `onlyIf` of a step reads the event's envelope as `data`, `eventId`,
+      `name` and `timestamp`. An input, a `with` key or a step of that name
+      (or of that name with `-` for `_`) would hide the root, or the root it.
+      The engine refuses them when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: root-name-reserved
+
+  ikanos-webhook-binds-reference:
+    message: "{{error}}"
+    description: >
+      The `publicUrl` and the verification `secrets` of a consumed adapter's
+      `webhooks` render from the bindings alone, once, when the capability
+      loads: never from an event. Every variable they use must be a key of a
+      binding, written bare or with its namespace. The engine refuses to load
+      a capability that uses another. A variable inside a `{{#section}}` is
+      not checked, as the engine does not check it either.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: webhook-binds-reference
+
+  ikanos-webhook-secret-must-bind:
+    message: "{{error}}"
+    description: >
+      A webhook verification secret proves that a delivery comes from the
+      upstream API. A secret written into the capability ends up in source
+      control. Write a single Mustache expression naming a binding key, such as
+      `{{hooks.REGISTRY_WEBHOOK_SECRET}}`, and declare that key in
+      `capability.binds`. A reference that no binding declares is reported by
+      `ikanos-webhook-binds-reference`.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: webhook-secret-binds

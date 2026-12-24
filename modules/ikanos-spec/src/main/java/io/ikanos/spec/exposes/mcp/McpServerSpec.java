@@ -109,6 +109,12 @@ public class McpServerSpec extends ServerSpec {
     private final Map<String, McpServerSkillSpec> skills =
             Collections.synchronizedMap(new LinkedHashMap<>());
 
+    /** Event types served through the MCP Events extension (not run yet), keyed by name. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    @JsonDeserialize(using = io.ikanos.spec.events.McpExposedEventMapDeserializer.class)
+    private final Map<String, io.ikanos.spec.events.McpExposedEventSpec> events =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+
     public McpServerSpec() {
         this(null, 0, null, null);
     }
@@ -335,6 +341,19 @@ public class McpServerSpec extends ServerSpec {
         synchronized (this.skills) {
             this.skills.clear();
             this.skills.putAll(skills);
+        }
+    }
+
+    /** Event types served through the MCP Events extension (SEP-3415), keyed by event name. */
+    public Map<String, io.ikanos.spec.events.McpExposedEventSpec> getEvents() {
+        return events;
+    }
+
+    public void setEvents(Map<String, io.ikanos.spec.events.McpExposedEventSpec> events) {
+        if (events == null) return;
+        synchronized (this.events) {
+            this.events.clear();
+            this.events.putAll(events);
         }
     }
 }

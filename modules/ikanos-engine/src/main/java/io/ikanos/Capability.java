@@ -49,6 +49,7 @@ import io.ikanos.engine.imports.ConsumesImportStrategy;
 import io.ikanos.engine.imports.ExposesImportStrategy;
 import io.ikanos.engine.imports.ImportResolver;
 import io.ikanos.engine.imports.NamespaceUniquenessValidator;
+import io.ikanos.validation.EventsValidator;
 import io.ikanos.validation.StepGuardValidator;
 import io.ikanos.validation.RootSectionsValidator;
 import io.ikanos.engine.imports.SourceFileLoader;
@@ -97,6 +98,10 @@ import javax.crypto.SecretKey;
  * Main Capability class that initializes and manages adapters based on configuration
  */
 public class Capability {
+
+    /** The start of the message that refuses a capability declaring MCP Events (#1465). */
+    public static final String EVENTS_NOT_RUN = "MCP Events are not run by this engine yet: ";
+
 
     /**
      * Mutable runtime state held in {@link AtomicReference}s. This satisfies SonarQube rule
@@ -304,6 +309,24 @@ public class Capability {
         // Each key by name, {{KEY}}, and under its namespace, {{namespace.KEY}} (#942)
         this.bindings.set(bindingResolver.resolveBindings(spec.getCapability().getBinds(), context));
         this.sealingKey.set(sealingKey(durabilitySpec, this.bindings.get()));
+        // MCP Events (#1465): checked as `ikanos validate` checks them, their endpoint and secrets
+        // against the bindings, then refused, as this engine does not run them yet. Before any
+        // store, tunnel or socket opens.
+        EventsValidator.validate(spec);
+        for (String warning : EventsValidator.check(spec).warnings()) {
+            Context.getCurrentLogger().log(Level.WARNING, warning);
+        }
+        List<String> unboundEvents = EventsValidator.findUnboundVariables(spec,
+                this.bindings.get());
+        if (!unboundEvents.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", unboundEvents));
+        }
+        List<String> events = EventsValidator.declared(spec);
+        if (!events.isEmpty()) {
+            throw new IllegalArgumentException(EVENTS_NOT_RUN + String.join(", ", events)
+                    + ". `ikanos validate` accepts them; the engine runs them from a later"
+                    + " release.");
+        }
         // Opened once the bindings are known, which hold a shared store's URL and credentials. A
         // missing store module fails the load here rather than running a durable contract
         // without a journal.
