@@ -122,6 +122,13 @@
         <module>modules/ikanos-client-grpc</module>
         <module>modules/ikanos-client-smithy</module>
         <!--
+          ikanos-client-s3, the runtime of consumes type s3 (#1550), follows the same rule. It is
+          the only module on the AWS SDK for Java (s3 on its URLConnection HTTP client, plus sts for
+          the web identity credentials of the AWS credential chain), which never reaches
+          ikanos.jar or the image unless an operator adds its -all jar.
+        -->
+        <module>modules/ikanos-client-s3</module>
+        <!--
           The script step runtimes follow the same rule (#748): ikanos-engine holds the
           ScriptRuntime SPI and no scripting library, and each runtime is found with
           java.util.ServiceLoader. ikanos-script-groovy runs Groovy. ikanos-script-graalvm runs
@@ -166,6 +173,10 @@
         <polychro.version>1.0.0-beta7</polychro.version>
         <openziti.version>0.35.0</openziti.version>
         <lucene.version>10.6.0</lucene.version>
+        <!-- AWS SDK for Java v2, in ikanos-client-s3 only -->
+        <awssdk.version>2.61.7</awssdk.version>
+        <!-- Testcontainers of the ikanos-client-s3 integration tests; as microcks-testcontainers -->
+        <testcontainers.version>1.21.4</testcontainers.version>
         <bouncycastle.version>1.85</bouncycastle.version>
         <!--
           The H2 version of the local durability mode. Pinned: the H2 store records it in each
@@ -381,6 +392,22 @@
                 <groupId>com.googlecode.lanterna</groupId>
                 <artifactId>lanterna</artifactId>
                 <version>3.1.2</version>
+            </dependency>
+
+            <!-- The AWS SDK for Java v2 of ikanos-client-s3 -->
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${awssdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
             </dependency>
 
             <!-- Spec -->

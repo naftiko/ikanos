@@ -83,7 +83,8 @@ public final class ClientAdapterRegistry {
 
     /** Runtime modules of the core consumes types whose adapters are not built in. */
     static final Map<String, String> MODULES = Map.of("grpc", "ikanos-client-grpc",
-            "graphql", "ikanos-client-graphql", "smithy", "ikanos-client-smithy");
+            "graphql", "ikanos-client-graphql", "smithy", "ikanos-client-smithy",
+            "s3", "ikanos-client-s3");
 
     private static volatile ClientAdapterRegistry defaultRegistry;
 

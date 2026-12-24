@@ -604,10 +604,13 @@ public class HttpClientAdapter extends ClientAdapter {
      * {@code contentType}, {@code application/octet-stream} by default. Neither message echoes a
      * value.
      *
+     * Public for the other consumed adapters whose body takes the same form, such as the
+     * {@code put} of {@code ikanos-client-s3}.
+     *
      * @throws IllegalArgumentException when {@code data} is missing or does not render to
      *         base64, or {@code contentType} is not one media type
      */
-    static ByteArrayRepresentation binaryEntity(Map<?, ?> bodySpec,
+    public static ByteArrayRepresentation binaryEntity(Map<?, ?> bodySpec,
             Map<String, Object> parameters, String operationName) {
         if (!(bodySpec.get("data") instanceof String template)) {
             throw new IllegalArgumentException("The binary body of operation '" + operationName
