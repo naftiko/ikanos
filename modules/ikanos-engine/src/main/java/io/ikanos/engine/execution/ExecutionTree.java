@@ -23,6 +23,7 @@ import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepLookupSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepEmitSpec;
 import io.ikanos.spec.util.OperationStepEndSpec;
 import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
@@ -91,6 +92,7 @@ public final class ExecutionTree {
             case OperationStepChoiceSpec choice -> StepNode.Kind.CHOICE;
             case OperationStepSampleSpec sample -> StepNode.Kind.SAMPLE;
             case OperationStepRootsSpec roots -> StepNode.Kind.ROOTS;
+            case OperationStepEmitSpec emit -> StepNode.Kind.EMIT;
             case null, default -> StepNode.Kind.SKIP;
         };
     }

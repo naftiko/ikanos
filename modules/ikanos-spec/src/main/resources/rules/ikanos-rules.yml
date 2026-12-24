@@ -2926,7 +2926,7 @@ rules:
         check: upload-accept-peek
 
   # ────────────────────────────────────────────────────────────────
-  # 9. MCP EVENTS — #1465
+  # 9. MCP EVENTS — #1465, #1474
   # ────────────────────────────────────────────────────────────────
 
   ikanos-event-root-name-reserved:
@@ -2980,3 +2980,124 @@ rules:
       function: events
       functionOptions:
         check: webhook-secret-binds
+
+  ikanos-event-durable-ingress:
+    message: "{{error}}"
+    description: >
+      A webhook source answers the upstream once the delivery is handed to its
+      flows. Under durability mode `none` or `memory` nothing outlives the
+      process: an event acknowledged and then lost with it is never redelivered.
+      Declare `local` or `distributed` on the control port to commit each
+      delivery before it is acknowledged.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: durable-ingress
+
+  ikanos-webhook-event-match:
+    message: "{{error}}"
+    description: >
+      When a consumed adapter's `webhooks` endpoint feeds several event sources,
+      each source must tell its deliveries apart with `delivery.match`, a guard
+      over the delivery's `headers` and `body`. A source without one takes every
+      delivery, so one delivery would become events of several sources.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: webhook-event-match
+
+  ikanos-webhooks-path-unique:
+    message: "{{error}}"
+    description: >
+      A `webhooks` endpoint listens on its `port` at its `path`. On a port that
+      an exposed adapter or another `webhooks` block also uses, they share one
+      listener, routed by path: the paths must differ, and neither may hold the
+      other. The control adapter needs a port of its own, whatever the paths.
+      The engine refuses both when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: webhooks-path-unique
+
+  ikanos-webhook-verification-timestamp:
+    message: "{{error}}"
+    description: >
+      A verification that signs no time, such as the `github` preset or a
+      `custom` scheme without `timestamp`, accepts a captured delivery replayed
+      later: only the deduplication by event ID keeps it from starting a flow
+      again, and only as long as the key is kept (`on.keyTtlMs`).
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: webhook-verification-timestamp
+
+  ikanos-event-has-producer:
+    message: "{{error}}"
+    description: >
+      An aggregate event contract describes a fact a flow publishes with an
+      `emit` step. A contract no flow emits never has an event, so the flows
+      that start on it and the subscribers that wait for it wait forever.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-has-producer
+
+  ikanos-event-no-cycles:
+    message: "{{error}}"
+    description: >
+      A flow that emits an event a flow starts on, which emits an event the first
+      starts on, starts the chain again on every event, forever. Break the
+      cycle with an `on.when` guard that stops it, or with another contract. A
+      flow whose trigger has `on.when` does not count as a link of the chain.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-no-cycles
+
+  ikanos-event-past-tense-name:
+    message: "{{error}}"
+    description: >
+      An event records something that happened: name the contract as that fact,
+      ending in a past participle (`ship-departed`, `invoice-paid`), not as a
+      command (`depart-ship`) or a state (`ship-status`).
+    severity: info
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-past-tense-name
+
+  ikanos-event-kind-trigger:
+    message: "{{error}}"
+    description: >
+      A contract's `kind` tells subscribers how it is made. A `derived` event
+      follows from several, so a flow that awaits another event (an `await`
+      step) emits it; otherwise declare `domain` or `translated`. A
+      `projection` will be checked against window triggers when flows can
+      declare them.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-kind-trigger

@@ -23,9 +23,6 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 /**
  * An event contract of an aggregate ({@code aggregates[].events.<name>}): a fact its flows publish
  * with {@code emit} steps. It declares the event's shape only.
- *
- * <p>Declared and validated only: the engine refuses to load a capability that uses one until
- * it runs MCP Events.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class EventContractSpec {

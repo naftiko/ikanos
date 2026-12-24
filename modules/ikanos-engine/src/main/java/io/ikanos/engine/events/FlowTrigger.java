@@ -1,0 +1,128 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.events;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+import io.ikanos.engine.aggregates.AggregateFlow;
+import io.ikanos.engine.util.Converter;
+import io.ikanos.spec.events.FlowTriggerSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.StepGuard;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * The {@code on:} trigger of one flow (plan item 11): which events start it, the guard each
+ * event must pass before an execution exists ({@code when}), the inputs it gets from the
+ * envelope ({@code with}), and the key that makes its start idempotent ({@code key}, by default
+ * the event ID, kept {@code keyTtlMs}).
+ */
+final class FlowTrigger {
+
+    /** How long the key of an event from a webhook source is kept, by default: 72 hours. */
+    static final Duration DEFAULT_EMIT_SOURCE_TTL = Duration.ofHours(72);
+
+    /** How long the key of an event read from the event log is kept, by default: 24 hours. */
+    static final Duration DEFAULT_LOG_TTL = Duration.ofHours(24);
+
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    private final String ref;
+    private final AggregateFlow flow;
+    private final FlowTriggerSpec spec;
+    private final long evaluationLimit;
+
+    FlowTrigger(AggregateFlow flow, FlowTriggerSpec spec, long evaluationLimit) {
+        this.flow = Objects.requireNonNull(flow, "flow");
+        this.spec = Objects.requireNonNull(spec, "spec");
+        this.ref = flow.getRef();
+        this.evaluationLimit = evaluationLimit;
+    }
+
+    /** The flow, as {@code namespace.flow}. */
+    String ref() {
+        return ref;
+    }
+
+    AggregateFlow flow() {
+        return flow;
+    }
+
+    FlowTriggerSpec spec() {
+        return spec;
+    }
+
+    /**
+     * How long the start key of an event is kept: {@code keyTtlMs}, or the default for the kind
+     * of its source.
+     *
+     * @param fromLog whether the event is read from the event log (an aggregate contract), whose
+     *        reader holds a cursor, rather than pushed by a webhook
+     */
+    Duration keyTtl(boolean fromLog) {
+        if (spec.getKeyTtlMs() != null) {
+            return Duration.ofMillis(spec.getKeyTtlMs());
+        }
+        return fromLog ? DEFAULT_LOG_TTL : DEFAULT_EMIT_SOURCE_TTL;
+    }
+
+    /** Whether the event passes {@code when}: every event does without it. */
+    boolean admits(EventEnvelope event) {
+        return spec.getWhen() == null || StepGuard.holdsAs("The 'when' of the trigger of flow '"
+                + ref + "'", spec.getWhen(), event.guardParameters(), evaluationLimit);
+    }
+
+    /**
+     * The idempotency key of the event for this flow: {@code key}, a CEL expression over the
+     * envelope, or the event ID, after the event's name when the trigger names several events,
+     * whose upstreams may give the same IDs.
+     *
+     * @throws IllegalArgumentException when {@code key} gives nothing
+     */
+    String key(EventEnvelope event) {
+        if (spec.getKey() == null) {
+            return spec.getEventNames().size() > 1 ? event.name() + "\n" + event.eventId()
+                    : event.eventId();
+        }
+        Object value = StepGuard.value("The key of the trigger of flow '" + ref + "'",
+                spec.getKey(), event.guardParameters(), evaluationLimit);
+        if (value == null || String.valueOf(value).isBlank()) {
+            throw new IllegalArgumentException("The key of the trigger of flow '" + ref
+                    + "' gives no value for event '" + event.name() + "'");
+        }
+        return value instanceof Double number && number == Math.rint(number)
+                ? BigDecimal.valueOf(number).toBigInteger().toString() : String.valueOf(value);
+    }
+
+    /** The flow's inputs, each read by its {@code with} JSONPath from the envelope. */
+    Map<String, Object> inputs(EventEnvelope event) {
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        if (spec.getWith() == null) {
+            return inputs;
+        }
+        JsonNode envelope = event.toJson();
+        for (Map.Entry<String, String> binding : spec.getWith().entrySet()) {
+            JsonNode found = Converter.jsonPathFind(envelope, binding.getValue().strip());
+            if (found != null && !found.isMissingNode() && !found.isNull()) {
+                inputs.put(binding.getKey(), MAPPER.convertValue(found, Object.class));
+            }
+        }
+        return inputs;
+    }
+}

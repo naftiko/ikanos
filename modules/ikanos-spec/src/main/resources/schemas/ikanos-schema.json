@@ -1381,7 +1381,7 @@
             "$ref": "#/$defs/EventContract"
           },
           "minProperties": 1,
-          "description": "Event contracts of this aggregate, keyed by a past-tense name (`ship-departed`): the facts its flows publish with `emit` steps, as `namespace.name`. A contract only declares the event's shape; an exposed MCP event serves it with `ref:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event contracts of this aggregate, keyed by a past-tense name (`ship-departed`): the facts its flows publish with `emit` steps, as `namespace.name`. A contract only declares the event's shape; an exposed MCP event serves it with `ref:`."
         },
         "flows": {
           "type": "object",
@@ -4048,7 +4048,7 @@
         },
         "webhooks": {
           "$ref": "#/$defs/ConsumedWebhooks",
-          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`."
         },
         "events": {
           "type": "object",
@@ -4059,7 +4059,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -4316,7 +4316,7 @@
         },
         "webhooks": {
           "$ref": "#/$defs/ConsumedWebhooks",
-          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`."
         },
         "events": {
           "type": "object",
@@ -4327,7 +4327,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -4457,7 +4457,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -5140,7 +5140,7 @@
     },
     "ConsumedEventSource": {
       "type": "object",
-      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
+      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
       "properties": {
         "description": {
           "type": "string",
@@ -5286,7 +5286,7 @@
     },
     "ConsumedWebhooks": {
       "type": "object",
-      "description": "The inbound webhook endpoint of a consumed adapter: the port and path the upstream sends to, how each delivery is verified, and how the endpoint is registered upstream. A failed verification is answered 401 and never reaches a flow. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nwebhooks:\n  port: 8443\n  path: /registry\n  publicUrl: \"{{REGISTRY_HOOK_URL}}\"\n  verification:\n    preset: standard-webhooks\n    secrets: [\"{{REGISTRY_WEBHOOK_SECRET}}\"]\n```",
+      "description": "The inbound webhook endpoint of a consumed adapter: the port and path the upstream sends to, how each delivery is verified, and how the endpoint is registered upstream. A failed verification is answered 401 and never reaches a flow.\n\n**Example**:\n```yaml\nwebhooks:\n  port: 8443\n  path: /registry\n  publicUrl: \"{{REGISTRY_HOOK_URL}}\"\n  verification:\n    preset: standard-webhooks\n    secrets: [\"{{REGISTRY_WEBHOOK_SECRET}}\"]\n```",
       "properties": {
         "port": {
           "type": "integer",
@@ -5486,7 +5486,7 @@
     },
     "EventContract": {
       "type": "object",
-      "description": "An event contract of an aggregate: a fact its flows publish with `emit` steps. A contract declares the shape only; `emit` steps produce it. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-departed:\n    description: A ship left its berth\n    kind: translated\n    outputParameters:\n      imo: { type: string, required: true }\n```",
+      "description": "An event contract of an aggregate: a fact its flows publish with `emit` steps. A contract declares the shape only; `emit` steps produce it.\n\n**Example**:\n```yaml\nevents:\n  ship-departed:\n    description: A ship left its berth\n    kind: translated\n    outputParameters:\n      imo: { type: string, required: true }\n```",
       "properties": {
         "description": {
           "type": "string",
@@ -5521,7 +5521,7 @@
     },
     "FlowTrigger": {
       "type": "object",
-      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
+      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. This engine refuses to load a trigger with `ordered` for now (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
       "properties": {
         "event": {
           "type": "string",
@@ -5554,12 +5554,12 @@
         "key": {
           "type": "string",
           "minLength": 1,
-          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId`."
+          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId` (preceded by the event's `name` when `events` lists several, whose upstreams may give the same IDs)."
         },
         "keyTtlMs": {
           "type": "integer",
           "minimum": 1,
-          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook sources, and 24 hours after the checkpoint passes the event for polled sources."
+          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook sources, 24 hours for aggregate contracts, and 24 hours after the checkpoint passes the event for polled sources. A contract event is also replayed from the event log only within it: one older than its key when the capability starts again starts no flow, since its key would no longer be recognized."
         },
         "ordered": {
           "type": "string",
@@ -5585,7 +5585,7 @@
       "additionalProperties": false
     },
     "OperationStepEmit": {
-      "description": "Publishes an event of an aggregate contract. The event is appended to the event log in the same transaction as the step's journal transition, so it becomes visible exactly when the step commits. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\n- name: publish\n  type: emit\n  event: voyages.ship-departed\n  with:\n    imo: \"{{imo}}\"\n```",
+      "description": "Publishes an event of an aggregate contract. The event is appended to the event log in the same transaction as the step's journal transition, so it becomes visible exactly when the step commits.\n\n**Example**:\n```yaml\n- name: publish\n  type: emit\n  event: voyages.ship-departed\n  with:\n    imo: \"{{imo}}\"\n```",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"
@@ -7522,7 +7522,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -7655,7 +7655,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -7918,7 +7918,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -8070,7 +8070,7 @@
         },
         "webhooks": {
           "$ref": "#/$defs/ConsumedWebhooks",
-          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`."
         },
         "events": {
           "type": "object",
@@ -8081,7 +8081,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
         }
       },
       "required": [

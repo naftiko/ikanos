@@ -63,8 +63,22 @@ public final class Secrets {
         if (expected == null || actual == null) {
             return false;
         }
-        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
+        return matches(expected.getBytes(StandardCharsets.UTF_8),
                 actual.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Same as {@link #matches(String, String)}, for raw bytes such as a computed signature.
+     *
+     * @param expected the bytes expected
+     * @param actual the bytes given
+     * @return {@code true} when both are non-null and equal
+     */
+    public static boolean matches(byte[] expected, byte[] actual) {
+        if (expected == null || actual == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(expected, actual);
     }
 
     /**

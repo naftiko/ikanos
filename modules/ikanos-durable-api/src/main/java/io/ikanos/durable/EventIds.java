@@ -43,8 +43,10 @@ public final class EventIds {
     /**
      * The ID of an event an {@code emit} step publishes.
      *
-     * @param flow the flow's qualified name
-     * @param idempotencyKey the idempotency key of the execution
+     * @param flow the name that scopes the event, such as the flow's qualified name or, as the
+     *        engine passes it, the qualified name of the event contract
+     * @param idempotencyKey what identifies the execution for good, such as its idempotency key
+     *        or, as the engine passes it, its execution ID
      * @param stepKey the step's key in the execution, such as its node path
      * @param itemIndex the index of the item inside a {@code forEach}, or {@code null} outside one
      */

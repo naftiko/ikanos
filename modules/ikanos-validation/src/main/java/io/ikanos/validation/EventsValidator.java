@@ -46,7 +46,10 @@ import io.ikanos.spec.scripting.OperationStepScriptSpec;
 import io.ikanos.spec.util.NestedSteps;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepEmitSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.validation.EventExpressions.Result;
 import io.ikanos.validation.EventExpressions.Scope;
@@ -166,17 +169,16 @@ public final class EventsValidator {
             }
         }
         Map<String, AggregateSpec> aggregates = spec.getCapability().getAggregates();
+        Map<String, AggregateFlowSpec> flows = new LinkedHashMap<>();
         if (aggregates != null) {
             for (AggregateSpec aggregate : aggregates.values()) {
-                if (aggregate.getFlows() == null) {
-                    continue;
-                }
-                for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
-                    checkFlow(aggregate.getNamespace() + "." + flow.getName(), flow, index,
-                            findings);
+                if (aggregate.getFlows() != null) {
+                    aggregate.getFlows().values().forEach(flow -> flows.put(
+                            aggregate.getNamespace() + "." + flow.getName(), flow));
                 }
             }
         }
+        flows.forEach((name, flow) -> checkFlow(name, flow, index, flows, findings));
         List<ServerSpec> exposes = spec.getCapability().getExposes();
         if (exposes != null) {
             for (ServerSpec server : exposes) {
@@ -278,6 +280,61 @@ public final class EventsValidator {
                                 || step instanceof OperationStepAwaitSpec) {
                             places.add("step '" + step.getName() + "' (" + step.getType() + ") of "
                                     + where);
+                        }
+                    }
+                }
+            }
+        }
+        if (spec.getCapability().getExposes() != null) {
+            for (ServerSpec server : spec.getCapability().getExposes()) {
+                if (server instanceof McpServerSpec mcp && !mcp.getEvents().isEmpty()) {
+                    places.add("the events of MCP adapter '" + mcp.getNamespace() + "'");
+                }
+            }
+        }
+        return places;
+    }
+
+    /**
+     * The places of a capability that declare what the engine does not run yet: sources
+     * delivered by {@code poll} or by an upstream MCP server, {@code await} steps, ordered starts
+     * ({@code on.ordered}), and exposed MCP {@code events}. The engine runs the rest of phase 1:
+     * aggregate contracts and {@code emit} steps, webhook sources, and flow triggers.
+     *
+     * @return each place, such as {@code "step 'wait' (await) of flow 'voyages.clear'"}; empty
+     *         when none
+     */
+    public static List<String> notRunYet(IkanosSpec spec) {
+        List<String> places = new ArrayList<>();
+        if (spec == null || spec.getCapability() == null) {
+            return places;
+        }
+        if (spec.getCapability().getConsumes() != null) {
+            for (ClientSpec client : spec.getCapability().getConsumes()) {
+                for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
+                    EventDeliverySpec delivery = source.getValue().getDelivery();
+                    String type = delivery == null ? null : delivery.getType();
+                    if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)) {
+                        places.add("event source '" + client.getNamespace() + "."
+                                + source.getKey() + "' (" + type + " delivery)");
+                    }
+                }
+            }
+        }
+        if (spec.getCapability().getAggregates() != null) {
+            for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
+                if (aggregate.getFlows() == null) {
+                    continue;
+                }
+                for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
+                    String where = "flow '" + aggregate.getNamespace() + "." + flow.getName() + "'";
+                    if (flow.getOn() != null && flow.getOn().getOrdered() != null) {
+                        places.add("the ordered start (on.ordered) of " + where);
+                    }
+                    for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
+                        if (step instanceof OperationStepAwaitSpec) {
+                            places.add("step '" + step.getName() + "' (" + step.getType()
+                                    + ") of " + where);
                         }
                     }
                 }
@@ -500,7 +557,7 @@ public final class EventsValidator {
     // ---------------------------------------------------------------------------------------
 
     private static void checkFlow(String flowName, AggregateFlowSpec flow, Index index,
-            Findings findings) {
+            Map<String, AggregateFlowSpec> flows, Findings findings) {
         String where = "flow '" + flowName + "'";
         FlowTriggerSpec on = flow.getOn();
         if (on != null) {
@@ -521,6 +578,15 @@ public final class EventsValidator {
             triggerInputs(findings, where, flow, on);
         }
         List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
+        if (on != null) {
+            String asking = asksCaller(flowName, flows, new LinkedHashSet<>());
+            if (asking != null) {
+                findings.errors().add(where.substring(0, 1).toUpperCase() + where.substring(1)
+                        + " starts on events (on), which have no caller, but reaches "
+                        + asking + ", which asks the caller: ask in a flow an exposed tool"
+                        + " calls.");
+            }
+        }
         Set<String> visible = visibleNames(flow, steps);
         boolean awaits = false;
         for (OperationStepSpec step : steps) {
@@ -563,6 +629,39 @@ public final class EventsValidator {
             reserved(findings, where, AWAIT_ROOTS, inputNames(flow), steps,
                     "its await steps read the arriving event under that name");
         }
+    }
+
+    /**
+     * The first {@code elicit}, {@code sample} or {@code roots} step a flow reaches, in its own
+     * steps or in the flows it calls at any depth, as {@code <type> step '<name>' of flow
+     * '<flow>'}; {@code null} when none.
+     */
+    private static String asksCaller(String flowName, Map<String, AggregateFlowSpec> flows,
+            Set<String> visited) {
+        AggregateFlowSpec flow = flows.get(flowName);
+        if (flow == null || !visited.add(flowName)) {
+            return null;
+        }
+        if (flow.getCall() != null && flow.getCall().getOperation() != null) {
+            String found = asksCaller(flow.getCall().getOperation(), flows, visited);
+            if (found != null) {
+                return found;
+            }
+        }
+        for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
+            if (step instanceof OperationStepElicitSpec || step instanceof OperationStepSampleSpec
+                    || step instanceof OperationStepRootsSpec) {
+                return step.getType() + " step '" + step.getName() + "' of flow '" + flowName
+                        + "'";
+            }
+            if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
+                String found = asksCaller(call.getCall(), flows, visited);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /**

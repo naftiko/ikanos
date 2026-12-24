@@ -17,7 +17,20 @@
  *                       once, when the capability loads, and the engine refuses another. Like the
  *                       engine, a variable inside a `{{#section}}` is not checked;
  *   - "webhook-secret-binds": a verification secret holds literal text, besides its Mustache tags:
- *                       the secret is written into the capability rather than read from a binding.
+ *                       the secret is written into the capability rather than read from a binding;
+ *   - "durable-ingress": a webhook source under durability mode `none`, where an acknowledged
+ *                       event is held in memory only, and lost if the process stops first;
+ *   - "webhook-event-match": a `webhooks` block that feeds several sources, one of which declares
+ *                       no `delivery.match`, so it takes every delivery;
+ *   - "webhooks-path-unique": a `webhooks` path that another `webhooks` block or an exposed adapter
+ *                       on the same port also serves, or that holds the other's path;
+ *   - "webhook-verification-timestamp": a verification with no signed time (`github`, or `custom`
+ *                       without `timestamp`), whose replay protection rests on the event ID;
+ *   - "event-has-producer": an aggregate contract no `emit` step publishes;
+ *   - "event-no-cycles": flows chained through `on` and `emit` that start one another forever;
+ *   - "event-past-tense-name": a contract whose name does not end in a past participle;
+ *   - "event-kind-trigger": a `projection` contract published by no window trigger, or a
+ *                       `derived` one published by no correlating flow or `await`.
  *
  * Messages never quote a secret's value.
  */
@@ -48,6 +61,22 @@ export default function events(document, options) {
       secrets(hooks).forEach((secret, index) => checkReferences(secret, bindings,
         path.concat("verification", "secrets", index), "secret " + (index + 1), results));
     });
+  } else if (check === "durable-ingress") {
+    checkDurableIngress(document, results);
+  } else if (check === "webhook-event-match") {
+    checkWebhookEventMatch(document, results);
+  } else if (check === "webhooks-path-unique") {
+    checkWebhooksPathUnique(document, results);
+  } else if (check === "webhook-verification-timestamp") {
+    webhooks(document, (hooks, path) => checkVerificationTimestamp(hooks, path, results));
+  } else if (check === "event-has-producer") {
+    checkHasProducer(document, results);
+  } else if (check === "event-no-cycles") {
+    checkNoCycles(document, results);
+  } else if (check === "event-past-tense-name") {
+    contracts(document, (name, contract, path) => checkPastTense(name, path, results));
+  } else if (check === "event-kind-trigger") {
+    checkKindTrigger(document, results);
   } else if (check === "webhook-secret-binds") {
     webhooks(document, (hooks, path) => secrets(hooks).forEach((secret, index) => {
       if (typeof secret === "string" && secret.replace(TAG, "").trim() !== "") {
@@ -281,4 +310,291 @@ function collectBindings(doc) {
     result.byNamespace.set(bind.namespace, keys);
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 1 rules (#1474): sources, contracts and the flows between them
+// ---------------------------------------------------------------------------------------------
+
+/** The entries of a list or a map, each with the key or index that locates it. */
+function entries(value) {
+  if (Array.isArray(value)) {
+    return value.map((item, index) => ({ key: index, value: item }));
+  }
+  return isObject(value) ? Object.entries(value).map(([key, item]) => ({ key, value: item })) : [];
+}
+
+/** Each consumed adapter, with its path. */
+function consumed(document, visit) {
+  const scan = (consumes, basePath) => entries(consumes).forEach(({ key, value }) => {
+    if (isObject(value)) {
+      visit(value, basePath.concat(key));
+    }
+  });
+  scan(document.consumes, ["consumes"]);
+  scan(document.capability && document.capability.consumes, ["capability", "consumes"]);
+}
+
+/** Each aggregate with a namespace, with its path. */
+function aggregates(document, visit) {
+  const scan = (list, basePath) => entries(list).forEach(({ key, value }) => {
+    if (isObject(value) && typeof value.namespace === "string") {
+      visit(value, basePath.concat(key));
+    }
+  });
+  scan(document.aggregates, ["aggregates"]);
+  scan(document.capability && document.capability.aggregates, ["capability", "aggregates"]);
+}
+
+/** Each aggregate contract, as `namespace.key`, with its path. */
+function contracts(document, visit) {
+  aggregates(document, (aggregate, path) => entries(aggregate.events).forEach(({ key, value }) => {
+    if (isObject(value)) {
+      visit(aggregate.namespace + "." + key, value, path.concat("events", key));
+    }
+  }));
+}
+
+/** Each flow, as `namespace.key`, with its path. */
+function namedFlows(document, visit) {
+  aggregates(document, (aggregate, path) => entries(aggregate.flows).forEach(({ key, value }) => {
+    if (isObject(value)) {
+      visit(aggregate.namespace + "." + key, value, path.concat("flows", key));
+    }
+  }));
+}
+
+/** The events a trigger starts its flow on. */
+function triggerEvents(on) {
+  if (!isObject(on)) {
+    return [];
+  }
+  const names = [];
+  if (typeof on.event === "string") {
+    names.push(on.event);
+  }
+  if (Array.isArray(on.events)) {
+    on.events.filter((name) => typeof name === "string").forEach((name) => names.push(name));
+  }
+  return names;
+}
+
+/** The contracts the emit steps of a flow publish, nested ones included. */
+function emitted(flow, path) {
+  return allSteps(flow.steps, path.concat("steps"), [])
+    .filter(({ step }) => step.type === "emit" && typeof step.event === "string")
+    .map(({ step }) => step.event);
+}
+
+function controlMode(document) {
+  const scan = (exposes) => entries(exposes).map(({ value }) => value)
+    .find((adapter) => isObject(adapter) && adapter.type === "control");
+  const control = scan(document.exposes) || scan(document.capability && document.capability.exposes);
+  return control && isObject(control.durability) && typeof control.durability.mode === "string"
+    ? control.durability.mode : "none";
+}
+
+function webhookSources(adapter) {
+  return entries(adapter.events).filter(({ value }) => isObject(value)
+    && isObject(value.delivery) && value.delivery.type === "webhook");
+}
+
+function checkDurableIngress(document, results) {
+  const mode = controlMode(document);
+  if (mode === "local" || mode === "distributed") {
+    return;
+  }
+  consumed(document, (adapter, path) => webhookSources(adapter).forEach(({ key }) => {
+    results.push({
+      message: "Event source '" + adapter.namespace + "." + key + "' receives webhooks under "
+        + "durability mode '" + mode + "': a delivery is acknowledged before anything is kept "
+        + "past a restart, and its event is lost if the process stops first. Declare 'local' "
+        + "or 'distributed'.",
+      path: path.concat("events", key),
+    });
+  }));
+}
+
+function checkWebhookEventMatch(document, results) {
+  consumed(document, (adapter, path) => {
+    const sources = webhookSources(adapter);
+    if (sources.length < 2) {
+      return;
+    }
+    sources.filter(({ value }) => typeof value.delivery.match !== "string")
+      .forEach(({ key }) => {
+        results.push({
+          message: "Event source '" + adapter.namespace + "." + key + "' declares no "
+            + "delivery.match, but its webhooks feed " + sources.length + " sources: it takes "
+            + "every delivery. Tell its deliveries apart with a match.",
+          path: path.concat("events", key, "delivery"),
+        });
+      });
+  });
+}
+
+/** A path as a listener mounts it: the root is "". */
+function mountPath(path) {
+  return typeof path !== "string" || path === "/" ? "" : path.replace(/\/+$/, "");
+}
+
+function overlaps(a, b) {
+  return a === b || (a !== "" && b.startsWith(a + "/")) || (b !== "" && a.startsWith(b + "/"));
+}
+
+function checkWebhooksPathUnique(document, results) {
+  const mounts = []; // { port, path, what, hookPath, exclusive }
+  const scanExposes = (exposes) => entries(exposes).forEach(({ value }) => {
+    if (isObject(value) && Number.isInteger(value.port) && value.port > 0) {
+      mounts.push({ port: value.port, path: mountPath(value.path),
+        what: "the " + value.type + " adapter" + (value.namespace ? " '" + value.namespace + "'" : ""),
+        // The control adapter shares its port with nothing, whatever the paths
+        exclusive: value.type === "control" });
+    }
+  });
+  scanExposes(document.exposes);
+  scanExposes(document.capability && document.capability.exposes);
+  webhooks(document, (hooks, path) => {
+    if (!Number.isInteger(hooks.port)) {
+      return;
+    }
+    const own = { port: hooks.port, path: mountPath(hooks.path), hookPath: path.concat("path"),
+      what: "another webhooks block" };
+    mounts.filter((other) => other.port === own.port
+        && (other.exclusive || overlaps(own.path, other.path)))
+      .forEach((other) => {
+        results.push({
+          message: other.exclusive
+            ? "The webhooks on port " + own.port + " share it with " + other.what + ", which "
+              + "needs a port of its own. Move the webhooks to another port."
+            : "The webhooks path '" + (hooks.path || "/") + "' on port " + own.port
+              + " overlaps " + other.what + " on that port, at '" + (other.path || "/") + "'. "
+              + "Give each a distinct path, neither inside the other.",
+          path: other.exclusive ? path.concat("port") : own.hookPath,
+        });
+      });
+    mounts.push(own);
+  });
+}
+
+function checkVerificationTimestamp(hooks, path, results) {
+  const verification = isObject(hooks.verification) ? hooks.verification : {};
+  const preset = typeof verification.preset === "string" ? verification.preset
+    : "standard-webhooks";
+  const unsigned = preset === "github"
+    || (preset === "custom" && typeof verification.timestamp !== "string");
+  if (unsigned) {
+    results.push({
+      message: "The webhook verification ('" + preset + "') signs no time, so a replayed "
+        + "delivery passes it: replay protection rests on deduplication by event ID alone"
+        + (preset === "custom" ? ". Declare 'timestamp' when the upstream signs one." : "."),
+      path: path.concat("verification"),
+    });
+  }
+}
+
+function checkHasProducer(document, results) {
+  const produced = new Set();
+  namedFlows(document, (name, flow, path) => emitted(flow, path).forEach((e) => produced.add(e)));
+  contracts(document, (name, contract, path) => {
+    if (!produced.has(name)) {
+      results.push({
+        message: "Event contract '" + name + "' is emitted by no flow: no event of it is ever "
+          + "published. Emit it from a flow, or remove it.",
+        path,
+      });
+    }
+  });
+}
+
+function checkNoCycles(document, results) {
+  const flows = new Map(); // name -> { emits, path }
+  const startedBy = new Map(); // event -> [flow]
+  namedFlows(document, (name, flow, path) => {
+    flows.set(name, { emits: emitted(flow, path), path });
+    // A guarded trigger (on.when) starts only on some events, so it can end the chain
+    if (isObject(flow.on) && typeof flow.on.when === "string") {
+      return;
+    }
+    triggerEvents(flow.on).forEach((event) => {
+      if (!startedBy.has(event)) {
+        startedBy.set(event, []);
+      }
+      startedBy.get(event).push(name);
+    });
+  });
+  const next = (name) => flows.get(name).emits.flatMap((event) => startedBy.get(event) || []);
+  const reported = new Set();
+  const state = new Map(); // name -> 1 visiting, 2 done
+  const visit = (name, trail) => {
+    state.set(name, 1);
+    for (const following of next(name)) {
+      if (state.get(following) === 1) {
+        const cycle = trail.slice(trail.indexOf(following)).concat(following);
+        const key = [...cycle.slice(0, -1)].sort().join(",");
+        if (!reported.has(key)) {
+          reported.add(key);
+          results.push({
+            message: "Flows start one another forever through on and emit: "
+              + cycle.join(" -> ") + ". Break the chain with a guard (on.when) or another event.",
+            path: flows.get(following).path.concat("on"),
+          });
+        }
+      } else if (!state.has(following)) {
+        visit(following, trail.concat(following));
+      }
+    }
+    state.set(name, 2);
+  };
+  for (const name of flows.keys()) {
+    if (!state.has(name)) {
+      visit(name, [name]);
+    }
+  }
+}
+
+/** Past participles that do not end in -ed. */
+const IRREGULAR = new Set(["begun", "bound", "bought", "broken", "brought", "built", "cast",
+  "caught", "chosen", "come", "cut", "dealt", "done", "drawn", "driven", "eaten", "fallen",
+  "felt", "forgotten", "found", "frozen", "given", "gone", "got", "gotten", "grown", "heard",
+  "held", "hidden", "hit", "hurt", "kept", "known", "laid", "led", "left", "lent", "let", "lit",
+  "lost", "made", "meant", "met", "paid", "put", "quit", "read", "rebuilt", "reset", "risen",
+  "run", "said", "seen", "sent", "set", "shot", "shown", "shut", "sold", "sought", "spent",
+  "split", "spoken", "stolen", "stood", "struck", "swept", "taken", "taught", "thought",
+  "thrown", "told", "torn", "understood", "undone", "upset", "withdrawn", "woken", "won",
+  "worn", "written"]);
+
+function checkPastTense(name, path, results) {
+  const words = name.substring(name.indexOf(".") + 1).split(/[-_]/).filter((w) => w !== "");
+  const last = words.length === 0 ? "" : words[words.length - 1].toLowerCase();
+  if (!last.endsWith("ed") && !IRREGULAR.has(last)) {
+    results.push({
+      message: "Event contract '" + name + "' should be named as a fact that happened, ending in "
+        + "a past participle, such as 'ship-departed' or 'invoice-paid'.",
+      path,
+    });
+  }
+}
+
+function checkKindTrigger(document, results) {
+  const producers = new Map(); // contract -> [flow]
+  namedFlows(document, (name, flow, path) => emitted(flow, path).forEach((event) => {
+    if (!producers.has(event)) {
+      producers.set(event, []);
+    }
+    producers.get(event).push({ flow, path });
+  }));
+  // Only what flows can declare today is checked: a projection waits for window triggers
+  // (on.window), and correlating triggers (on.correlate) will also satisfy a derived event.
+  contracts(document, (name, contract, path) => {
+    const flows = producers.get(name) || [];
+    if (contract.kind === "derived" && !flows.some(({ flow, path: flowPath }) =>
+        allSteps(flow.steps, flowPath.concat("steps"), []).some(({ step }) => step.type === "await"))) {
+      results.push({
+        message: "Event contract '" + name + "' is derived, but no flow that awaits another "
+          + "event (an await step) emits it: a derived event follows from several.",
+        path: path.concat("kind"),
+      });
+    }
+  });
 }

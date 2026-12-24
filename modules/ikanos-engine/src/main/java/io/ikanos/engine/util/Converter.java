@@ -512,7 +512,7 @@ public class Converter {
      * @return The extracted JsonNode, or {@link MissingNode} if the path is empty, not found or
      *         invalid
      */
-    static JsonNode jsonPathFind(JsonNode root, String mapping) {
+    public static JsonNode jsonPathFind(JsonNode root, String mapping) {
         return jsonPathFind(root, mapping, true);
     }
 

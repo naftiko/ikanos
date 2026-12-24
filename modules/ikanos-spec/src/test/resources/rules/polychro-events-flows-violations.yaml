@@ -1,0 +1,144 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Events flow violations"
+  description: "Breaks each phase 1 MCP Events rule on sources, contracts and the flows between them"
+capability:
+  binds:
+    - namespace: hooks
+      keys:
+        GITHUB_WEBHOOK_SECRET: GITHUB_WEBHOOK_SECRET
+  consumes:
+    - type: http
+      namespace: github
+      baseUri: "https://api.github.example"
+      resources:
+        repos:
+          path: /repos
+          operations:
+            list-repos:
+              method: GET
+      # ikanos-webhooks-path-unique: the MCP adapter on port 3001 is mounted at /github/mcp,
+      # and the control adapter on port 3001 needs that port of its own
+      # ikanos-webhook-verification-timestamp: the github preset signs no time
+      webhooks:
+        port: 3001
+        path: /github
+        verification:
+          preset: github
+          secrets: ["{{GITHUB_WEBHOOK_SECRET}}"]
+      events:
+        # ikanos-event-durable-ingress: durability mode memory
+        # ikanos-webhook-event-match: two webhook sources, this one without a match
+        push-received:
+          delivery:
+            type: webhook
+          eventId: "$.headers['x-github-delivery']"
+          outputParameters:
+            ref: { type: string, mapping: "$.body.ref" }
+        issue-opened:
+          delivery:
+            type: webhook
+            match: "headers['x-github-event'] == 'issues'"
+          eventId: "$.headers['x-github-delivery']"
+          outputParameters:
+            title: { type: string, mapping: "$.body.issue.title" }
+  aggregates:
+    - title: Builds
+      namespace: builds
+      events:
+        # ikanos-event-has-producer: no flow emits it
+        # ikanos-event-past-tense-name: a state, not a fact
+        build-status:
+          description: The status of a build
+          outputParameters:
+            status: { type: string }
+        build-started:
+          description: A build started
+          outputParameters:
+            ref: { type: string }
+        build-finished:
+          description: A build finished
+          outputParameters:
+            ref: { type: string }
+        # ikanos-event-kind-trigger: no flow with an await step emits this derived event
+        builds-summarized:
+          description: The builds of the day
+          kind: derived
+          outputParameters:
+            count: { type: integer }
+        build-retried:
+          description: A build was retried
+          outputParameters:
+            attempt: { type: integer }
+      flows:
+        start-build:
+          description: Starts a build on a push
+          on:
+            event: github.push-received
+            with: { ref: "$.data.ref" }
+          inputParameters:
+            ref: { type: string, description: The ref pushed, required: true }
+          steps:
+            - name: started
+              type: emit
+              event: builds.build-started
+              with: { ref: "{{ref}}" }
+            - name: summarized
+              type: emit
+              event: builds.builds-summarized
+              with: { count: 1 }
+        # ikanos-event-no-cycles: build-started starts run-build, whose build-finished starts
+        # rebuild, whose build-started starts run-build again
+        run-build:
+          description: Runs a build
+          on:
+            event: builds.build-started
+            with: { ref: "$.data.ref" }
+          inputParameters:
+            ref: { type: string, description: The ref to build, required: true }
+          steps:
+            - name: finished
+              type: emit
+              event: builds.build-finished
+              with: { ref: "{{ref}}" }
+        rebuild:
+          description: Builds again
+          on:
+            event: builds.build-finished
+            with: { ref: "$.data.ref" }
+          inputParameters:
+            ref: { type: string, description: The ref to build, required: true }
+          steps:
+            - name: again
+              type: emit
+              event: builds.build-started
+              with: { ref: "{{ref}}" }
+        # Not a cycle: the guard (on.when) stops the retries
+        retry-build:
+          description: Retries a build, three times at most
+          on:
+            event: builds.build-retried
+            when: "data.attempt < 3"
+            with: { attempt: "$.data.attempt" }
+          inputParameters:
+            attempt: { type: integer, description: The attempt retried, required: true }
+          steps:
+            - name: retried
+              type: emit
+              event: builds.build-retried
+              with: { attempt: "{{attempt}}" }
+  exposes:
+    - type: mcp
+      namespace: builds-mcp
+      address: localhost
+      port: 3001
+      path: /github/mcp
+      tools:
+        list-repos:
+          description: Lists the repositories
+          call: github.list-repos
+    - type: control
+      address: localhost
+      port: 3001
+      durability:
+        mode: memory

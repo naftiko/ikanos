@@ -27,7 +27,9 @@ import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.NodePath;
+import io.ikanos.durable.Publication;
 import io.ikanos.durable.Runner;
+import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.core.DirectRunner;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedResult;
@@ -116,11 +118,16 @@ public final class Executions {
                             // Shutting down: stop before this action, leaving it to the next
                             // process.
                             scope.checkNotStopping();
-                            return DurableScope.within(
-                                    scope.child(request.executionId(), request.path()),
+                            DurableScope child = scope.child(request.executionId(),
+                                    request.path());
+                            Object value = DurableScope.within(child,
                                     () -> ExecutionInputs.within(inputs, request.path(),
                                             () -> runJournaledNode(request.action(), run,
                                                     runner)));
+                            // The events an emit step published commit with its outcome
+                            List<EventRecord> published = child.drainPublished();
+                            return published.isEmpty() ? value
+                                    : new Publication(value, published);
                         });
                 if (result instanceof ExecutionResult.Completed) {
                     // Recorded before this run started: walk the tree once against the journal,
