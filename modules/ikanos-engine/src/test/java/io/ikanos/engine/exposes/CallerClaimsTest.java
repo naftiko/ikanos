@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,7 +81,7 @@ class CallerClaimsTest {
 
         assertEquals("alice", CallerClaims.claim(root, "sub"));
         assertNull(CallerClaims.claim(root, "tenant"));
-        assertEquals(Map.of("sub", "alice"), ((CallerRoot) root).validatedClaims());
+        assertEquals(claims, ((CallerRoot) root).validatedClaims());
     }
 
     @Test
@@ -90,7 +91,8 @@ class CallerClaimsTest {
 
         assertEquals("alice", CallerClaims.claim(root, "sub"));
         assertNull(CallerClaims.claim(root, "tenant"));
-        assertFalse(((CallerRoot) root).validatedClaims().containsKey("tenant"));
+        assertTrue(((CallerRoot) root).validatedClaims().containsKey("tenant"));
+        assertNull(((CallerRoot) root).validatedClaims().get("tenant"));
     }
 
     @Test

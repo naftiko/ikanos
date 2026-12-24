@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +42,7 @@ import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.validation.CallerRoot;
 
 /** Unit tests for {@link AccessControl}, the {@code authorization} check of exposed adapters (#999). */
 class AccessControlTest {
@@ -236,6 +238,17 @@ class AccessControlTest {
         assertTrue(claims.getClaims().containsKey("realm_access.roles"));
 
         assertNotNull(AccessControl.check(claim("realm_access.roles", "editor"), claims));
+    }
+
+    @Test
+    void checkShouldNotFallBackToANestedPathWhenTheCallerRootHoldsTheLiteralClaimAsNull() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("realm_access", Map.of("roles", List.of("editor")));
+        claims.put("realm_access.roles", null);
+        CallerRoot root = (CallerRoot) CallerClaims.of(claims);
+
+        assertNotNull(AccessControl.check(claim("realm_access.roles", "editor"),
+                root.validatedClaims()));
     }
 
     @Test
