@@ -512,6 +512,20 @@ class S3ClientAdapterTest {
     }
 
     @Test
+    void callShouldFailWith503WhenTheAdapterIsStopped() throws Exception {
+        answers = s -> Answer.of(200, "text/plain", "x");
+        onStub("{{file}}", "read:\n  action: get\n");
+        S3Invocation prepared = (S3Invocation) adapter.prepare("read", Map.of("file", "a"));
+        adapter.start();
+        adapter.stop();
+
+        ConsumedResult result = prepared.invoke();
+
+        assertEquals(503, result.status());
+        assertTrue(seen.isEmpty(), "nothing is sent, and no client is built again");
+    }
+
+    @Test
     void stopShouldLeaveTheAdapterReadyToStartAgain() throws Exception {
         answers = s -> Answer.of(200, "text/plain", "x");
         onStub("{{file}}", "read:\n  action: get\n");

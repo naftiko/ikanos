@@ -85,10 +85,12 @@ import io.ikanos.validation.BinarySize;
  *
  * <p>When the adapter is built, {@code bucket}, {@code region}, {@code endpoint} and the
  * credentials are resolved once from the capability bindings, never from call parameters, and
- * every operation is checked, so a mistake fails the capability at load. The SDK client is built
- * then too, without any network call, with the settings that keep the calls portable across S3
- * implementations: checksums only when an operation requires one (no CRC trailers), no
- * {@code aws-chunked} payload signing, and the addressing style the entry declares.</p>
+ * every operation is checked, so a mistake fails the capability at load. The SDK client, the
+ * presigner and, for {@code awsCredentialChain}, the credential chain are built on
+ * {@link #start()} (or on a call made before it) and closed on {@link #stop()}, with the settings
+ * that keep the calls portable across S3 implementations: checksums only when an operation
+ * requires one (no CRC trailers), no {@code aws-chunked} payload signing, and the addressing
+ * style the entry declares.</p>
  *
  * <p>{@link #prepare} renders the key, the body and the other templates from the call
  * parameters, so a refused value fails before anything is sent; {@link S3Invocation} runs the
@@ -136,6 +138,8 @@ public class S3ClientAdapter extends ClientAdapter {
     private final Map<String, Operation> operations;
     /** Built on start, or on the first call, and closed on stop. */
     private volatile Clients clients;
+    /** Set by {@link #stop()}: a call then fails instead of building clients nothing closes. */
+    private boolean stopped;
 
     /** The SDK objects of a started adapter, closed together. */
     private record Clients(S3Client client, S3Presigner presigner,
@@ -593,6 +597,15 @@ public class S3ClientAdapter extends ClientAdapter {
         } catch (SdkException e) {
             log(operation, e);
             return S3Failures.of(operation.view(), e);
+        } catch (IllegalStateException e) {
+            // The adapter stopped before or during the call: its client is closed
+            if (!isStopped()) {
+                throw e;
+            }
+            LOGGER.warning(() -> "S3 operation " + getNamespace() + "." + operation.name()
+                    + " failed: the adapter is stopped");
+            return S3ConsumedResult.failure(operation.view(), 503, S3Failures.reason(503),
+                    new S3Failures.S3ClientException("the adapter is stopped"), null);
         }
     }
 
@@ -768,8 +781,14 @@ public class S3ClientAdapter extends ClientAdapter {
 
     /** Logs a failure with the service's status, error code and request ID, never its message. */
     private void log(Operation operation, SdkException e) {
-        String detail = e instanceof AwsServiceException service ? S3Failures.describe(service)
-                : "no answer (" + e.getClass().getSimpleName() + ")";
+        String detail;
+        if (e instanceof AwsServiceException service) {
+            detail = S3Failures.describe(service);
+        } else if (S3Failures.ioCause(e) != null) {
+            detail = "no answer (" + S3Failures.ioCause(e).getClass().getSimpleName() + ")";
+        } else {
+            detail = "no request sent (" + e.getClass().getSimpleName() + ")";
+        }
         LOGGER.log(Level.WARNING, "S3 operation {0}.{1} failed: {2}",
                 new Object[] {getNamespace(), operation.name(), detail});
     }
@@ -793,7 +812,12 @@ public class S3ClientAdapter extends ClientAdapter {
      * leaks nothing; the client opens connections on the first call.
      */
     @Override
-    public synchronized void start() {
+    public void start() {
+        startClients();
+    }
+
+    private synchronized Clients startClients() {
+        stopped = false;
         if (clients == null) {
             AwsCredentialsProvider provider = credentials != null ? credentials
                     : DefaultCredentialsProvider.builder().build();
@@ -807,11 +831,17 @@ public class S3ClientAdapter extends ClientAdapter {
                 throw e;
             }
         }
+        return clients;
+    }
+
+    private synchronized boolean isStopped() {
+        return stopped;
     }
 
     /** Closes what {@link #start()} built; the adapter can start again. */
     @Override
     public synchronized void stop() {
+        stopped = true;
         Clients started = clients;
         clients = null;
         if (started != null) {
@@ -833,13 +863,20 @@ public class S3ClientAdapter extends ClientAdapter {
         }
     }
 
-    /** @return the started SDK objects, starting the adapter on a call made before start */
+    /**
+     * @return the started SDK objects, starting the adapter on a call made before start
+     * @throws IllegalStateException once the adapter is stopped, until it starts again
+     */
     private Clients clients() {
         Clients started = clients;
-        if (started == null) {
-            start();
-            started = clients;
+        if (started != null) {
+            return started;
         }
-        return started;
+        synchronized (this) {
+            if (stopped) {
+                throw new IllegalStateException("The S3 adapter is stopped");
+            }
+            return startClients();
+        }
     }
 }
