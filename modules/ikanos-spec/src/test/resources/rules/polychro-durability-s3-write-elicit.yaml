@@ -5,7 +5,8 @@ info:
     Negative fixture: under the none mode, one flow writes an object with an
     S3 put, then asks for a confirmation. The answer replays the steps, so the
     put would run again. A second flow reads the object's metadata before
-    asking, which is harmless.
+    asking, and a third signs an upload URL before asking, both harmless: a
+    replayed presignPut only signs another URL.
     MUST FIRE ikanos-elicit-after-unsafe-requires-durability once, on the
     first flow's question.
 capability:
@@ -26,6 +27,10 @@ capability:
           describe-note:
             action: head
             description: Reads the metadata of one note.
+          upload-link:
+            action: presignPut
+            description: Signs an upload URL for one note.
+            expiresIn: PT5M
           save-note:
             action: put
             description: Writes one note.
@@ -70,6 +75,22 @@ capability:
             fields:
               confirmed:
                 type: boolean
+      link-then-confirm:
+        description: Signs an upload URL, then asks for a confirmation
+        inputParameters:
+          id: { type: string, description: Note id }
+        steps:
+          - name: link
+            type: call
+            what: docs.upload-link
+            with:
+              id: notes.id
+          - name: confirm
+            type: elicit
+            message: Confirm the upload
+            fields:
+              confirmed:
+                type: boolean
   exposes:
   - type: mcp
     address: localhost
@@ -84,3 +105,7 @@ capability:
       describe-then-confirm:
         description: Read a note's metadata, then confirm
         ref: notes.describe-then-confirm
+      link-then-confirm:
+        description: Sign an upload URL, then confirm
+        ref: notes.link-then-confirm
+        hints: { readOnly: false }

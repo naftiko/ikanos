@@ -428,8 +428,10 @@ rules:
     description: >
       A flow that declares `safe: true` or `idempotent: true` must only call
       targets that are too: other flows (by their effective semantics),
-      consumed MCP tools (by their local `hints`), or consumed HTTP operations
-      (by their method, per RFC 9110). Otherwise the flow would publish
+      consumed MCP tools (by their local `hints`), consumed HTTP operations
+      (by their method, per RFC 9110), or consumed S3 operations (by the
+      method of their action: `get`, `list` and `presignGet` as GET, `head`
+      as HEAD, `put` as PUT, `delete` as DELETE, `presignPut` as POST). Otherwise the flow would publish
       read-only or idempotent MCP hints that do not hold. Calls into an
       imported consumes namespace are not checked: the imported document is
       out of reach of a single-document lint. The same holds for an exposed
@@ -626,7 +628,9 @@ rules:
       multi round-trip request). Every call before the question therefore runs
       again on each answer, which is only harmless when it is read-only: a
       consumed HTTP operation with a safe method, a consumed MCP tool with
-      `hints.readOnly: true`, a SQL procedure without `readOnly: false`, or a
+      `hints.readOnly: true`, a SQL procedure without `readOnly: false`, a
+      consumed S3 operation that changes nothing in the bucket (`get`,
+      `head`, `list`, `presignGet` or `presignPut`, which only signs a URL), or a
       flow with `semantics.safe: true`. Declare a
       durability mode, or ask the question before the first write.
     severity: error
@@ -1667,6 +1671,26 @@ rules:
       function: pattern
       functionOptions:
         match: "^\\{\\{[A-Za-z0-9_.-]+\\}\\}$"
+
+  ikanos-s3-write-exposure:
+    message: "{{error}}"
+    description: >
+      An S3 `put`, `delete` or `presignPut` changes the bucket, or hands out
+      the right to. An exposed MCP tool that reaches one must not claim
+      `hints.readOnly: true`, nor inherit it from the `hints` of its MCP
+      exposes block, an MCP resource or prompt must not reach one, a REST
+      operation that reaches one must not use GET or HEAD, and an aggregate
+      flow that reaches one must not declare `semantics.safe: true`. A target
+      reaches an operation through its `call`, its steps, its `ref`, and the
+      flows those name, followed transitively. The engine refuses the same
+      capabilities when they load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: sql-procedures
+      functionOptions:
+        check: s3-exposure
 
   # Structured JSON body markers (#1132): the engine refuses these when the
   # capability loads and in `ikanos validate`

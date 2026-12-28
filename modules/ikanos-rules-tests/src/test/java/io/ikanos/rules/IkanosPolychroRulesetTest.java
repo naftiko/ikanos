@@ -2057,7 +2057,7 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void elicitSafetyRuleShouldCountAnS3PutAsUnsafeAndAnS3HeadAsSafe() {
-        // The put flow fires; the flow that reads the metadata before asking does not.
+        // The put flow fires; the flows that read the metadata or sign an upload URL do not.
         LintResult result = lintFixture("rules/polychro-durability-s3-write-elicit.yaml");
         assertEquals(1, findings(result, "ikanos-elicit-after-unsafe-requires-durability"),
             "Expected one replay finding, on the question after the S3 put."
@@ -2065,6 +2065,16 @@ public class IkanosPolychroRulesetTest {
         assertTrue(result.output().lines().anyMatch(line -> line.contains("save-then-confirm")
                 && line.contains("ikanos-elicit-after-unsafe-requires-durability")),
             result.output());
+    }
+
+    @Test
+    public void s3WriteExposureRuleShouldFireWhenAReadOnlyClaimReachesAnS3Write() {
+        LintResult result = lintFixture("rules/polychro-s3-write-exposure-violations.yaml");
+        assertEquals(4, findings(result, "ikanos-s3-write-exposure"),
+            "Expected the read-only tool, the resource, the REST GET and the safe flow.\n"
+                + result.output());
+        assertTrue(result.output().lines().noneMatch(line -> line.contains("read-note")
+                && line.contains("ikanos-s3-write-exposure")), result.output());
     }
 
     @Test

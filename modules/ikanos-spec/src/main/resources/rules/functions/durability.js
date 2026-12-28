@@ -15,8 +15,9 @@
  *                       again. A target is read-only when it is a consumed HTTP
  *                       operation with a safe method (RFC 9110), a consumed MCP
  *                       tool with `hints.readOnly: true`, a consumed S3 operation
- *                       whose action only reads (`get`, `head`, `list`,
- *                       `presignGet`), or a flow declaring
+ *                       whose action changes nothing in the bucket (`get`,
+ *                       `head`, `list`, `presignGet`, or `presignPut`, which
+ *                       only signs a URL again on a replay), or a flow declaring
  *                       `semantics.safe: true`. Targets in an imported namespace
  *                       are out of reach of a single-document lint and skipped;
  *   - "sealing-key-binds": `durability.sealingKey` is not a single Mustache
@@ -329,12 +330,14 @@ function buildSafety(capability) {
         }
       }
     } else if (consumed.type === "s3") {
-      // An S3 operation only reads unless its action writes, or hands out a write (#1550)
+      // An S3 operation is replay-safe unless it changes the bucket: a presignPut only signs
+      // a URL, locally, so running it again changes nothing (#1550)
       for (const r of entries(consumed.resources)) {
         for (const o of entries(r.value && r.value.operations)) {
           const action = o.value && o.value.action;
           safe.set(consumed.namespace + "." + o.key,
-            action === "get" || action === "head" || action === "list" || action === "presignGet");
+            action === "get" || action === "head" || action === "list"
+              || action === "presignGet" || action === "presignPut");
         }
       }
     } else if (consumed.type === "sql") {
