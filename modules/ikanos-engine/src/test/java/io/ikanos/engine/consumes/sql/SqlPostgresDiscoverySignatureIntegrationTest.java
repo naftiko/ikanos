@@ -61,6 +61,10 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
             ddl.execute("create function open_orders(status text) returns refcursor"
                     + " language plpgsql as $$ declare c refcursor; begin"
                     + " open c for select status; return c; end $$");
+            ddl.execute("create procedure bump(in a int, inout b int) language plpgsql"
+                    + " as $$ begin b := a + b; end $$");
+            ddl.execute("create function split_first(out head text, whole text)"
+                    + " language sql as $$ select split_part(whole, ' ', 1) $$");
             ddl.execute("create function today_count() returns int language sql"
                     + " as $$ select 1 $$");
             ddl.execute("create type mood as enum ('calm', 'busy')");
@@ -248,6 +252,54 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                   status: { type: string, position: 1 }
                 outParameters:
                   orders: { position: 2, sqlType: OTHER }
+                """));
+    }
+
+    @Test
+    void startShouldCountTheOutArgumentsOfAProcedure() {
+        // a CALL passes a procedure's OUT arguments, so the INOUT position is bound
+        assertDoesNotThrow(() -> start("bump", "&escapeSyntaxCallMode=callIfNoReturn", """
+                inputParameters:
+                  a: { type: integer, position: 1 }
+                  b: { type: integer, position: 2 }
+                outParameters:
+                  b: { position: 2, sqlType: INTEGER }
+                """));
+    }
+
+    @Test
+    void startShouldFailAProcedureCalledWithMoreArgumentsThanItTakes() {
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> start("bump",
+                "&escapeSyntaxCallMode=callIfNoReturn", """
+                inputParameters:
+                  a: { type: integer, position: 1 }
+                  b: { type: integer, position: 2 }
+                  c: { type: integer, position: 3 }
+                """));
+
+        assertMentions(e.getMessage(), "bump(int4, int4)", "takes 2 parameters");
+    }
+
+    @Test
+    void startShouldCompareAnInputPastAFunctionOutArgument() {
+        // PostgreSQL leaves the OUT argument out: the input at position 2 fills whole
+        IllegalStateException e = failedStart("split_first", """
+                outParameters:
+                  head: { position: 1, sqlType: VARCHAR }
+                inputParameters:
+                  whole: { type: integer, position: 2 }
+                """);
+
+        assertMentions(e.getMessage(), "'whole'", "INTEGER", "text", "sqlType: VARCHAR");
+    }
+
+    @Test
+    void startShouldPassAnInputPastAFunctionOutArgument() {
+        assertDoesNotThrow(() -> start("split_first", "", """
+                outParameters:
+                  head: { position: 1, sqlType: VARCHAR }
+                inputParameters:
+                  whole: { type: string, position: 2 }
                 """));
     }
 

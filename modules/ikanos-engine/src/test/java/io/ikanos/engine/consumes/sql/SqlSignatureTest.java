@@ -347,6 +347,41 @@ class SqlSignatureTest {
                 + " where it takes varchar"), result.failure());
     }
 
+    private static final String INOUT_AT_2 = """
+            inputParameters:
+              a: { type: integer, position: 1 }
+              b: { type: integer, position: 2 }
+            outParameters:
+              b: { position: 2, sqlType: INTEGER }
+            """;
+
+    private static Signature bump() {
+        return new Signature("public.bump", List.of(new Parameter(1, Types.INTEGER, "int4"),
+                new Parameter(2, Types.INTEGER, "int4", true)));
+    }
+
+    @Test
+    void compareShouldCountTheOutArgumentsOfAPostgresProcedure() throws Exception {
+        // a CALL passes a procedure's OUT arguments: a value bound there (INOUT) is one
+        Result result = SqlSignature.compare(procedure(INOUT_AT_2), "bump", List.of(bump()),
+                true, false, false);
+
+        assertEquals(Result.MATCH, result);
+    }
+
+    @Test
+    void compareShouldWarnOfAnOutOnlyPositionOfAPostgresProcedure() throws Exception {
+        Result result = SqlSignature.compare(procedure("""
+                inputParameters:
+                  a: { type: integer, position: 1 }
+                outParameters:
+                  b: { position: 2, sqlType: INTEGER }
+                """), "bump", List.of(bump()), true, false, false);
+
+        assertNull(result.failure());
+        assertTrue(result.warning().contains("OUT position [2]"), result.warning());
+    }
+
     @Test
     void compareShouldFailAnInputToARoutineThatTakesNone() throws Exception {
         Result result = onPostgres("""

@@ -987,6 +987,8 @@ public class SqlClientAdapter extends ClientAdapter {
                     try (ResultSet found = catalog.getProcedures(inDatabase, inSchema, pattern)) {
                         listed = found.next();
                     }
+                    // since PostgreSQL 11, pgjdbc lists only procedures here, not functions
+                    boolean procedureListed = listed;
                     if (!listed && functions) {
                         try (ResultSet found = catalog.getFunctions(inDatabase, inSchema,
                                 pattern)) {
@@ -997,7 +999,7 @@ public class SqlClientAdapter extends ClientAdapter {
                     }
                     if (listed) {
                         return checkSignature(catalog, procedure, system, untypedStrings,
-                                inDatabase, inSchema, pattern, functions);
+                                inDatabase, inSchema, pattern, functions, procedureListed);
                     }
                 }
             }
@@ -1012,17 +1014,20 @@ public class SqlClientAdapter extends ClientAdapter {
      * list them gets a warning, not a failure.
      *
      * <p>{@code inDatabase}, {@code inSchema} and {@code pattern} are the arguments the procedure
-     * was listed with.</p>
+     * was listed with, and {@code procedureListed} whether {@code getProcedures} listed it: on
+     * PostgreSQL, a procedure, whose {@code OUT} arguments a {@code CALL} passes, rather than a
+     * function, whose {@code OUT} arguments PostgreSQL leaves out.</p>
      */
     static String checkSignature(DatabaseMetaData catalog, Procedure procedure, String system,
             boolean untypedStrings, String inDatabase, String inSchema, String pattern,
-            boolean functions) {
+            boolean functions, boolean procedureListed) {
+        boolean postgres = "postgresql".equals(system);
         String storedName = procedure.spec().getStoredProcedure().trim();
         SqlSignature.Result result;
         try {
             result = SqlSignature.compare(procedure, storedName,
                     SqlSignature.read(catalog, inDatabase, inSchema, pattern, functions),
-                    "postgresql".equals(system), untypedStrings);
+                    postgres, untypedStrings, postgres && !procedureListed);
         } catch (SQLException e) {
             result = new SqlSignature.Result(null, "the parameters of stored procedure "
                     + storedName + " could not be read (SQLState " + e.getSQLState()
