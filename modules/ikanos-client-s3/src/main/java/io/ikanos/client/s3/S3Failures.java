@@ -13,6 +13,7 @@
  */
 package io.ikanos.client.s3;
 
+import java.io.IOException;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkException;
 import io.ikanos.engine.consumes.ConsumedOperationView;
@@ -28,7 +29,9 @@ import io.ikanos.engine.consumes.ConsumedOperationView;
  *   <li>any other answer (400, 401, 403 AccessDenied, SignatureDoesNotMatch, 409, 5xx): 502, a
  *       problem for the operator, not the caller;</li>
  *   <li>no answer (a refused connection, a timeout, an unknown host): 502, step outcome
- *       {@code unreachable}.</li>
+ *       {@code unreachable};</li>
+ *   <li>no request at all (no credentials found, a request the SDK refuses): 502, without that
+ *       outcome, so a retry on {@code unreachable} does not hide a misconfiguration.</li>
  * </ul>
  *
  * <p>The reason is generic and the cause handed on to telemetry carries the service's error code
@@ -73,9 +76,34 @@ final class S3Failures {
             return S3ConsumedResult.failure(operation, status, reason(status),
                     new S3ClientException(describe(service)), null);
         }
+        IOException io = ioCause(e);
+        if (io != null) {
+            return S3ConsumedResult.failure(operation, 502, reason(502),
+                    new S3ClientException("no answer from the object store ("
+                            + io.getClass().getSimpleName() + ")"), UNREACHABLE);
+        }
+        // Nothing was sent, or nothing could be: no credentials found, a request the SDK
+        // refused. A problem for the operator, never a transient one
         return S3ConsumedResult.failure(operation, 502, reason(502),
-                new S3ClientException("no answer from the object store ("
-                        + e.getClass().getSimpleName() + ")"), UNREACHABLE);
+                new S3ClientException(isMissingCredentials(e)
+                        ? "no credentials: the AWS credential chain found none"
+                        : "the call failed before reaching the object store ("
+                                + e.getClass().getSimpleName() + ")"), null);
+    }
+
+    /** @return the first I/O failure in the cause chain, or {@code null} */
+    static IOException ioCause(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof IOException io) {
+                return io;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isMissingCredentials(SdkException e) {
+        String message = e.getMessage();
+        return message != null && message.startsWith("Unable to load credentials");
     }
 
     /** @return the status, error code and request ID of an answer, never its message */

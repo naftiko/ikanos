@@ -38,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import tools.jackson.databind.JsonNode;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.s3.S3ClientSpec;
@@ -385,6 +386,18 @@ class S3ClientAdapterTest {
     }
 
     @Test
+    void listShouldSendNoTokenWhenCalledWithoutParameters() throws Exception {
+        answers = s -> Answer.of(200, "application/xml",
+                "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
+        onStub("", "list:\n  action: list\n  continuationToken: \"{{cursor}}\"\n");
+
+        call("list", Map.of());
+
+        String query = String.valueOf(seen.get(0).query());
+        assertFalse(query.contains("continuation-token"), query);
+    }
+
+    @Test
     void listShouldStartOverWhenTheTokenRendersEmpty() throws Exception {
         answers = s -> Answer.of(200, "application/xml",
                 "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
@@ -475,7 +488,39 @@ class S3ClientAdapterTest {
 
         assertEquals(502, result.status());
         assertEquals("unreachable", result.stepOutcome());
-        assertTrue(result.noResponseReceived() || result.status() == 502);
+    }
+
+    @Test
+    void ofShouldNotCallAFailureBeforeAnyRequestUnreachable() {
+        S3ConsumedResult result = S3Failures.of(null, SdkClientException.create(
+                "Unable to load credentials from any of the providers in the chain"));
+
+        assertEquals(502, result.status());
+        assertNull(result.stepOutcome(), "a missing credential is no transient failure");
+        assertEquals("no credentials: the AWS credential chain found none",
+                result.failureCause().getMessage());
+    }
+
+    @Test
+    void ofShouldCallAnIoFailureUnreachable() {
+        S3ConsumedResult result = S3Failures.of(null, SdkClientException.create(
+                "Unable to execute HTTP request", new java.net.ConnectException("refused")));
+
+        assertEquals("unreachable", result.stepOutcome());
+        assertTrue(result.failureCause().getMessage().contains("ConnectException"),
+                result.failureCause().getMessage());
+    }
+
+    @Test
+    void stopShouldLeaveTheAdapterReadyToStartAgain() throws Exception {
+        answers = s -> Answer.of(200, "text/plain", "x");
+        onStub("{{file}}", "read:\n  action: get\n");
+        adapter.start();
+        adapter.stop();
+        adapter.stop();
+        adapter.start();
+
+        assertEquals(200, call("read", Map.of("file", "a")).status());
     }
 
     @Test
@@ -638,6 +683,14 @@ class S3ClientAdapterTest {
         assertTrue(refused(KEYS, "{{file}}",
                 "save:\n  action: put\n  body: { type: formUrlEncoded, data: { a: b } }\n")
                 .getMessage().contains("formUrlEncoded"));
+    }
+
+    @Test
+    void loadShouldRefuseAMisusedBodyMarker() {
+        IllegalArgumentException e = refused(KEYS, "{{file}}",
+                "save:\n  action: put\n  body: { type: json, data: { $onlyIf: urgent, a: b } }\n");
+
+        assertTrue(e.getMessage().contains("$onlyIf"), e.getMessage());
     }
 
     @Test

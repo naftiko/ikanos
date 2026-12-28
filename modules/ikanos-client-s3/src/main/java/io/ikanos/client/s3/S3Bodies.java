@@ -28,6 +28,7 @@ import tools.jackson.databind.ObjectMapper;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.JsonBodyMarkers;
 
 /**
  * Renders the {@code body} of a {@code put} into the bytes and media type of the object, with the
@@ -70,6 +71,13 @@ final class S3Bodies {
         }
         if (!"json".equalsIgnoreCase(String.valueOf(type)) && !(data instanceof String)) {
             return "needs a string template in data";
+        }
+        if (!(data instanceof String)) {
+            // As on an HTTP body: a misused $onlyIf, $first or $keep fails the load, not a call
+            List<String> markers = JsonBodyMarkers.findErrors(data);
+            if (!markers.isEmpty()) {
+                return "misuses a body marker: " + String.join("; ", markers);
+            }
         }
         return null;
     }

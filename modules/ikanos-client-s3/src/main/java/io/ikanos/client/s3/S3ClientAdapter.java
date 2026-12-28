@@ -131,10 +131,16 @@ public class S3ClientAdapter extends ClientAdapter {
     private final URI endpoint;
     private final boolean pathStyle;
     private final boolean anonymous;
+    /** Static keys or anonymous; {@code null} for the AWS credential chain, built on start. */
     private final AwsCredentialsProvider credentials;
     private final Map<String, Operation> operations;
-    private final S3Client client;
-    private final S3Presigner presigner;
+    /** Built on start, or on the first call, and closed on stop. */
+    private volatile Clients clients;
+
+    /** The SDK objects of a started adapter, closed together. */
+    private record Clients(S3Client client, S3Presigner presigner,
+            AwsCredentialsProvider credentials) {
+    }
 
     public S3ClientAdapter(Capability capability, S3ClientSpec spec) {
         super(capability, spec);
@@ -147,8 +153,6 @@ public class S3ClientAdapter extends ClientAdapter {
         this.credentials = credentials(spec.getAuthentication(), bindings);
         long maxSize = size("maxSize", spec.getMaxSize(), BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES);
         this.operations = Collections.unmodifiableMap(operations(spec, maxSize));
-        this.client = buildClient();
-        this.presigner = buildPresigner();
     }
 
     // ----------------------------------------------------------------------------------------
@@ -232,7 +236,8 @@ public class S3ClientAdapter extends ClientAdapter {
             return AnonymousCredentialsProvider.create();
         }
         if (authentication instanceof AwsCredentialChainAuthenticationSpec) {
-            return DefaultCredentialsProvider.builder().build();
+            // Built on start: the chain holds threads and connections until it is closed
+            return null;
         }
         if (!(authentication instanceof AwsSigV4AuthenticationSpec keys)) {
             throw new IllegalArgumentException(where() + " cannot use " + authentication.getType()
@@ -450,10 +455,10 @@ public class S3ClientAdapter extends ClientAdapter {
                 .build();
     }
 
-    S3Client buildClient() {
+    S3Client buildClient(AwsCredentialsProvider provider) {
         S3ClientBuilder builder = S3Client.builder()
                 .region(Region.of(region))
-                .credentialsProvider(credentials)
+                .credentialsProvider(provider)
                 .httpClientBuilder(UrlConnectionHttpClient.builder()
                         .connectionTimeout(Duration.ofSeconds(10))
                         .socketTimeout(Duration.ofSeconds(60)))
@@ -471,10 +476,10 @@ public class S3ClientAdapter extends ClientAdapter {
         return builder.build();
     }
 
-    S3Presigner buildPresigner() {
+    S3Presigner buildPresigner(AwsCredentialsProvider provider) {
         S3Presigner.Builder builder = S3Presigner.builder()
                 .region(Region.of(region))
-                .credentialsProvider(credentials)
+                .credentialsProvider(provider)
                 .serviceConfiguration(serviceConfiguration());
         if (endpoint != null) {
             builder.endpointOverride(endpoint);
@@ -538,7 +543,10 @@ public class S3ClientAdapter extends ClientAdapter {
         if (S3OperationSpec.PUT.equals(operation.action())) {
             body = S3Bodies.render(at, spec.getBody(), values);
         }
-        if (spec.getContinuationToken() != null) {
+        // A token whose placeholder has no value starts over: the first page is asked for without
+        // one, and an empty parameter map would otherwise leave the tag in the token
+        if (spec.getContinuationToken() != null
+                && Resolver.missingVariables(spec.getContinuationToken(), values).isEmpty()) {
             String token = Resolver.resolveMustacheTemplate(spec.getContinuationToken(), values);
             continuationToken = token == null || token.isBlank() ? null
                     : singleLine(at, "continuationToken", token);
@@ -590,7 +598,7 @@ public class S3ClientAdapter extends ClientAdapter {
 
     private ConsumedResult get(S3Invocation call) {
         Operation operation = call.s3Operation();
-        try (ResponseInputStream<GetObjectResponse> in = client.getObject(
+        try (ResponseInputStream<GetObjectResponse> in = clients().client().getObject(
                 r -> r.bucket(bucket).key(call.key()))) {
             GetObjectResponse response = in.response();
             Long length = response.contentLength();
@@ -630,7 +638,8 @@ public class S3ClientAdapter extends ClientAdapter {
     }
 
     private ConsumedResult head(S3Invocation call) {
-        HeadObjectResponse response = client.headObject(r -> r.bucket(bucket).key(call.key()));
+        HeadObjectResponse response = clients().client()
+                .headObject(r -> r.bucket(bucket).key(call.key()));
         ObjectNode document = JSON.createObjectNode();
         document.put("key", call.key());
         if (response.contentLength() != null) {
@@ -663,9 +672,10 @@ public class S3ClientAdapter extends ClientAdapter {
                             + operation.maxSize() + " bytes"), null);
         }
         String contentType = call.contentType() != null ? call.contentType() : body.mediaType();
-        PutObjectResponse response = client.putObject(r -> r.bucket(bucket).key(call.key())
-                .contentType(contentType).contentLength((long) body.bytes().length),
-                RequestBody.fromBytes(body.bytes()));
+        PutObjectResponse response = clients().client()
+                .putObject(r -> r.bucket(bucket).key(call.key())
+                        .contentType(contentType).contentLength((long) body.bytes().length),
+                        RequestBody.fromBytes(body.bytes()));
         ObjectNode document = JSON.createObjectNode();
         document.put("key", call.key());
         putIfPresent(document, "eTag", response.eTag());
@@ -674,7 +684,7 @@ public class S3ClientAdapter extends ClientAdapter {
     }
 
     private ConsumedResult delete(S3Invocation call) {
-        client.deleteObject(r -> r.bucket(bucket).key(call.key()));
+        clients().client().deleteObject(r -> r.bucket(bucket).key(call.key()));
         ObjectNode document = JSON.createObjectNode();
         document.put("key", call.key());
         return S3ConsumedResult.document(call.s3Operation().view(), document, Map.of());
@@ -693,7 +703,7 @@ public class S3ClientAdapter extends ClientAdapter {
         if (call.continuationToken() != null) {
             request.continuationToken(call.continuationToken());
         }
-        ListObjectsV2Response response = client.listObjectsV2(request.build());
+        ListObjectsV2Response response = clients().client().listObjectsV2(request.build());
         ObjectNode document = JSON.createObjectNode();
         ArrayNode objects = document.putArray("objects");
         for (S3Object object : response.contents()) {
@@ -722,12 +732,14 @@ public class S3ClientAdapter extends ClientAdapter {
         Operation operation = call.s3Operation();
         PresignedRequest presigned;
         if (S3OperationSpec.PRESIGN_GET.equals(operation.action())) {
-            presigned = presigner.presignGetObject(r -> r.signatureDuration(operation.expiresIn())
-                    .getObjectRequest(g -> g.bucket(bucket).key(call.key())));
+            presigned = clients().presigner()
+                    .presignGetObject(r -> r.signatureDuration(operation.expiresIn())
+                            .getObjectRequest(g -> g.bucket(bucket).key(call.key())));
         } else {
-            presigned = presigner.presignPutObject(r -> r.signatureDuration(operation.expiresIn())
-                    .putObjectRequest(p -> p.bucket(bucket).key(call.key())
-                            .contentType(call.contentType())));
+            presigned = clients().presigner()
+                    .presignPutObject(r -> r.signatureDuration(operation.expiresIn())
+                            .putObjectRequest(p -> p.bucket(bucket).key(call.key())
+                                    .contentType(call.contentType())));
         }
         ObjectNode document = JSON.createObjectNode();
         document.put("url", presigned.url().toString());
@@ -775,17 +787,59 @@ public class S3ClientAdapter extends ClientAdapter {
         };
     }
 
+    /**
+     * Builds the SDK client, the presigner and, for {@code awsCredentialChain}, the credential
+     * chain. Nothing is built before, so a capability rejected after its adapters were created
+     * leaks nothing; the client opens connections on the first call.
+     */
     @Override
-    public void start() {
-        // The SDK client opens connections on the first call
+    public synchronized void start() {
+        if (clients == null) {
+            AwsCredentialsProvider provider = credentials != null ? credentials
+                    : DefaultCredentialsProvider.builder().build();
+            S3Client client = null;
+            try {
+                client = buildClient(provider);
+                clients = new Clients(client, buildPresigner(provider), provider);
+            } catch (RuntimeException e) {
+                close(client);
+                close(provider);
+                throw e;
+            }
+        }
     }
 
+    /** Closes what {@link #start()} built; the adapter can start again. */
     @Override
-    public void stop() {
-        client.close();
-        presigner.close();
-        if (credentials instanceof SdkAutoCloseable closeable) {
-            closeable.close();
+    public synchronized void stop() {
+        Clients started = clients;
+        clients = null;
+        if (started != null) {
+            close(started.client());
+            close(started.presigner());
+            close(started.credentials());
         }
+    }
+
+    private static void close(Object closeable) {
+        if (closeable instanceof SdkAutoCloseable sdk) {
+            sdk.close();
+        } else if (closeable instanceof AutoCloseable other) {
+            try {
+                other.close();
+            } catch (Exception e) {
+                // Nothing to do: the adapter is stopping
+            }
+        }
+    }
+
+    /** @return the started SDK objects, starting the adapter on a call made before start */
+    private Clients clients() {
+        Clients started = clients;
+        if (started == null) {
+            start();
+            started = clients;
+        }
+        return started;
     }
 }
