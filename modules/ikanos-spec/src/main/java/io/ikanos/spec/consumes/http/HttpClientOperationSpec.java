@@ -146,7 +146,8 @@ public class HttpClientOperationSpec extends OperationSpec {
 
     /**
      * Whether a call to this operation may be sent twice: its {@code idempotent} when declared,
-     * else by its method, per RFC 9110 (GET, HEAD, OPTIONS, PUT, DELETE; GET when none is set).
+     * else by its method, per RFC 9110 (GET, HEAD, OPTIONS, PUT, DELETE). The schema requires a
+     * method; one left unset is taken as GET, defensively.
      */
     public boolean effectiveIdempotent() {
         Boolean declared = idempotent.get();

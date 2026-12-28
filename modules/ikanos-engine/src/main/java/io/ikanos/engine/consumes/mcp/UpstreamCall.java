@@ -75,7 +75,10 @@ final class UpstreamCall {
     /** Field of a send and its outcome: the caller's round whose answers it sent. */
     private static final String ANSWERED_IN = "answeredIn";
 
-    /** Field of a task reply: when the upstream task was created, in epoch milliseconds. */
+    /**
+     * Field of a task reply: when Ikanos received the {@code create} reply, by its own clock, in
+     * epoch milliseconds. Not the upstream's creation time.
+     */
     static final String CREATED_AT = "createdAt";
     private static final ObjectMapper JSON = IkanosMappers.json();
 
@@ -390,10 +393,11 @@ final class UpstreamCall {
     }
 
     /**
-     * When the wait on {@code task} gives up, in epoch milliseconds: its creation plus its
-     * {@code ttlMs}, as the upstream counts it, so a wait resumed after a restart or a failover
-     * does not outlive the task. A task journaled without its creation time counts from
-     * {@code now}; one without a {@code ttlMs} waits until it ends.
+     * When the wait on {@code task} gives up, in epoch milliseconds: when Ikanos received
+     * the {@code create} reply ({@link #CREATED_AT}, journaled with it) plus its
+     * {@code ttlMs}, so a wait resumed after a restart or a failover does not outlive the task.
+     * A task journaled without that time counts from {@code now}; one without a {@code ttlMs}
+     * waits until it ends.
      */
     static long deadline(JsonNode task, long now) {
         long ttl = task.path("ttlMs").asLong(0);
