@@ -121,6 +121,16 @@ final class SqlConsumedResult implements ConsumedResult {
     }
 
     /**
+     * A procedure declared with {@code rows: one} that found no row (#1547): 404, so the step's
+     * outcome is {@code not-found}, which a flow can accept with {@code successCriteria}. A write
+     * rolls back.
+     */
+    static SqlConsumedResult noRow(ConsumedOperationView operation) {
+        return new SqlConsumedResult(operation, null, 404, reason(404), new SqlClientException(
+                "found no row, where its procedure declares rows: one"));
+    }
+
+    /**
      * A capped write whose driver reported no row count, as SQL Server does under
      * {@code SET NOCOUNT ON}: 502, rolled back, since {@code maxAffectedRows} cannot be checked.
      */
@@ -147,6 +157,7 @@ final class SqlConsumedResult implements ConsumedResult {
     private static String reason(int status) {
         return switch (status) {
             case 400 -> "The database rejected an input value";
+            case 404 -> "No row matches the request";
             case 409 -> "The call conflicts with a database constraint";
             case 503 -> "No database connection available";
             case 504 -> "The database call timed out";
@@ -161,15 +172,16 @@ final class SqlConsumedResult implements ConsumedResult {
     }
 
     /**
-     * A failure the adapter classified from its SQLState or its pool: a rejected value (400), a
-     * broken constraint or {@code maxAffectedRows} (409), no free connection (503) or a timeout
-     * (504). Anything else, such as a syntax or access error, a connection failure or a
+     * A failure the adapter classified from its SQLState or its pool: a rejected value (400), no
+     * row for a procedure with {@code rows: one} (404), a broken constraint or
+     * {@code maxAffectedRows} (409), no free connection (503) or a timeout (504). Anything else, such as a syntax or access error, a connection failure or a
      * PL/pgSQL {@code RAISE} with the default SQLState {@code P0001}, stays {@code 502}: a
      * problem for the operator or the author, not the caller.
      */
     @Override
     public boolean callerFacing() {
-        return status == 400 || status == 409 || status == 503 || status == 504;
+        return status == 400 || status == 404 || status == 409 || status == 503
+                || status == 504;
     }
 
     @Override

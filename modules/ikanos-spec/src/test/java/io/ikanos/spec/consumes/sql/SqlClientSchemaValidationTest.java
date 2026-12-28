@@ -419,6 +419,34 @@ class SqlClientSchemaValidationTest {
     }
 
     @Test
+    void schemaAndRuntimeShouldAcceptADeclaredRowCount() throws Exception {
+        String yaml = capability(GET_CUSTOMER.replace("  timeoutMs: 5000",
+                "  rows: one\n  timeoutMs: 5000"));
+
+        assertTrue(validate(yaml).isEmpty(), "rows: one must validate: " + validate(yaml));
+        SqlProcedureSpec procedure = ((SqlClientSpec) YAML.readValue(yaml, IkanosSpec.class)
+                .getCapability().getConsumes().get(0)).getProcedures().get("get-customer");
+        assertEquals(SqlProcedureSpec.ROWS_ONE, procedure.getRows());
+    }
+
+    @Test
+    void schemaShouldAcceptARowCountOnAStoredProcedure() throws Exception {
+        String yaml = capability(GET_BALANCE.replace("readOnly: true",
+                "readOnly: true\n  rows: optional"));
+
+        assertTrue(validate(yaml).isEmpty(), "rows applies to stored procedures too: "
+                + validate(yaml));
+    }
+
+    @Test
+    void schemaShouldRejectAnUnknownRowCount() throws Exception {
+        String yaml = capability(GET_CUSTOMER.replace("  timeoutMs: 5000",
+                "  rows: several\n  timeoutMs: 5000"));
+
+        assertFalse(validate(yaml).isEmpty(), "rows is one, optional or many");
+    }
+
+    @Test
     void schemaShouldRejectMaxAffectedRowsOnAStoredProcedure() throws Exception {
         String yaml = capability(GET_BALANCE.replace("readOnly: true",
                 "readOnly: false\n  maxAffectedRows: 1"));

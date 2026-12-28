@@ -34,6 +34,7 @@ capability:
             -- one customer
             select id, name, 'a:b' as tag, '{{1,2},{3,4}}' as grid from customers
             where id = {{customer-id}} or legacy_id = {{ customer-id }}
+          rows: one
           inputParameters:
             customer-id: { type: string }
           outputParameters:

@@ -45,6 +45,7 @@ public class SqlProcedureSpec extends OperationSpec {
     private final AtomicReference<Integer> timeoutMs = new AtomicReference<>();
     private final AtomicReference<Integer> fetchSize = new AtomicReference<>();
     private final AtomicReference<Integer> maxAffectedRows = new AtomicReference<>();
+    private final AtomicReference<String> rows = new AtomicReference<>();
     private final List<String> generatedKeys = new CopyOnWriteArrayList<>();
 
     public SqlProcedureSpec() {
@@ -134,6 +135,30 @@ public class SqlProcedureSpec extends OperationSpec {
 
     public void setMaxAffectedRows(Integer maxAffectedRows) {
         this.maxAffectedRows.set(maxAffectedRows);
+    }
+
+    /** {@code rows}: any number of rows, none included (the default). */
+    public static final String ROWS_MANY = "many";
+
+    /** {@code rows}: exactly one row; none is {@code not-found}. */
+    public static final String ROWS_ONE = "one";
+
+    /** {@code rows}: zero or one row. */
+    public static final String ROWS_OPTIONAL = "optional";
+
+    /**
+     * How many rows one call returns: {@link #ROWS_MANY}, {@link #ROWS_ONE} or
+     * {@link #ROWS_OPTIONAL} (#1547).
+     *
+     * @return the declared value, or {@code null} when absent ({@code many})
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getRows() {
+        return rows.get();
+    }
+
+    public void setRows(String rows) {
+        this.rows.set(rows);
     }
 
     /**

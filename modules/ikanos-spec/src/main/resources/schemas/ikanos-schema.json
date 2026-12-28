@@ -4541,6 +4541,16 @@
           "type": "integer",
           "minimum": 1,
           "description": "Write statements only: the most rows one call may change, as the driver counts them. Past it, the call rolls back and fails with 409, so nothing changes. A `storedProcedure` cannot declare it: drivers do not report the rows a procedure changes."
+        },
+        "rows": {
+          "type": "string",
+          "enum": [
+            "many",
+            "one",
+            "optional"
+          ],
+          "default": "many",
+          "description": "How many rows one call returns, counted in `rows` of the row document (on a write, the rows of a `RETURNING` or `OUTPUT` clause, never the rows changed). `many` (default): any number, none included, is a success. `one`: no row fails the call with 404 and the outcome `not-found`, which a step can accept with `successCriteria`; several rows fail it with 502. `optional`: zero or one row; several fail the call with 502. A write that breaks it rolls back."
         }
       },
       "required": [
