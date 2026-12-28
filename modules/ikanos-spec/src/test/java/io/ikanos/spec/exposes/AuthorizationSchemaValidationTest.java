@@ -322,6 +322,58 @@ class AuthorizationSchemaValidationTest {
         assertTrue(adapter.getAuthentication().requiresCredential());
     }
 
+    // ─── policy (#1068) ─────────────────────────────────────────────────────────
+
+    /** Asks entitlements.can-edit-record whether the caller may edit the record. */
+    private static final String POLICY = """
+            authorization:
+              scopes: [records.write]
+              policy:
+                call: entitlements.can-edit-record
+                with:
+                  user: "{{auth.claims.sub}}"
+                  record: "{{id}}"
+                allow: "$.allowed == true"
+            """;
+
+    @Test
+    void schemaShouldAcceptPolicyOnRestResourceOperationAndMcpTool() throws Exception {
+        assertValid(rest(OAUTH2, POLICY, ""));
+        assertValid(rest(OAUTH2, "", POLICY));
+        assertValid(mcp(OAUTH2, POLICY));
+    }
+
+    @Test
+    void schemaShouldRejectPolicyOnAnAdapter() throws Exception {
+        assertInvalid(rest(OAUTH2 + POLICY, "", ""));
+        assertInvalid(mcp(OAUTH2 + POLICY, ""));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "authorization:\n  policy:\n    allow: \"$.allowed == true\"\n",
+        "authorization:\n  policy:\n    call: entitlements.can-edit\n",
+        "authorization:\n  policy:\n    call: can-edit\n    allow: \"$.allowed == true\"\n",
+        "authorization:\n  policy:\n    call: e.can-edit\n    allow: \"$.ok == true\"\n"
+                + "    cache: 60\n"})
+    void schemaShouldRejectAPolicyWithoutCallOrAllowOrWithAnUnknownField(String authorization)
+            throws Exception {
+        assertInvalid(rest(OAUTH2, "", authorization));
+    }
+
+    @Test
+    void specShouldReadPolicy() throws Exception {
+        IkanosSpec spec = YAML_MAPPER.readValue(rest(OAUTH2, "", POLICY), IkanosSpec.class);
+        RestServerSpec adapter = (RestServerSpec) spec.getCapability().getExposes().get(0);
+        AuthorizationPolicySpec policy = adapter.getResources().get("records").getOperations()
+                .get("update").getAuthorization().getPolicy();
+
+        assertEquals("entitlements.can-edit-record", policy.getCall());
+        assertEquals(Map.of("user", "{{auth.claims.sub}}", "record", "{{id}}"),
+                policy.getWith());
+        assertEquals("$.allowed == true", policy.getAllow());
+    }
+
     /** A REST adapter with one resource holding one PUT operation, each with an optional block. */
     private static String rest(String adapter, String resource, String operation) {
         return """

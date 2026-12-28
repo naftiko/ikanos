@@ -27,6 +27,7 @@ import org.restlet.Context;
 import org.restlet.data.Status;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
+import io.ikanos.engine.exposes.AuthorizationPolicies;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.Capability;
@@ -383,6 +384,53 @@ public class ToolHandler {
     }
 
     /**
+     * Asks the tool's {@code policy}, if it has one (#1068): the tool's own {@code authorization},
+     * since an adapter-level one cannot declare a policy.
+     *
+     * @param arguments the checked arguments, with the caller's claims
+     * @throws AuthorizationPolicies.PolicyDeniedException when the policy does not allow the call
+     */
+    private void requirePolicy(String toolName, McpServerToolSpec toolSpec,
+            Map<String, Object> arguments) {
+        AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
+                AuthorizationPolicies.of(toolSpec.getAuthorization()), arguments, stepExecutor,
+                "MCP tool '" + toolName + "'");
+        if (!decision.allowed()) {
+            throw new AuthorizationPolicies.PolicyDeniedException(decision);
+        }
+    }
+
+    /**
+     * Asks the tool's {@code policy} on the request's thread, for a call about to run as a task
+     * (#1068): a refused call then gets its refusal instead of a task that fails. The arguments
+     * are checked as {@link #handleToolCall} checks them; when they are invalid, the policy is not
+     * asked here, and the task reports them, before any upstream call.
+     *
+     * @return whether the policy allowed the call, so the task need not ask again
+     *         ({@link AuthorizationPolicies#runAllowed}); {@code false} when the tool has no
+     *         policy or its arguments are invalid
+     * @throws AuthorizationPolicies.PolicyDeniedException when the policy does not allow the call
+     */
+    public boolean allowedBeforeTask(String toolName, Map<String, Object> arguments) {
+        McpServerToolSpec toolSpec = toolSpecs.get(toolName);
+        if (toolSpec == null || AuthorizationPolicies.of(toolSpec.getAuthorization()) == null) {
+            return false;
+        }
+        Map<String, Object> checked;
+        try {
+            checked = declaredArguments(toolName, arguments);
+            checked = InputDefaults.apply(getInputParameters(toolName), checked);
+            checked = checkArgumentTypes(toolName, checked);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        checked = checked != null ? new HashMap<>(checked) : new HashMap<>();
+        CallerClaims.putInto(checked, CallerClaims.current());
+        requirePolicy(toolName, toolSpec, checked);
+        return true;
+    }
+
+    /**
      * @return the tool {@link #handleToolCall} runs for this name, or {@code null} when it knows
      *         none: found by the tool's name, which is not always its key in the adapter's map
      */
@@ -432,6 +480,12 @@ public class ToolHandler {
         // is dispatching, never from an argument.
         arguments = arguments != null ? new HashMap<>(arguments) : new HashMap<>();
         CallerClaims.putInto(arguments, CallerClaims.current());
+
+        // A policy that reads the call decides now, before the tool's 'with' and any upstream
+        // call (#1068), unless it already allowed this call before its task was created
+        if (!AuthorizationPolicies.isAllowedAlready()) {
+            requirePolicy(toolName, toolSpec, arguments);
+        }
 
         // Merge arguments with tool-level 'with' parameters.
         // 'with' values are Mustache templates resolved against the tool arguments,

@@ -18,6 +18,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.AuthorizationPolicies;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
@@ -52,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_REQUEST;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -177,9 +179,16 @@ public class ToolsCallHandler extends McpCallHandler {
                     // whether it came without a credential, for the reads it makes
                     Map<String, Object> caller = CallerClaims.current();
                     boolean anonymous = CallerClaims.isAnonymous();
+                    // A policy decides before the task exists, so a refused call is refused
+                    // now, not as a failed task (#1068)
+                    boolean allowed =
+                            adapter.getToolHandler().allowedBeforeTask(toolName, arguments);
                     return new HandlerSuccessResult(adapter.getTaskService().create(entry,
                             principal, argumentsNode, () -> CallerClaims.runAs(caller, anonymous,
-                                    () -> callTool(toolName, arguments))));
+                                    () -> allowed
+                                            ? AuthorizationPolicies.runAllowed(
+                                                    () -> callTool(toolName, arguments))
+                                            : callTool(toolName, arguments))));
                 }
                 // A client without tasks is answered synchronously only when the flow is expected
                 // to finish within the synchronous budget.
@@ -203,8 +212,30 @@ public class ToolsCallHandler extends McpCallHandler {
             Context.getCurrentLogger().log(Level.SEVERE, "Error handling tools call", e);
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
+            AuthorizationPolicies.PolicyDeniedException denied =
+                    AuthorizationPolicies.PolicyDeniedException.find(e);
+            if (denied != null) {
+                return forbidden(idNode, denied);
+            }
             return new HandlerSuccessResult(executionFailure(e));
         }
+    }
+
+    /**
+     * The answer to a call its tool's policy refused (#1068): the JSON-RPC error of a call whose
+     * token lacks a scope, {@code -32600} "Forbidden", and {@code 403} on the HTTP response while
+     * it is not committed, without the {@code insufficient_scope} challenge, since no other token
+     * would change the answer. The message never carries the policy's answer; it names the error
+     * reference when the policy failed rather than refused.
+     */
+    static HandlerResult forbidden(JsonNode idNode,
+            AuthorizationPolicies.PolicyDeniedException denied) {
+        org.restlet.Response http = org.restlet.Response.getCurrent();
+        if (http != null && !http.isCommitted()) {
+            http.setStatus(org.restlet.data.Status.CLIENT_ERROR_FORBIDDEN);
+        }
+        return new HandlerFailureResult(INVALID_REQUEST, buildJsonRpcError(idNode,
+                INVALID_REQUEST.getCode(), denied.getMessage()));
     }
 
     /**
@@ -606,6 +637,10 @@ public class ToolsCallHandler extends McpCallHandler {
         } catch (IllegalArgumentException e) {
             Context.getCurrentLogger().log(Level.FINE, "Invalid arguments for " + name, e);
             return toolError("Invalid arguments for " + name + ": " + e.getMessage());
+        } catch (AuthorizationPolicies.PolicyDeniedException e) {
+            // Refused by its policy (#1068): a tool error for that call only, as any failure
+            // of one call of the batch
+            return toolError(name + ": " + e.getMessage());
         } catch (Exception e) {
             return executionFailure(e);
         }
@@ -673,7 +708,9 @@ public class ToolsCallHandler extends McpCallHandler {
 
             result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
             return result;
-        } catch (UnknownToolException | InputRequiredException e) {
+        } catch (UnknownToolException | InputRequiredException
+                | AuthorizationPolicies.PolicyDeniedException e) {
+            // A call its policy refused (#1068) is refused as a request, not as a tool result
             throw e;
         } catch (IllegalArgumentException e) {
             Context.getCurrentLogger().log(Level.FINE, "Invalid arguments for " + toolName, e);

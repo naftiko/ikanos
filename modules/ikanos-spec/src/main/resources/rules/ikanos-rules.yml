@@ -999,6 +999,24 @@ rules:
       functionOptions:
         check: scopes
 
+  ikanos-authorization-policy:
+    message: "{{error}}"
+    description: >
+      An `authorization.policy` (on a REST resource or operation, or an MCP tool)
+      asks a consumed operation whether a call may go through, once its scopes and
+      claims pass. Its `call` must name an operation of a consumed adapter
+      (`namespace.operation`), not an aggregate flow, and its `allow` rule must
+      parse: comparisons of a path from `$` with a literal, such as
+      `$.allowed == true`, joined with `&&` and `||`. The engine refuses to start
+      on the same problems.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: policy
+
   ikanos-oauth2-scopes-not-enforced:
     message: "{{error}}"
     description: >

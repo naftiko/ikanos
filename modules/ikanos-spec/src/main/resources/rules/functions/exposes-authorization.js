@@ -41,6 +41,13 @@
  *   `upload`). Every caller without a credential shares that state as one guest owner, its IDs
  *   acting as bearer capabilities (#1291). Flows are looked up in the document only. Twin of
  *   `GuestSharedState` in the engine.
+ * - `policy`: the `policy` of an `authorization` (#1068) names, in `call`, an operation of a
+ *   consumed adapter of the document (`namespace.operation`): an HTTP operation, an MCP tool or an
+ *   OpenAPI operation. A namespace of another type is left to the engine, as is any namespace when
+ *   the document imports consumed adapters. Its `allow` must parse: comparisons of a path from `$`
+ *   with a literal, joined with `&&` and `||`. The schema refuses a `policy` on an adapter and on an
+ *   MCP resource or prompt. Twin of `AuthorizationRules.validatePolicy` and
+ *   `findPolicyReferenceErrors`, and of `PolicyExpression`, in the engine.
  *
  * Resources, operations and tools are read as maps keyed by name, or as lists of named entries.
  */
@@ -53,6 +60,10 @@ export default function exposesAuthorization(document, options) {
     return checkSharedState(document);
   }
   const results = [];
+  // The consumed adapters a policy may call: those of the capability, unknown in an `exposes` file
+  const capabilityConsumes = document.capability && typeof document.capability === "object"
+    ? document.capability.consumes : undefined;
+  let consumesOf = null;
   const scan = (exposes, basePath) => {
     if (!Array.isArray(exposes)) {
       return;
@@ -62,17 +73,253 @@ export default function exposesAuthorization(document, options) {
         results.push(...checkMachineClients(adapter, [...basePath, index]));
       } else if (adapter && typeof adapter === "object"
           && (adapter.type === "rest" || adapter.type === "mcp")) {
-        results.push(...checkAdapter(adapter, [...basePath, index], check));
+        results.push(...checkAdapter(adapter, [...basePath, index], check, consumesOf));
       }
     });
   };
+  consumesOf = Array.isArray(capabilityConsumes) ? capabilityConsumes : [];
   scan(document.capability && document.capability.exposes, ["capability", "exposes"]);
+  consumesOf = null;
   scan(document.exposes, ["exposes"]);
   return results;
 }
 
+/**
+ * The `policy` check of one adapter's `authorization` blocks (#1068). `consumes` is the list of the
+ * capability's consumed adapters, or `null` when they are not in this document.
+ */
+function checkPolicies(declared, consumes) {
+  const results = [];
+  declared.forEach(({ where, path, authorization }) => {
+    const policy = authorization.policy;
+    if (!policy || typeof policy !== "object") {
+      return;
+    }
+    const policyPath = [...path, "policy"];
+    if (typeof policy.call === "string") {
+      const problem = consumes ? policyCallProblem(policy.call, consumes) : null;
+      if (problem) {
+        results.push({
+          message: `The 'policy' on ${where} calls '${policy.call}', ${problem}.`,
+          path: [...policyPath, "call"],
+        });
+      }
+    }
+    if (typeof policy.allow === "string") {
+      const reason = policyRuleError(policy.allow);
+      if (reason) {
+        results.push({
+          message: `The 'allow' of the 'policy' on ${where} does not parse: ${reason}.`,
+          path: [...policyPath, "allow"],
+        });
+      }
+    }
+  });
+  return results;
+}
+
+/** Why a policy `call` names no consumed operation of the document, or `null` when it does. */
+function policyCallProblem(call, consumes) {
+  const dot = call.indexOf(".");
+  if (dot <= 0 || dot === call.length - 1) {
+    return "which is not 'namespace.operation'";
+  }
+  const namespace = call.substring(0, dot);
+  const name = call.substring(dot + 1);
+  const imports = consumes.some((consumed) => consumed && typeof consumed === "object"
+    && typeof consumed.import === "string");
+  const adapter = consumes.find((consumed) => consumed && typeof consumed === "object"
+    && typeof consumed.import !== "string" && consumed.namespace === namespace);
+  if (!adapter) {
+    return imports ? null : "which names no consumed adapter";
+  }
+  let names = null;
+  if (adapter.type === "http") {
+    names = [];
+    entries(adapter.resources).forEach(([, resource]) => {
+      entries(resource && resource.operations).forEach(([, , operationName]) => {
+        names.push(operationName);
+      });
+    });
+  } else if (adapter.type === "mcp") {
+    names = entries(adapter.tools).map(([, , toolName]) => toolName);
+  } else if (adapter.type === "oas") {
+    names = entries(adapter.operations).map(([, , operationName]) => operationName);
+  }
+  if (names === null || names.includes(name)) {
+    return null;
+  }
+  return `whose consumed adapter '${namespace}' has no operation '${name}'`;
+}
+
+/**
+ * Why a policy `allow` rule does not parse, or `null` when it does. Twin of the engine's
+ * `PolicyExpression`: comparisons of a path from `$` (`.name`, `['name']`, `[0]`) with `==`, `!=`,
+ * `<`, `<=`, `>` or `>=` and a literal (`true`, `false`, `null`, a number, a quoted string), joined
+ * with `&&` (tighter) and `||`, grouped with parentheses. Ordering compares a number or a string.
+ */
+function policyRuleError(text) {
+  if (text.trim() === "") {
+    return "the rule is empty";
+  }
+  let position = 0;
+  const fail = (reason) => {
+    throw new Error(`${reason} (at character ${position + 1} of '${text}')`);
+  };
+  const atEnd = () => position >= text.length;
+  const skipSpaces = () => {
+    while (!atEnd() && /\s/.test(text[position])) {
+      position++;
+    }
+  };
+  const consume = (token) => {
+    skipSpaces();
+    if (text.startsWith(token, position)) {
+      position += token.length;
+      return true;
+    }
+    return false;
+  };
+  const quoted = () => {
+    const quote = text[position++];
+    while (!atEnd()) {
+      let c = text[position++];
+      if (c === quote) {
+        return "string";
+      }
+      if (c === "\\") {
+        if (atEnd()) {
+          break;
+        }
+        position++;
+      }
+    }
+    return fail("unterminated string");
+  };
+  const name = () => {
+    const start = position;
+    while (!atEnd() && (/[\p{L}_$]/u.test(text[position])
+        || (position > start && /[0-9-]/.test(text[position])))) {
+      position++;
+    }
+    if (position === start) {
+      fail("a field name must follow '.'");
+    }
+  };
+  const bracket = () => {
+    skipSpaces();
+    if (!atEnd() && (text[position] === "'" || text[position] === "\"")) {
+      quoted();
+    } else {
+      const start = position;
+      while (!atEnd() && /[0-9]/.test(text[position])) {
+        position++;
+      }
+      if (position === start) {
+        fail("'[' takes a quoted field name or an array index");
+      }
+    }
+    if (!consume("]")) {
+      fail("missing ']'");
+    }
+  };
+  const continuesWord = (at) => at < text.length && /[\p{L}\p{N}_]/u.test(text[at]);
+  const literal = () => {
+    skipSpaces();
+    if (atEnd()) {
+      fail("a value must follow the operator");
+    }
+    const c = text[position];
+    if (c === "'" || c === "\"") {
+      return quoted();
+    }
+    for (const word of ["true", "false", "null"]) {
+      if (text.startsWith(word, position) && !continuesWord(position + word.length)) {
+        position += word.length;
+        return word === "null" ? "null" : "boolean";
+      }
+    }
+    const start = position;
+    if (c === "-") {
+      position++;
+    }
+    while (!atEnd() && /[0-9+\-.eE]/.test(text[position])) {
+      position++;
+    }
+    const number = text.substring(start, position);
+    if (number === "" || continuesWord(position)) {
+      fail("the value must be true, false, null, a number or a quoted string");
+    }
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(number)) {
+      fail(`'${number}' is not a number`);
+    }
+    return "number";
+  };
+  const comparison = () => {
+    skipSpaces();
+    if (atEnd() || text[position] !== "$") {
+      fail("a comparison starts with a path such as '$.allowed'");
+    }
+    position++;
+    while (!atEnd()) {
+      if (text[position] === ".") {
+        position++;
+        name();
+      } else if (text[position] === "[") {
+        position++;
+        bracket();
+      } else {
+        break;
+      }
+    }
+    skipSpaces();
+    const operator = ["==", "!=", "<=", ">=", "<", ">"].find((op) => text.startsWith(op, position));
+    if (!operator) {
+      fail("the path must be compared with ==, !=, <, <=, > or >=, such as '$.allowed == true'");
+    }
+    position += operator.length;
+    const kind = literal();
+    if (operator !== "==" && operator !== "!=" && kind !== "number" && kind !== "string") {
+      fail(`'${operator}' compares a number or a string`);
+    }
+  };
+  let or = null;
+  const unary = () => {
+    if (consume("(")) {
+      or();
+      if (!consume(")")) {
+        fail("missing ')'");
+      }
+      return;
+    }
+    comparison();
+  };
+  const and = () => {
+    unary();
+    while (consume("&&")) {
+      unary();
+    }
+  };
+  or = () => {
+    and();
+    while (consume("||")) {
+      and();
+    }
+  };
+  try {
+    or();
+    skipSpaces();
+    if (!atEnd()) {
+      fail(`unexpected '${text.substring(position)}'`);
+    }
+    return null;
+  } catch (error) {
+    return error.message;
+  }
+}
+
 /** The results of one check on one adapter, whose document path is `adapterPath`. */
-function checkAdapter(adapter, adapterPath, check) {
+function checkAdapter(adapter, adapterPath, check, consumesOf) {
   const declared = collectAuthorization(adapter, adapterPath);
   const authentication = adapter.authentication;
   const isOAuth2 = authentication && authentication.type === "oauth2";
@@ -93,6 +340,10 @@ function checkAdapter(adapter, adapterPath, check) {
 
   if (check === "resource-endpoint") {
     return checkResourceEndpoint(adapter, adapterPath);
+  }
+
+  if (check === "policy") {
+    return checkPolicies(declared, consumesOf);
   }
 
   const results = [];

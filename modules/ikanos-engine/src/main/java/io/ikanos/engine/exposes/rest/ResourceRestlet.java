@@ -36,6 +36,7 @@ import io.ikanos.engine.execution.Executions;
 import io.ikanos.engine.execution.InputDeclinedException;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.AuthorizationPolicies;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
@@ -55,6 +56,7 @@ import io.ikanos.spec.aggregates.RefInputs;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.rest.RestServerForwardSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
@@ -184,9 +186,10 @@ public class ResourceRestlet extends Restlet {
 
             if (!handled && getResourceSpec().getForward() != null) {
                 // A forwarded call has no operation: the resource's (else adapter's) authorization
-                handled = !AccessControl.enforce(
-                        AccessControl.effective(getServerSpec(), getResourceSpec(), null),
-                        request, response)
+                AuthorizationSpec requirement =
+                        AccessControl.effective(getServerSpec(), getResourceSpec(), null);
+                handled = !AccessControl.enforce(requirement, request, response)
+                        || !allowedByForwardPolicy(requirement, request, response)
                         || handleFromForwardSpec(request, response);
             }
 
@@ -263,9 +266,9 @@ public class ResourceRestlet extends Restlet {
 
                 // Refuse a token that lacks the operation's scopes or claims before reading any
                 // input or calling any upstream (#999)
-                if (!AccessControl.enforce(
-                        AccessControl.effective(getServerSpec(), getResourceSpec(), serverOp),
-                        request, response)) {
+                AuthorizationSpec requirement =
+                        AccessControl.effective(getServerSpec(), getResourceSpec(), serverOp);
+                if (!AccessControl.enforce(requirement, request, response)) {
                     return true;
                 }
 
@@ -287,6 +290,17 @@ public class ResourceRestlet extends Restlet {
                 // The caller's validated claims, for {{auth.claims...}} templates (#998). Set
                 // here, from the token, so no request input can supply or replace them.
                 CallerClaims.putInto(inputParameters, CallerClaims.of(request));
+
+                // A policy that reads the request decides now, before the operation's 'with'
+                // and any other upstream call (#1068)
+                AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
+                        AuthorizationPolicies.of(requirement), inputParameters, stepExecutor,
+                        "REST operation '" + serverOp.getMethod() + " "
+                                + getResourceSpec().getPath() + "'");
+                if (!decision.allowed()) {
+                    refuse(response, decision);
+                    return true;
+                }
 
                 // Include operation-level 'with' parameters for template resolution
                 try {
@@ -953,6 +967,50 @@ public class ResourceRestlet extends Restlet {
      * calls to the resource that should be forwarded to a target endpoint without going through the
      * operation steps.
      */
+    /**
+     * Asks the policy of a forwarded call, if its requirement has one (#1068). A forward reads no
+     * declared input, and its body goes upstream unread: the policy reads the variables of the
+     * resource path, as the request matched them, and the caller's claims.
+     *
+     * @return whether the call may be forwarded; when not, the response is the refusal
+     */
+    boolean allowedByForwardPolicy(AuthorizationSpec requirement, Request request,
+            Response response) {
+        if (AuthorizationPolicies.of(requirement) == null) {
+            return true;
+        }
+        Map<String, Object> inputs = new HashMap<>();
+        java.util.regex.Matcher variables = PATH_VARIABLE.matcher(getResourceSpec().getPath());
+        while (variables.find()) {
+            Object value = request.getAttributes().get(variables.group(1));
+            if (value instanceof String text) {
+                inputs.put(variables.group(1), text);
+            }
+        }
+        CallerClaims.putInto(inputs, CallerClaims.of(request));
+        AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
+                requirement.getPolicy(), inputs, stepExecutor,
+                "REST resource '" + getResourceSpec().getPath() + "'");
+        if (!decision.allowed()) {
+            refuse(response, decision);
+        }
+        return decision.allowed();
+    }
+
+    /** A {@code {{name}}} variable of a resource path. */
+    private static final java.util.regex.Pattern PATH_VARIABLE =
+            java.util.regex.Pattern.compile("\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*}}");
+
+    /**
+     * Refuses a call its policy did not allow (#1068): a plain {@code 403}, without the
+     * {@code insufficient_scope} challenge, since no other token would change the answer, and
+     * without the policy's answer.
+     */
+    static void refuse(Response response, AuthorizationPolicies.Decision decision) {
+        response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+        response.setEntity(decision.message(), MediaType.TEXT_PLAIN);
+    }
+
     boolean handleFromForwardSpec(Request request, Response response) {
         for (ClientAdapter adapter : getCapability().getClientAdapters()) {
             if (adapter instanceof HttpClientAdapter) {

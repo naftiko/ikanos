@@ -913,6 +913,39 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Authorization policy (#1068)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void policyRuleShouldNotFireOnPoliciesThatCallAConsumedOperation() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-authorization-"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAnOperationTheConsumedAdapterDoesNotDeclare() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "calls 'entitlements.can-write', whose consumed adapter 'entitlements' has no"
+                + " operation 'can-write'"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAFlowOrAnUnknownNamespace() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "calls 'records.read-record', which names no consumed adapter"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAnAllowRuleThatDoesNotParse() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-record' does not parse"), result.output());
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // Anonymous access (#1291)
     // ────────────────────────────────────────────────────────────────
 

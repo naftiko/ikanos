@@ -31,6 +31,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * <p>On an MCP adapter, {@code access} also says whether a caller without a credential may make
  * the call (#1291): {@value #ANONYMOUS}, or {@value #AUTHENTICATED}, the default, which a block
  * that lists scopes or claims implies.</p>
+ *
+ * <p>On a REST resource or operation and on an MCP tool, {@code policy} also asks a consumed
+ * operation whether this request may go through, once the scopes and claims pass (#1068).</p>
  */
 public class AuthorizationSpec {
 
@@ -43,6 +46,7 @@ public class AuthorizationSpec {
     private volatile List<String> scopes = List.of();
     private volatile Map<String, List<String>> claims = Map.of();
     private volatile String access;
+    private volatile AuthorizationPolicySpec policy;
 
     public AuthorizationSpec() {}
 
@@ -95,6 +99,25 @@ public class AuthorizationSpec {
 
     public void setAccess(String access) {
         this.access = access;
+    }
+
+    /**
+     * @return the decision that reads the request, asked once the scopes and claims pass, or
+     *         {@code null} when this block declares none
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public AuthorizationPolicySpec getPolicy() {
+        return policy;
+    }
+
+    public void setPolicy(AuthorizationPolicySpec policy) {
+        this.policy = policy;
+    }
+
+    /** @return whether this block declares a {@code policy}. */
+    @JsonIgnore
+    public boolean hasPolicy() {
+        return policy != null;
     }
 
     /** @return whether a caller without a credential may make the call this block applies to. */

@@ -20,9 +20,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
+import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.consumes.http.ImportedConsumesHttpSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.exposes.AuthorizationPolicySpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
@@ -136,8 +144,9 @@ public class AuthorizationRules {
      * ({@code authentication.scopes}), a requirement that says nothing, or a claim that lists no
      * allowed value. Also, for {@code access} (#1291): {@code access} anywhere but on an MCP adapter
      * with {@code authentication}, {@code access: anonymous} together with scopes or claims, and
-     * {@code access: anonymous} on an adapter whose {@code authentication} is required. The schema
-     * and the ruleset report the same problems at lint time.
+     * {@code access: anonymous} on an adapter whose {@code authentication} is required. And for
+     * {@code policy} (#1068), {@link #validatePolicy}. The schema and the ruleset report the same
+     * problems at lint time.
      *
      * @param adapter the exposed adapter
      * @param stdio whether the adapter is an MCP adapter on the stdio transport
@@ -179,11 +188,17 @@ public class AuthorizationRules {
                     validateAccess(location, requirement, mcp, authentication, errors));
         }
         declared.forEach((location, requirement) -> {
-            if (!requirement.requiresClaims() && requirement.getAccess() == null) {
+            if (!requirement.requiresClaims() && requirement.getAccess() == null
+                    && !requirement.hasPolicy()) {
                 // An empty block would replace a broader requirement and let any token through.
                 errors.add(location + " declares an 'authorization' that requires nothing:"
                         + (mcp ? " list 'scopes' or 'claims', or set 'access'"
                                 : " list 'scopes' or 'claims'"));
+            }
+        });
+        declared.forEach((location, requirement) -> {
+            if (requirement.hasPolicy()) {
+                validatePolicy(location, requirement.getPolicy(), mcp, errors);
             }
         });
         declared.forEach((location, requirement) -> requirement.getClaims().forEach(
@@ -199,6 +214,117 @@ public class AuthorizationRules {
             throw new IllegalArgumentException("Exposed adapter '" + adapter.getNamespace()
                     + "': " + String.join("; ", errors));
         }
+    }
+
+    /**
+     * Adds the errors of the {@code policy} of one {@code authorization} block (#1068): declared
+     * anywhere but on a REST resource or operation or an MCP tool, without a {@code call} of the
+     * form {@code namespace.operation}, or with an {@code allow} rule that does not parse. Whether
+     * the call names a consumed operation is checked against the consumed adapters
+     * ({@link #findPolicyReferenceErrors} for a document, the engine's
+     * {@code ConsumedReferenceValidator} at load).
+     */
+    static void validatePolicy(String location, AuthorizationPolicySpec policy, boolean mcp,
+            List<String> errors) {
+        if (!policyAllowedAt(location, mcp)) {
+            errors.add(location + " declares a 'policy', which only a REST resource or"
+                    + " operation or an MCP tool supports");
+        }
+        if (policy.getCall() == null || policy.getCall().isBlank()) {
+            errors.add(location + " declares a 'policy' without 'call'");
+        } else if (QualifiedName.parse(policy.getCall()) == null) {
+            errors.add(location + " declares a 'policy' whose 'call' ('" + policy.getCall()
+                    + "') is not 'namespace.operation'");
+        }
+        String reason = PolicyExpression.findError(policy.getAllow());
+        if (reason != null) {
+            errors.add(location + " declares a 'policy' whose 'allow' does not parse: " + reason);
+        }
+    }
+
+    /**
+     * Whether a {@code policy} may be declared where {@code location} says ({@link #declaredIn}):
+     * on a REST resource or operation, or on an MCP tool; never on an adapter, where it would run
+     * on every request, nor on an MCP resource or prompt (#1068).
+     */
+    static boolean policyAllowedAt(String location, boolean mcp) {
+        return !"the adapter".equals(location) && (!mcp || location.startsWith("tool '"));
+    }
+
+    /**
+     * The {@code policy} of every REST resource, REST operation and MCP tool of a document's
+     * capability whose {@code call} names no consumed operation it declares, for
+     * {@code ikanos validate} (#1068). A namespace of a consumed HTTP or MCP adapter must declare
+     * the operation (a tool, for MCP); one of another type is checked when the capability loads,
+     * as is any namespace when the document imports consumed adapters, whose operations are not
+     * visible here. A policy decides with a consumed operation only: an aggregate flow does not
+     * count.
+     *
+     * @return one error per unresolved call, empty when all resolve
+     */
+    public static List<String> findPolicyReferenceErrors(IkanosSpec spec) {
+        List<String> errors = new ArrayList<>();
+        CapabilitySpec capability = spec != null ? spec.getCapability() : null;
+        if (capability == null || capability.getExposes() == null) {
+            return errors;
+        }
+        List<ClientSpec> consumes =
+                capability.getConsumes() != null ? capability.getConsumes() : List.of();
+        boolean imports = consumes.stream().anyMatch(ImportedConsumesHttpSpec.class::isInstance);
+        for (ServerSpec adapter : capability.getExposes()) {
+            Map<String, AuthorizationSpec> declared;
+            if (adapter instanceof RestServerSpec rest) {
+                declared = declaredIn(rest);
+            } else if (adapter instanceof McpServerSpec mcp) {
+                declared = declaredIn(mcp);
+            } else {
+                continue;
+            }
+            declared.forEach((location, requirement) -> {
+                QualifiedName target = requirement.hasPolicy()
+                        ? QualifiedName.parse(requirement.getPolicy().getCall()) : null;
+                if (target == null) {
+                    return;
+                }
+                ClientSpec client = consumes.stream()
+                        .filter(candidate -> !(candidate instanceof ImportedConsumesHttpSpec)
+                                && target.namespace().equals(candidate.getNamespace()))
+                        .findFirst().orElse(null);
+                String problem = null;
+                if (client == null) {
+                    problem = imports ? null : "which names no consumed adapter";
+                } else if (!declaresOperation(client, target.name())) {
+                    problem = "whose consumed adapter '" + target.namespace()
+                            + "' has no operation '" + target.name() + "'";
+                }
+                if (problem != null) {
+                    errors.add("Exposed adapter '" + adapter.getNamespace() + "': " + location
+                            + " declares a 'policy' that calls '" + target + "', " + problem);
+                }
+            });
+        }
+        return errors;
+    }
+
+    /**
+     * Whether a consumed adapter declares an operation (HTTP) or a tool (MCP) of that name, as the
+     * engine looks it up. Any other type is assumed to, and is checked when the capability loads.
+     */
+    private static boolean declaresOperation(ClientSpec client, String name) {
+        if (client instanceof HttpClientSpec http) {
+            for (HttpClientResourceSpec resource : http.getResources().values()) {
+                for (HttpClientOperationSpec operation : resource.getOperations().values()) {
+                    if (name.equals(operation.getName())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if (client instanceof McpClientSpec mcp) {
+            return mcp.getTools().containsKey(name);
+        }
+        return true;
     }
 
     /** Adds the errors of the {@code access} of one {@code authorization} block (#1291). */
@@ -265,6 +391,7 @@ public class AuthorizationRules {
                 errors.add(e.getMessage());
             }
         }
+        errors.addAll(findPolicyReferenceErrors(spec));
         return errors;
     }
 
