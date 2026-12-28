@@ -58,6 +58,11 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                     + " as $$ select n $$");
             ddl.execute("create function tagged(payload json) returns text language sql"
                     + " as $$ select payload::text $$");
+            ddl.execute("create function open_orders(status text) returns refcursor"
+                    + " language plpgsql as $$ declare c refcursor; begin"
+                    + " open c for select status; return c; end $$");
+            ddl.execute("create function today_count() returns int language sql"
+                    + " as $$ select 1 $$");
             ddl.execute("create type mood as enum ('calm', 'busy')");
             ddl.execute("create function feel(m mood) returns text language sql"
                     + " as $$ select m::text $$");
@@ -234,6 +239,26 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                 inputParameters:
                   m: { type: string, position: 1, sqlType: OTHER }
                 """));
+    }
+
+    @Test
+    void startShouldNotCountAnOutPositionFilledFromTheReturnedCursor() {
+        assertDoesNotThrow(() -> start("open_orders", "", """
+                inputParameters:
+                  status: { type: string, position: 1 }
+                outParameters:
+                  orders: { position: 2, sqlType: OTHER }
+                """));
+    }
+
+    @Test
+    void startShouldFailAnInputToAFunctionThatTakesNone() {
+        IllegalStateException e = failedStart("today_count", """
+                inputParameters:
+                  day: { type: string, position: 1 }
+                """);
+
+        assertMentions(e.getMessage(), "today_count()", "takes 0 parameters");
     }
 
     @Test

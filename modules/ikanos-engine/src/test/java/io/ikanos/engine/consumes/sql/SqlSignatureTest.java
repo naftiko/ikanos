@@ -317,6 +317,48 @@ class SqlSignatureTest {
     }
 
     @Test
+    void compareShouldNotCountAnOutPositionTheReturnValueFillsOnPostgres() throws Exception {
+        // pgjdbc sends an OUT-only position as void, and fills it from the returned refcursor
+        Signature openOrders = new Signature("public.open_orders",
+                List.of(new Parameter(1, Types.VARCHAR, "text")));
+
+        assertEquals(Result.MATCH, onPostgres("""
+                inputParameters:
+                  status: { type: string, position: 1 }
+                outParameters:
+                  orders: { position: 2, sqlType: OTHER }
+                """, openOrders));
+    }
+
+    @Test
+    void compareShouldMatchInputsInOrderPastOutParametersOnPostgres() throws Exception {
+        Signature outFirst = new Signature("public.course_status", List.of(
+                new Parameter(1, Types.INTEGER, "int4", true),
+                new Parameter(2, Types.VARCHAR, "varchar")));
+
+        Result result = onPostgres("""
+                inputParameters:
+                  course: { type: integer, position: 2 }
+                outParameters:
+                  total: { position: 1, sqlType: INTEGER }
+                """, outFirst);
+
+        assertTrue(result.failure().contains("input 'course' at position 2 is bound as INTEGER"
+                + " where it takes varchar"), result.failure());
+    }
+
+    @Test
+    void compareShouldFailAnInputToARoutineThatTakesNone() throws Exception {
+        Result result = onPostgres("""
+                inputParameters:
+                  course: { type: string, position: 1 }
+                """, new Signature("public.course_status", List.of()));
+
+        assertTrue(result.failure().contains("takes 0 parameters where the procedure declares 1"),
+                result.failure());
+    }
+
+    @Test
     void compareShouldAcceptFewerPositionsThanTheDatabaseLists() throws Exception {
         // a trailing parameter may have a default
         assertEquals(Result.MATCH, onPostgres("""
@@ -421,9 +463,20 @@ class SqlSignatureTest {
                 row("score_2", DatabaseMetaData.procedureColumnReturn, Types.INTEGER, "int4", 0),
                 row("score_2", DatabaseMetaData.procedureColumnIn, Types.VARCHAR, "varchar", 1),
                 row("score_2", DatabaseMetaData.procedureColumnIn, Types.INTEGER, "int4", 2))),
-                "PROCEDURE", PROCEDURE_NOT_PARAMETERS);
+                "PROCEDURE", PROCEDURE_NOT_PARAMETERS, DatabaseMetaData.procedureColumnOut);
 
         assertEquals(List.of("public.score(int4)", "public.score(varchar, int4)"),
+                signatures.stream().map(Signature::display).toList());
+    }
+
+    @Test
+    void signaturesShouldListARoutineThatTakesNoParameters() throws Exception {
+        List<Signature> signatures = SqlSignature.signatures(columns(List.of(
+                row("score_0", DatabaseMetaData.procedureColumnReturn, Types.INTEGER, "int4",
+                        0))),
+                "PROCEDURE", PROCEDURE_NOT_PARAMETERS, DatabaseMetaData.procedureColumnOut);
+
+        assertEquals(List.of("public.score()"),
                 signatures.stream().map(Signature::display).toList());
     }
 
@@ -434,7 +487,7 @@ class SqlSignatureTest {
                 row(null, DatabaseMetaData.procedureColumnIn, Types.INTEGER, "int4", 1),
                 row(null, DatabaseMetaData.procedureColumnIn, Types.VARCHAR, "varchar", 1),
                 row(null, DatabaseMetaData.procedureColumnIn, Types.INTEGER, "int4", 2))),
-                "PROCEDURE", PROCEDURE_NOT_PARAMETERS);
+                "PROCEDURE", PROCEDURE_NOT_PARAMETERS, DatabaseMetaData.procedureColumnOut);
 
         assertEquals(List.of("public.score(int4)", "public.score(varchar, int4)"),
                 signatures.stream().map(Signature::display).toList());
@@ -445,7 +498,7 @@ class SqlSignatureTest {
         List<Signature> signatures = SqlSignature.signatures(columns(List.of(
                 row("s", DatabaseMetaData.procedureColumnIn, Types.VARCHAR, "VARCHAR", null),
                 row("s", DatabaseMetaData.procedureColumnOut, Types.INTEGER, "INTEGER", null))),
-                "PROCEDURE", PROCEDURE_NOT_PARAMETERS);
+                "PROCEDURE", PROCEDURE_NOT_PARAMETERS, DatabaseMetaData.procedureColumnOut);
 
         assertEquals(2, signatures.get(0).at(2).position());
         assertEquals(Types.INTEGER, signatures.get(0).at(2).jdbcType());

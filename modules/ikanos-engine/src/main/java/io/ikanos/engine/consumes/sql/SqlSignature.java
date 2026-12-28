@@ -58,10 +58,14 @@ import io.ikanos.spec.InputParameterSpec;
  *
  * <p>Everywhere, a procedure that declares more positions than the database lists parameters
  * fails: the call would pass too many arguments, unless the last one is an array or a type the
- * driver cannot describe, which may be {@code VARIADIC}. Fewer is accepted, as trailing parameters may have defaults. Overloads are
- * signatures with the same name: one that matches is enough, and when none does the failure
- * describes each. A database that lists the procedure but none of its
- * parameters gets a warning, not a failure.</p>
+ * driver cannot describe, which may be {@code VARIADIC}. On PostgreSQL, which leaves
+ * {@code OUT} arguments out when it picks a function (pgjdbc sends an {@code OUT}-only position
+ * as {@code void}, and fills it from the result, such as a returned {@code refcursor}), the
+ * inputs are counted against the parameters that are not {@code OUT}, and compared with them in
+ * order. Fewer is accepted, as trailing parameters may have defaults. Overloads are signatures
+ * with the same name: one that matches is enough, and when none does the failure describes
+ * each. A database that lists no rows for the procedure's parameters, nor a return value, gets
+ * a warning, not a failure.</p>
  */
 final class SqlSignature {
 
@@ -87,8 +91,13 @@ final class SqlSignature {
      * @param position the 1-based position in the call
      * @param jdbcType the {@link Types} code the driver reports
      * @param typeName the database's own name for the type, may be null
+     * @param outOnly whether the database lists it as an {@code OUT} parameter
      */
-    record Parameter(int position, int jdbcType, String typeName) {
+    record Parameter(int position, int jdbcType, String typeName, boolean outOnly) {
+
+        Parameter(int position, int jdbcType, String typeName) {
+            this(position, jdbcType, typeName, false);
+        }
 
         String display() {
             return typeName != null && !typeName.isBlank() ? typeName : jdbcName(jdbcType);
@@ -154,14 +163,16 @@ final class SqlSignature {
             String pattern, boolean functions) throws SQLException {
         List<Signature> signatures;
         try (ResultSet columns = catalog.getProcedureColumns(inDatabase, inSchema, pattern, "%")) {
-            signatures = signatures(columns, "PROCEDURE", PROCEDURE_NOT_PARAMETERS);
+            signatures = signatures(columns, "PROCEDURE", PROCEDURE_NOT_PARAMETERS,
+                    DatabaseMetaData.procedureColumnOut);
         } catch (SQLFeatureNotSupportedException | AbstractMethodError none) {
             signatures = List.of();
         }
         if (signatures.isEmpty() && functions) {
             try (ResultSet columns = catalog.getFunctionColumns(inDatabase, inSchema, pattern,
                     "%")) {
-                signatures = signatures(columns, "FUNCTION", FUNCTION_NOT_PARAMETERS);
+                signatures = signatures(columns, "FUNCTION", FUNCTION_NOT_PARAMETERS,
+                        DatabaseMetaData.functionColumnOut);
             } catch (SQLFeatureNotSupportedException | AbstractMethodError none) {
                 // the driver lists functions with getProcedureColumns or not at all
             }
@@ -176,18 +187,17 @@ final class SqlSignature {
      * again. Rows without {@code ORDINAL_POSITION} take their order among the signature's rows.
      *
      * @param prefix {@code PROCEDURE} or {@code FUNCTION}, the prefix of the name columns
-     * @param notParameters the {@code COLUMN_TYPE} values of return values and result columns
+     * @param notParameters the {@code COLUMN_TYPE} values of return values and result columns,
+     *     which are not parameters but still list a routine that takes none
+     * @param outDirection the {@code COLUMN_TYPE} value of an {@code OUT} parameter
      */
     static List<Signature> signatures(ResultSet columns, String prefix,
-            Set<Integer> notParameters) throws SQLException {
+            Set<Integer> notParameters, int outDirection) throws SQLException {
         Map<String, List<Parameter>> grouped = new LinkedHashMap<>();
         Map<String, String> names = new LinkedHashMap<>();
         Map<String, Integer> generation = new LinkedHashMap<>();
         while (columns.next()) {
             int direction = columns.getInt("COLUMN_TYPE");
-            if (notParameters.contains(direction)) {
-                continue;
-            }
             String schema = optionalString(columns, prefix + "_SCHEM");
             String name = columns.getString(prefix + "_NAME");
             String qualified = schema != null && !schema.isBlank() ? schema + "." + name : name;
@@ -198,6 +208,14 @@ final class SqlSignature {
             Integer ordinal = optionalInt(columns, "ORDINAL_POSITION");
             String key = base + "\u0000" + generation.getOrDefault(base, 0);
             List<Parameter> parameters = grouped.get(key);
+            if (notParameters.contains(direction)) {
+                // a return value: the routine exists, with or without parameters
+                if (parameters == null) {
+                    grouped.put(key, new ArrayList<>());
+                    names.put(key, qualified);
+                }
+                continue;
+            }
             if (parameters != null && ordinal != null && ordinal > 0
                     && parameters.stream().anyMatch(p -> p.position() == ordinal)) {
                 // the same position again: another overload, from a driver with no specific name
@@ -211,7 +229,8 @@ final class SqlSignature {
                 names.put(key, qualified);
             }
             int position = ordinal != null && ordinal > 0 ? ordinal : parameters.size() + 1;
-            parameters.add(new Parameter(position, dataType, typeName));
+            parameters.add(new Parameter(position, dataType, typeName,
+                    direction == outDirection));
         }
         List<Signature> signatures = new ArrayList<>();
         grouped.forEach((key, parameters) -> {
@@ -249,7 +268,10 @@ final class SqlSignature {
      */
     static Result compare(SqlClientAdapter.Procedure procedure, String storedName,
             List<Signature> signatures, boolean byArgumentTypes, boolean untypedStrings) {
-        int declared = procedure.arity();
+        // PostgreSQL leaves OUT arguments out when it picks a function, and pgjdbc sends an OUT-only
+        // position as void, which it drops: the inputs are the arguments, in position order, and
+        // an OUT-only position may be filled from the return value
+        int declared = byArgumentTypes ? procedure.inputs().size() : procedure.arity();
         if (signatures.isEmpty()) {
             return declared == 0 ? Result.MATCH : new Result(null, "the database lists no"
                     + " parameters for stored procedure " + storedName
@@ -260,13 +282,18 @@ final class SqlSignature {
         for (Signature signature : signatures) {
             List<String> mismatches = new ArrayList<>();
             List<String> differences = new ArrayList<>();
-            if (declared > signature.parameters().size() && !endsWithArray(signature)) {
-                mismatches.add("takes " + signature.parameters().size() + " parameter"
-                        + (signature.parameters().size() == 1 ? "" : "s")
+            List<Parameter> takes = byArgumentTypes ? signature.parameters().stream()
+                    .filter(parameter -> !parameter.outOnly()).toList() : signature.parameters();
+            if (declared > takes.size() && !endsWithArray(takes)) {
+                mismatches.add("takes " + takes.size() + " parameter"
+                        + (takes.size() == 1 ? "" : "s")
                         + " where the procedure declares " + declared);
             } else {
                 for (int i = 0; i < procedure.inputs().size(); i++) {
-                    compareInput(procedure, i, signature, byArgumentTypes, untypedStrings,
+                    Parameter reported = byArgumentTypes
+                            ? (i < takes.size() ? takes.get(i) : null)
+                            : signature.at(procedure.positions().get(i));
+                    compareInput(procedure, i, reported, byArgumentTypes, untypedStrings,
                             mismatches, differences);
                 }
             }
@@ -293,12 +320,15 @@ final class SqlSignature {
                 + String.join(" | ", failures) + ")", null);
     }
 
+    /**
+     * Compare one declared input with the parameter it fills: the one at its position, or on
+     * PostgreSQL the argument of its rank among the inputs, OUT parameters left out.
+     */
     private static void compareInput(SqlClientAdapter.Procedure procedure, int index,
-            Signature signature, boolean byArgumentTypes, boolean untypedStrings,
+            Parameter reported, boolean byArgumentTypes, boolean untypedStrings,
             List<String> mismatches, List<String> differences) {
         InputParameterSpec input = procedure.inputs().get(index);
         int position = procedure.positions().get(index);
-        Parameter reported = signature.at(position);
         JDBCType bound = boundType(procedure, input, position);
         if (reported == null || bound == null) {
             return;
@@ -339,8 +369,7 @@ final class SqlSignature {
      * reports {@code VARIADIC "any"} and {@code anyarray} as OTHER): it may be a PostgreSQL
      * {@code VARIADIC} one that takes any number of arguments.
      */
-    private static boolean endsWithArray(Signature signature) {
-        List<Parameter> parameters = signature.parameters();
+    private static boolean endsWithArray(List<Parameter> parameters) {
         if (parameters.isEmpty()) {
             return false;
         }
