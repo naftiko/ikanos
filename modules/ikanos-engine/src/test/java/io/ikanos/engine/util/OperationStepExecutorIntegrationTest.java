@@ -192,6 +192,35 @@ public class OperationStepExecutorIntegrationTest {
     }
 
     @Test
+    public void applyOutputMappingsShouldAnswerJsonNullWhenNoMappingFindsAnything()
+            throws Exception {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityFromYaml("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      address: "localhost"
+                      port: 0
+                      namespace: "dummy"
+                      resources:
+                        - path: "/dummy"
+                          operations:
+                            - method: "GET"
+                              name: "dummy"
+                  consumes: []
+                """.formatted(schemaVersion)));
+        OutputParameterSpec firstRow = new OutputParameterSpec();
+        firstRow.setType("object");
+        firstRow.setMapping("$.rows[0]");
+
+        String mapped = executor.applyOutputMappings("{\"rows\":[],\"rowCount\":0}",
+                List.of(firstRow));
+
+        assertEquals("null", mapped,
+                "A mapping that finds nothing is null, never the raw document (#1547)");
+    }
+
+    @Test
     public void applyOutputMappingsShouldReturnNullForEmptyInputs() throws Exception {
         OperationStepExecutor executor = new OperationStepExecutor(capabilityFromYaml("""
                 ikanos: "%s"

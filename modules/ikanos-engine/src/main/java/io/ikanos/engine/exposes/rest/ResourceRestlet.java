@@ -45,7 +45,6 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.MappedOutputSize;
-import io.ikanos.engine.util.OutputSelection;
 import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
@@ -1367,8 +1366,9 @@ public class ResourceRestlet extends Restlet {
 
     /**
      * Map client response to the operation's declared outputParameters and return a JSON string to
-     * send to the client. Returns null when mapping could not be applied and the caller should fall
-     * back to the raw entity.
+     * send to the client. Returns {@code "null"} when the declared body mappings find nothing in
+     * the document (#1547), and null when there is no JSON document or no body mapping, where the
+     * caller falls back to the raw entity.
      * 
      * Handles conversion to JSON if outputRawFormat is specified.
      */
@@ -1395,9 +1395,10 @@ public class ResourceRestlet extends Restlet {
             return null;
         }
 
-        boolean selective = false;
+        boolean declared = false;
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
+                declared = true;
                 ObjectMapper mapper = MAPPER;
                 JsonNode mapped;
                 try {
@@ -1411,12 +1412,13 @@ public class ResourceRestlet extends Restlet {
                 if (mapped != null && !(mapped instanceof NullNode)) {
                     return mapper.writeValueAsString(mapped);
                 }
-                selective |= OutputSelection.isSelective(outputParameter);
             }
         }
 
-        // A selection that keeps nothing is null, never the raw response it filtered (#1104)
-        return selective ? "null" : null;
+        // A declared body mapping that finds nothing is null, never the raw document it read:
+        // a selection that keeps nothing (#1104), and any other mapping, such as $.rows[0].body
+        // on a statement that found no row (#1547)
+        return declared ? "null" : null;
     }
 
     /**

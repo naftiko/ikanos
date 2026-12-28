@@ -1366,11 +1366,13 @@ public class OperationStepExecutor {
      *
      * <p>Parses {@code responseText} as JSON and evaluates each {@link OutputParameterSpec} in
      * order, returning the first non-null mapped value serialised back to JSON. Returns
-     * {@code null} when no mapping matches (callers should fall back to the raw response).</p>
+     * {@code "null"} when no mapping finds anything in the document (#1547), and {@code null}
+     * when there is no body or no mapping (callers then fall back to the raw response).</p>
      *
      * @param responseText     the raw HTTP response body
      * @param outputParameters the list of output parameter specs to try
-     * @return the first mapped JSON string, or {@code null} if none matched
+     * @return the first mapped JSON string, {@code "null"} if no mapping found anything, or
+     *         {@code null} when there is no body or no mapping
      */
     public String applyOutputMappings(String responseText,
             List<OutputParameterSpec> outputParameters) throws IOException {
@@ -1388,7 +1390,8 @@ public class OperationStepExecutor {
      * @param outputParameters the list of output parameter specs to try
      * @param outputRawFormat  the declared format (may be {@code null} for JSON)
      * @param outputSchema     the declared schema (used by HTML/Markdown selectors)
-     * @return the first mapped JSON string, or {@code null} if none matched
+     * @return the first mapped JSON string, {@code "null"} if no mapping found anything, or
+     *         {@code null} when there is no body or no mapping
      */
     public String applyOutputMappings(String responseText,
             List<OutputParameterSpec> outputParameters,
@@ -1412,7 +1415,8 @@ public class OperationStepExecutor {
      *
      * @param result           the consumed result (may be {@code null})
      * @param outputParameters the list of output parameter specs to try
-     * @return the first mapped JSON string, or {@code null} if none matched
+     * @return the first mapped JSON string, {@code "null"} if no mapping found anything in the
+     *         document (#1547), or {@code null} when there is no document or no mapping
      */
     public String mapResult(ConsumedResult result,
             List<OutputParameterSpec> outputParameters) throws IOException {
@@ -1441,7 +1445,9 @@ public class OperationStepExecutor {
 
     private String firstMapped(JsonNode root, List<OutputParameterSpec> outputParameters,
             Map<String, Object> parameters) throws IOException {
-        boolean selective = false;
+        if (root == null || root.isMissingNode()) {
+            return null;
+        }
         for (OutputParameterSpec outputParam : outputParameters) {
             JsonNode mapped;
             try {
@@ -1455,10 +1461,11 @@ public class OperationStepExecutor {
             if (mapped != null && !(mapped instanceof NullNode)) {
                 return mapper.writeValueAsString(mapped);
             }
-            selective |= OutputSelection.isSelective(outputParam);
         }
-        // A selection that keeps nothing is null, never the raw response it filtered (#1104)
-        return selective ? "null" : null;
+        // A declared mapping that finds nothing in a JSON document is null, never the raw
+        // document it read: a selection that keeps nothing (#1104), and any other mapping, such
+        // as $.rows[0].body on a statement that found no row (#1547)
+        return "null";
     }
 
     /**

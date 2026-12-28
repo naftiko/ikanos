@@ -927,7 +927,9 @@ public class ToolHandler {
             return errorResult("A claim is missing", "Tool '" + toolSpec.getName()
                     + "' read a missing caller claim", e);
         }
-        if (mapped != null) {
+        // A mapping that finds nothing in an upstream error is not an answer: the error body is
+        // returned as it is, as for a selecting output
+        if (mapped != null && !(isError && "null".equals(mapped))) {
             return mappedResult(toolSpec.getName(), mapped, isError,
                     McpToolOutputSchema.Source.CALL);
         }
@@ -941,7 +943,8 @@ public class ToolHandler {
                     McpToolOutputSchema.Source.CALL);
         }
 
-        // Fall back to raw response
+        // Fall back to the raw response: no output declared, or a body that is not JSON. A
+        // declared mapping that finds nothing answered null above, never the raw document (#1547)
         return textResult(responseText != null ? responseText : "", isError);
     }
 
