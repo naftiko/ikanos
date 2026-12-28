@@ -94,9 +94,6 @@ public final class AgentSchedules {
     static final int MAX_ZONE_CHANGES = 200;
     static final Duration ZONE_CHANGE_WINDOW = Duration.ofHours(3);
 
-    /** The schedules set aside at once at most; past it, the oldest is tried again sooner. */
-    static final int MAX_ASIDE = 1_000;
-
     /** How long a schedule that cannot be read waits before it is tried again. */
     static final Duration UNREADABLE_RETRY = Duration.ofHours(1);
 
@@ -218,14 +215,7 @@ public final class AgentSchedules {
     private volatile AccessCheck access = schedule -> true;
     private volatile Map<String, Long> active = Map.of();
     /** The schedules this process cannot read, and until when it leaves each alone. */
-    private final Map<String, Instant> aside = new LinkedHashMap<>() {
-        private static final long serialVersionUID = 1L;
-
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Instant> eldest) {
-            return size() > MAX_ASIDE;
-        }
-    };
+    private final Map<String, Instant> aside = new LinkedHashMap<>();
 
     AgentSchedules(ScheduleStore store, PayloadCodec codec, SecretKey key, Clock clock,
             Collection<Target> targets, Starter starter) {

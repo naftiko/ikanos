@@ -888,6 +888,26 @@ class AgentSchedulesTest {
     }
 
     @Test
+    void fireDueShouldStillWaitWhenManySchedulesAreSetAside() {
+        for (int i = 0; i < AgentSchedules.BATCH + 20; i++) {
+            stores.schedules().create(new StoredSchedule("sch_unreadable_" + i, FLOW,
+                    "owner-" + i, null, null, "cron", "0 * * * *", "Mars/Olympus",
+                    clock.instant().plus(Duration.ofHours(1)),
+                    clock.instant().plus(Duration.ofDays(30)), clock.instant(), null, null,
+                    new byte[] {1}), 5);
+        }
+        clock.plus(Duration.ofHours(2));
+        // One read a batch: the reader goes on at once while a batch was full
+        Duration wait = Duration.ZERO;
+        for (int read = 0; read < 3 && wait.isZero(); read++) {
+            wait = replica.schedules.fireDue();
+        }
+
+        assertEquals(AgentSchedules.RECHECK, wait, "Every one is set aside: no read in a loop");
+        assertEquals(AgentSchedules.RECHECK, replica.schedules.fireDue());
+    }
+
+    @Test
     void fireDueShouldRemoveAnUnreadableScheduleOnceItExpired() {
         stores.schedules().create(new StoredSchedule("sch_unreadable", FLOW, ALICE.owner(),
                 "alice", "desk", "cron", "0 * * * *", "Mars/Olympus",
