@@ -296,6 +296,104 @@ public class McpTaskServiceTest {
         }
     }
 
+    @Test
+    void getShouldNotShowAnAnsweredRoundWhenTheResumedWorkerEndsWhileItReads() {
+        Stores base = MemoryStoreProvider.openStores(Clock.systemUTC());
+        java.util.concurrent.atomic.AtomicReference<Runnable> afterFind =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        io.ikanos.durable.store.ExecutionIndex index = (io.ikanos.durable.store.ExecutionIndex)
+                java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[] {io.ikanos.durable.store.ExecutionIndex.class},
+                        (proxy, method, args) -> {
+                            Object result;
+                            try {
+                                result = method.invoke(base.index(), args);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                            if ("findByLabel".equals(method.getName())) {
+                                Runnable action = afterFind.getAndSet(null);
+                                if (action != null) {
+                                    action.run();
+                                }
+                            }
+                            return result;
+                        });
+        Stores stores = new Stores(base.journal(), index, base.queue(), base.inbox(),
+                base.blobs(), base::close);
+        JournaledRunner runner = new JournaledRunner(stores, new JsonPayloadCodec(),
+                Clock.systemUTC(), "test");
+        HeldExecutor workers = new HeldExecutor();
+        McpTaskService tasks = new McpTaskService(runner, Clock.systemUTC(), null, workers);
+        AtomicInteger rounds = new AtomicInteger();
+        Callable<JsonNode> work = () -> {
+            if (rounds.incrementAndGet() == 1) {
+                throw new InputRequiredException(List.of(new InputRequiredException.Question(
+                        "steps/confirm", new OperationStepElicitSpec("confirm", "Confirm?",
+                                Map.of("ok", Map.of("type", "boolean"))))));
+            }
+            return IkanosMappers.json().createObjectNode();
+        };
+        String taskId = tasks.create("mcp:shipyard-ops/clear-for-departure", "agent-7",
+                IkanosMappers.json().createObjectNode(), work).path("taskId").asString();
+        workers.runHeld();
+        assertEquals("input_required",
+                tasks.get(taskId, "agent-7").orElseThrow().path("status").asString());
+        assertTrue(tasks.update(taskId, "agent-7", accept(), (entry, arguments) -> work));
+
+        // The resumed worker ends after get reads the task's record, before it checks whether
+        // a worker runs the task.
+        afterFind.set(workers::runHeld);
+
+        assertEquals("completed",
+                tasks.get(taskId, "agent-7").orElseThrow().path("status").asString(),
+                "The answered round is over: get must not show it again");
+        assertEquals(2, rounds.get());
+    }
+
+    /** Holds every task until {@link #runHeld} runs them on the calling thread. */
+    private static final class HeldExecutor extends AbstractExecutorService {
+
+        private final java.util.Queue<Runnable> held =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+        void runHeld() {
+            Runnable next;
+            while ((next = held.poll()) != null) {
+                next.run();
+            }
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            held.add(command);
+        }
+
+        @Override
+        public void shutdown() {
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            return List.of();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return false;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return false;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return true;
+        }
+    }
+
     /** Waits, at most 10 seconds, for a task to stop working, and returns its status. */
     private static String awaitTaskEnd(McpTaskService tasks, String taskId)
             throws InterruptedException {

@@ -531,6 +531,13 @@ public final class McpTaskService {
      */
     public Optional<ObjectNode> get(String taskId, String principal) {
         ExecutionRecord record = find(taskId, principal);
+        if (record != null && record.status() == ExecutionStatus.SUSPENDED
+                && !isRunning(record.executionId())) {
+            // Read before the worker check: a worker resumed by tasks/update may have ended in
+            // between, leaving this record stale (input_required with the answered questions).
+            // Once no worker runs the task, a second read shows what its last worker left.
+            record = find(taskId, principal);
+        }
         if (record == null) {
             return Optional.empty();
         }
