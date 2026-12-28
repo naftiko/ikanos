@@ -47,10 +47,10 @@ import io.ikanos.spec.InputParameterSpec;
  *       and up the date and time ladder ({@code date} to {@code timestamp} to
  *       {@code timestamptz}, {@code time} to {@code timetz}), so any other difference fails the
  *       call: it fails the start-up. {@code timestamptz} and {@code timetz}, which pgjdbc reports
- *       as TIMESTAMP and TIME, are told apart by their type name, and so is a user type that
- *       pgjdbc reports as VARCHAR (an enum, {@code citext}), which is not compared. Binary inputs
- *       are not compared, nor are strings when the connection sends them untyped
- *       ({@code stringtype=unspecified}).</li>
+ *       as TIMESTAMP and TIME, are told apart by their type name, and so is an enum, which
+ *       pgjdbc reports as VARCHAR and no typed argument reaches: it takes a string sent untyped
+ *       ({@code sqlType: OTHER}, or {@code stringtype=unspecified}). Binary inputs are not
+ *       compared, nor are strings when the connection sends them untyped.</li>
  *   <li><b>Other databases</b> convert a bound value to the type of the parameter it fills, so a
  *       difference only fails some calls: one between numbers or booleans, dates and times, and
  *       binary values is logged as a warning and does not stop the start-up.</li>
@@ -309,12 +309,21 @@ final class SqlSignature {
         if (declaredFamily == Family.UNKNOWN || reportedFamily == Family.UNKNOWN) {
             return;
         }
+        String suggested = byArgumentTypes ? postgresSqlType(reportedType)
+                : jdbcName(reportedType);
+        if (byArgumentTypes && isPostgresEnum(reported)) {
+            // only an untyped string reaches an enum
+            suggested = "OTHER";
+        }
         String difference = "input '" + input.getName() + "' at position " + position
                 + " is bound as " + bound.getName() + " where it takes " + reported.display()
-                + "; declare sqlType: " + jdbcName(reportedType) + " on '"
-                + input.getName() + "'"
+                + "; declare sqlType: " + suggested + " on '" + input.getName() + "'"
                 + (procedure.inoutType(position) != null ? " and its out parameter" : "");
-        if (byArgumentTypes) {
+        if (byArgumentTypes && isPostgresEnum(reported)) {
+            if (!(declaredFamily == Family.CHARACTER && untypedStrings)) {
+                mismatches.add(difference);
+            }
+        } else if (byArgumentTypes) {
             if (!reachesByImplicitCast(bound, declaredFamily, reportedType, reportedFamily,
                     untypedStrings)) {
                 mismatches.add(difference);
@@ -344,10 +353,34 @@ final class SqlSignature {
             "char", "\"char\"", "name", "character varying", "character");
 
     /**
+     * Whether pgjdbc reports an enum: a string type whose name is not a built-in string type.
+     * pgjdbc reports {@code varchar}, {@code text}, {@code name} and enums as VARCHAR, and
+     * extension types such as {@code citext} as OTHER.
+     */
+    static boolean isPostgresEnum(Parameter reported) {
+        String name = reported.typeName() == null ? ""
+                : reported.typeName().trim().toLowerCase(java.util.Locale.ROOT);
+        return family(reported.jdbcType()) == Family.CHARACTER && !name.isEmpty()
+                && !POSTGRES_STRINGS.contains(name);
+    }
+
+    /**
+     * The {@code sqlType} that reaches a PostgreSQL parameter, as pgjdbc binds it: TIME for
+     * {@code timetz} (pgjdbc cannot bind TIME_WITH_TIMEZONE, and {@code time} casts to
+     * {@code timetz}), OTHER for {@code bytea} (pgjdbc binds a string as VARCHAR otherwise),
+     * BOOLEAN for {@code bool}, which pgjdbc reports as BIT.
+     */
+    static String postgresSqlType(int reportedType) {
+        return switch (family(reportedType)) {
+            case BINARY -> "OTHER";
+            case BOOLEAN -> "BOOLEAN";
+            default -> reportedType == Types.TIME_WITH_TIMEZONE ? "TIME" : jdbcName(reportedType);
+        };
+    }
+
+    /**
      * The type pgjdbc reports, made precise from its type name: {@code timestamptz} and
-     * {@code timetz} (reported as TIMESTAMP and TIME) get their time zone types, and a type
-     * reported as a string that is not a built-in string type (an enum, {@code citext}) is OTHER,
-     * since PostgreSQL has no implicit cast to it from VARCHAR.
+     * {@code timetz} (reported as TIMESTAMP and TIME) get their time zone types.
      */
     static int postgresType(Parameter reported) {
         String name = reported.typeName() == null ? null
@@ -361,9 +394,6 @@ final class SqlSignature {
         }
         if (type == Types.TIME && name.equals("timetz")) {
             return Types.TIME_WITH_TIMEZONE;
-        }
-        if (family(type) == Family.CHARACTER && !POSTGRES_STRINGS.contains(name)) {
-            return Types.OTHER;
         }
         return type;
     }

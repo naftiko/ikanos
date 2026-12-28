@@ -58,6 +58,9 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                     + " as $$ select n $$");
             ddl.execute("create function tagged(payload json) returns text language sql"
                     + " as $$ select payload::text $$");
+            ddl.execute("create type mood as enum ('calm', 'busy')");
+            ddl.execute("create function feel(m mood) returns text language sql"
+                    + " as $$ select m::text $$");
             ddl.execute("create function on_day(day date) returns text language sql"
                     + " as $$ select day::text $$");
             ddl.execute("create function since(moment timestamptz) returns text language sql"
@@ -213,6 +216,24 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
 
         assertMentions(e.getMessage(), "'moment'", "timestamptz",
                 "sqlType: TIMESTAMP_WITH_TIMEZONE");
+    }
+
+    @Test
+    void startShouldFailWhenAStringInputMeetsAnEnumParameter() {
+        IllegalStateException e = failedStart("feel", """
+                inputParameters:
+                  m: { type: string, position: 1 }
+                """);
+
+        assertMentions(e.getMessage(), "'m'", "mood", "sqlType: OTHER");
+    }
+
+    @Test
+    void startShouldPassAnUntypedStringInputToAnEnumParameter() {
+        assertDoesNotThrow(() -> start("feel", "", """
+                inputParameters:
+                  m: { type: string, position: 1, sqlType: OTHER }
+                """));
     }
 
     @Test

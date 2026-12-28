@@ -206,11 +206,48 @@ class SqlSignatureTest {
                 result.failure());
     }
 
+    private static final String STRING_INPUT = STRING_AND_INTEGER.replace("type: integer",
+            "type: string");
+
     @Test
-    void compareShouldNotCompareAUserTypeReportedAsAStringOnPostgres() throws Exception {
-        // pgjdbc reports an enum as VARCHAR; it may also be citext, which a string reaches
-        assertEquals(Result.MATCH, onPostgres(STRING_AND_INTEGER.replace("type: integer",
-                "type: string"), courseStatus(Types.VARCHAR, "mood")));
+    void compareShouldFailAStringInputAgainstAnEnumParameterOnPostgres() throws Exception {
+        // pgjdbc reports an enum as VARCHAR; PostgreSQL has no implicit cast from varchar to it
+        Result result = onPostgres(STRING_INPUT, courseStatus(Types.VARCHAR, "mood"));
+
+        assertTrue(result.failure().contains("where it takes mood; declare sqlType: OTHER"),
+                result.failure());
+    }
+
+    @Test
+    void compareShouldPassAnEnumParameterWhenStringsAreSentUntyped() throws Exception {
+        Result result = SqlSignature.compare(procedure(STRING_INPUT), "course_status",
+                List.of(courseStatus(Types.VARCHAR, "mood")), true, true);
+
+        assertEquals(Result.MATCH, result);
+    }
+
+    @Test
+    void compareShouldSuggestTimeForATimetzParameter() throws Exception {
+        // pgjdbc cannot bind TIME_WITH_TIMEZONE; time casts to timetz implicitly
+        Result result = onPostgres(STRING_INPUT, courseStatus(Types.TIME, "timetz"));
+
+        assertTrue(result.failure().contains("sqlType: TIME on"), result.failure());
+    }
+
+    @Test
+    void compareShouldSuggestOtherForAByteaParameter() throws Exception {
+        // pgjdbc binds a string declared BINARY as varchar
+        Result result = onPostgres(STRING_AND_INTEGER, courseStatus(Types.BINARY, "bytea"));
+
+        assertTrue(result.failure().contains("sqlType: OTHER"), result.failure());
+    }
+
+    @Test
+    void compareShouldSuggestBooleanForABoolParameter() throws Exception {
+        // pgjdbc reports bool as BIT
+        Result result = onPostgres(STRING_AND_INTEGER, courseStatus(Types.BIT, "bool"));
+
+        assertTrue(result.failure().contains("sqlType: BOOLEAN"), result.failure());
     }
 
     @Test
