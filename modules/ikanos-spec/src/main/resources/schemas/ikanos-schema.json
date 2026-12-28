@@ -6105,7 +6105,10 @@
             "introspection"
           ],
           "default": "jwks",
-          "description": "How to validate incoming access tokens. 'jwks' (default): fetch the AS public keys and validate JWT signatures locally. 'introspection': call the AS token introspection endpoint (RFC 7662) for each request."
+          "description": "How to validate incoming access tokens. `jwks` (default): fetch the authorization server's public keys (its `jwks_uri`) and verify JWT signatures locally. `introspection`: ask the authorization server's introspection endpoint (RFC 7662) about each token, which also accepts opaque tokens and sees a token revoked before it expires; it needs the `introspection` block. An active token then goes through the same checks as a JWT (`iss` against `authorizationServerUri`, `aud` against `audience` or `resource`, `exp`), and `authorization` and `{{auth.claims...}}` read the members of the introspection answer. An inactive token, or an answer that cannot be read, gets `401` with `error=\"invalid_token\"`; when the authorization server cannot be reached, the request gets `503` with `Retry-After` and is never let through."
+        },
+        "introspection": {
+          "$ref": "#/$defs/AuthOAuth2Introspection"
         },
         "machineClients": {
           "type": "boolean",
@@ -6117,6 +6120,35 @@
         "type",
         "authorizationServerUri",
         "resource"
+      ],
+      "additionalProperties": false
+    },
+    "AuthOAuth2Introspection": {
+      "type": "object",
+      "description": "Token introspection (RFC 7662) for `tokenValidation: introspection`, needed with it and ignored otherwise (the `ikanos-oauth2-introspection` rule checks both). The engine sends each token it has not cached to the introspection endpoint with `POST`, authenticated with `clientId` and `clientSecret` in an HTTP Basic header (`client_secret_basic`, RFC 7662 §2.1).",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Client identifier this resource server is registered with at the authorization server, to call its introspection endpoint. May be a `binds` reference."
+        },
+        "clientSecret": {
+          "$ref": "#/$defs/SecretString",
+          "description": "Client secret that goes with `clientId`. Exactly one `binds` reference."
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "description": "Introspection endpoint. When left out, the engine takes the `introspection_endpoint` of the authorization server metadata (RFC 8414), discovered from `authorizationServerUri` as the `jwks_uri` is (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`). The token and the client secret are sent to it, so it must use `https://` (`ikanos-oauth2-introspection-endpoint-https`)."
+        },
+        "cacheTtl": {
+          "$ref": "#/$defs/IsoDuration",
+          "description": "How long an active answer is cached, as an ISO 8601 duration such as `PT30S`, so that a token is not sent again on every request: never past the token's `exp`, and `PT0S` caches nothing. A token revoked at the authorization server is refused once its cached answer expires. Inactive answers are never cached. Default: `PT1M`."
+        }
+      },
+      "required": [
+        "clientId",
+        "clientSecret"
       ],
       "additionalProperties": false
     },

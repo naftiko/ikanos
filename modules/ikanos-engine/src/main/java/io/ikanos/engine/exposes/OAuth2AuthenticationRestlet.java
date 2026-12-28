@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.text.ParseException;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Level;
 import org.restlet.Client;
 import org.restlet.Context;
@@ -43,12 +44,15 @@ import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
  * Shared Restlet that implements OAuth 2.1 resource server authentication. Validates bearer tokens
- * (JWTs) issued by an external authorization server using JWKS-based signature verification.
+ * issued by an external authorization server: JWTs against its JWKS ({@code tokenValidation: jwks},
+ * the default), or any token by asking its introspection endpoint
+ * ({@code tokenValidation: introspection}, RFC 7662, see {@link TokenIntrospection}).
  *
  * <p>Used directly by the REST adapter. Extended by {@code McpOAuth2Restlet} for
  * MCP-specific protocol behavior (Protected Resource Metadata, {@code resource_metadata} in
@@ -74,6 +78,12 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     static final long JWKS_CACHE_TTL_MS = 5 * 60 * 1000L;
     static final long JWKS_MIN_REFRESH_MS = 30 * 1000L;
 
+    /**
+     * The {@code Retry-After} of a request refused because the authorization server could not
+     * answer an introspection, in seconds. Discovery of its metadata is retried at most this often.
+     */
+    static final int INTROSPECTION_RETRY_AFTER_SECONDS = 30;
+
     private final OAuth2AuthenticationSpec spec;
     private final Restlet next;
     private final Client httpClient;
@@ -81,19 +91,49 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     private volatile JWKSet cachedJwkSet;
     private volatile long jwkSetTimestamp;
     private volatile String discoveredJwksUri;
+    private volatile String discoveredIntrospectionEndpoint;
+    private volatile long lastIntrospectionDiscovery;
     private volatile boolean initialized;
+
+    /** With {@code tokenValidation: introspection}, what asks about tokens; {@code null} otherwise. */
+    private final TokenIntrospection introspection;
+
+    /** The declared {@code introspection.endpoint}, rendered from the bindings, or {@code null}. */
+    private final String declaredIntrospectionEndpoint;
 
     private final Object initLock = new Object();
     private final Object jwkRefreshLock = new Object();
 
     public OAuth2AuthenticationRestlet(OAuth2AuthenticationSpec spec, Restlet next) {
-        this(spec, next, null);
+        this(spec, next, Map.of(), null);
+    }
+
+    /**
+     * @param bindings the capability's bindings, which the {@code introspection} credentials and
+     *        endpoint render from
+     */
+    public OAuth2AuthenticationRestlet(OAuth2AuthenticationSpec spec, Restlet next,
+            Map<String, Object> bindings) {
+        this(spec, next, bindings, null);
     }
 
     /**
      * Test constructor — allows injecting a pre-loaded JWK set to bypass AS metadata discovery.
      */
     protected OAuth2AuthenticationRestlet(OAuth2AuthenticationSpec spec, Restlet next, JWKSet jwkSet) {
+        this(spec, next, Map.of(), jwkSet);
+    }
+
+    protected OAuth2AuthenticationRestlet(OAuth2AuthenticationSpec spec, Restlet next,
+            Map<String, Object> bindings, JWKSet jwkSet) {
+        this(spec, next, bindings, jwkSet, null);
+    }
+
+    /**
+     * Test constructor — allows injecting the {@link TokenIntrospection} of an introspection spec.
+     */
+    OAuth2AuthenticationRestlet(OAuth2AuthenticationSpec spec, Restlet next,
+            Map<String, Object> bindings, JWKSet jwkSet, TokenIntrospection introspection) {
         this.spec = spec;
         this.next = next;
         this.httpClient = new Client(Protocol.HTTP, Protocol.HTTPS);
@@ -108,12 +148,26 @@ public class OAuth2AuthenticationRestlet extends Restlet {
             this.jwkSetTimestamp = System.currentTimeMillis();
             this.initialized = true;
         }
+
+        Map<String, Object> values = bindings != null ? bindings : Map.of();
+        if (spec.usesIntrospection() && spec.getIntrospection() != null) {
+            this.introspection = introspection != null ? introspection
+                    : new TokenIntrospection(spec.getIntrospection(), values);
+            this.declaredIntrospectionEndpoint =
+                    Secrets.resolve(spec.getIntrospection().getEndpoint(), values);
+        } else {
+            this.introspection = null;
+            this.declaredIntrospectionEndpoint = null;
+        }
     }
 
     @Override
     public void stop() throws Exception {
         if (httpClient != null) {
             httpClient.stop();
+        }
+        if (introspection != null) {
+            introspection.stop();
         }
         super.stop();
     }
@@ -145,9 +199,8 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         String validationMode =
                 spec.getTokenValidation() != null ? spec.getTokenValidation() : "jwks";
 
-        if ("introspection".equals(validationMode)) {
-            unauthorized(response, "invalid_request",
-                    "Token introspection is not yet supported — use tokenValidation: jwks");
+        if (OAuth2AuthenticationSpec.TOKEN_VALIDATION_INTROSPECTION.equals(validationMode)) {
+            introspectAndDispatch(token, request, response);
             return;
         }
 
@@ -165,6 +218,39 @@ public class OAuth2AuthenticationRestlet extends Restlet {
             return;
         }
 
+        dispatch(claims, token, request, response);
+    }
+
+    /**
+     * Validates the token by introspection (RFC 7662, #1444): an active token goes through the
+     * same claims checks as a JWT, and its answer's members are the claims the next restlet reads.
+     * An inactive token, or an unreadable answer, gets {@code 401 invalid_token}; an authorization
+     * server that cannot answer gets {@code 503} with {@code Retry-After}, so that the client keeps a
+     * token that may still be valid, and the request never goes through.
+     */
+    void introspectAndDispatch(String token, Request request, Response response) {
+        String endpoint = introspectionEndpoint();
+        if (introspection == null || endpoint == null) {
+            unavailable(response);
+            return;
+        }
+        TokenIntrospection.Answer answer = introspection.introspect(endpoint, token);
+        if (answer instanceof TokenIntrospection.Unavailable) {
+            unavailable(response);
+        } else if (answer instanceof TokenIntrospection.Inactive inactive) {
+            unauthorized(response, "invalid_token", inactive.reason());
+        } else if (answer instanceof TokenIntrospection.Active active) {
+            String error = validateClaims(active.claims());
+            if (error != null) {
+                unauthorized(response, "invalid_token", error);
+                return;
+            }
+            dispatch(active.claims(), token, request, response);
+        }
+    }
+
+    /** Hands a request whose token passed validation to the next restlet. */
+    private void dispatch(JWTClaimsSet claims, String token, Request request, Response response) {
         request.getAttributes().put(VALIDATED_CLAIMS_ATTRIBUTE, claims);
         request.getAttributes().put(VALIDATED_TOKEN_ATTRIBUTE, token);
         next.handle(request, response);
@@ -265,6 +351,18 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         return null;
     }
 
+    /**
+     * Answers {@code 503} with {@code Retry-After}: the authorization server could not tell whether
+     * the token is active. Restlet only writes {@code Retry-After} as a date.
+     */
+    void unavailable(Response response) {
+        response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+        response.setRetryAfter(new Date(
+                System.currentTimeMillis() + INTROSPECTION_RETRY_AFTER_SECONDS * 1000L));
+        response.setEntity("The authorization server is unavailable, try again later",
+                MediaType.TEXT_PLAIN);
+    }
+
     protected void unauthorized(Response response, String error, String description) {
         response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
         addBearerChallenge(response,
@@ -345,6 +443,10 @@ public class OAuth2AuthenticationRestlet extends Restlet {
             if (initialized) {
                 return;
             }
+            if (introspection != null) {
+                initializeIntrospection();
+                return;
+            }
             try {
                 discoverAsMetadata();
                 if (discoveredJwksUri != null) {
@@ -355,6 +457,42 @@ public class OAuth2AuthenticationRestlet extends Restlet {
                 Context.getCurrentLogger().log(Level.WARNING, "AS metadata discovery failed", e);
             }
         }
+    }
+
+    /**
+     * Discovers the introspection endpoint, unless one is declared. Called with the init lock
+     * held. Until the metadata gives one, discovery is retried at most every
+     * {@value #INTROSPECTION_RETRY_AFTER_SECONDS} seconds, and requests get {@code 503} meanwhile.
+     */
+    private void initializeIntrospection() {
+        if (declaredIntrospectionEndpoint != null) {
+            initialized = true;
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (lastIntrospectionDiscovery != 0L
+                && now - lastIntrospectionDiscovery < INTROSPECTION_RETRY_AFTER_SECONDS * 1000L) {
+            return;
+        }
+        lastIntrospectionDiscovery = now;
+        try {
+            discoverAsMetadata();
+        } catch (IOException e) {
+            Context.getCurrentLogger().log(Level.WARNING, "AS metadata discovery failed", e);
+        }
+        if (discoveredIntrospectionEndpoint != null) {
+            initialized = true;
+        } else {
+            Context.getCurrentLogger().log(Level.WARNING,
+                    "No introspection_endpoint in the metadata of {0}",
+                    spec.getAuthorizationServerUri());
+        }
+    }
+
+    /** The declared introspection endpoint, else the discovered one, or {@code null}. */
+    String introspectionEndpoint() {
+        return declaredIntrospectionEndpoint != null ? declaredIntrospectionEndpoint
+                : discoveredIntrospectionEndpoint;
     }
 
     void discoverAsMetadata() throws IOException {
@@ -376,6 +514,10 @@ public class OAuth2AuthenticationRestlet extends Restlet {
                 JsonNode metadata = JSON.readTree(body);
                 if (metadata.has("jwks_uri")) {
                     discoveredJwksUri = metadata.get("jwks_uri").asString();
+                }
+                if (metadata.hasNonNull("introspection_endpoint")) {
+                    discoveredIntrospectionEndpoint =
+                            metadata.get("introspection_endpoint").asString();
                 }
             } catch (JacksonException e) {
                 Context.getCurrentLogger().log(Level.WARNING, "Failed to parse AS metadata", e);

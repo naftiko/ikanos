@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
@@ -47,14 +48,28 @@ public class McpOAuth2Restlet extends OAuth2AuthenticationRestlet {
     private final String metadataJson;
 
     public McpOAuth2Restlet(OAuth2AuthenticationSpec spec, Restlet next) {
-        this(spec, next, null);
+        this(spec, next, Map.of(), null);
+    }
+
+    /**
+     * @param bindings the capability's bindings, which the {@code introspection} credentials and
+     *        endpoint render from
+     */
+    public McpOAuth2Restlet(OAuth2AuthenticationSpec spec, Restlet next,
+            Map<String, Object> bindings) {
+        this(spec, next, bindings, null);
     }
 
     /**
      * Test constructor — allows injecting a pre-loaded JWK set.
      */
     McpOAuth2Restlet(OAuth2AuthenticationSpec spec, Restlet next, JWKSet jwkSet) {
-        super(spec, next, jwkSet);
+        this(spec, next, Map.of(), jwkSet);
+    }
+
+    private McpOAuth2Restlet(OAuth2AuthenticationSpec spec, Restlet next,
+            Map<String, Object> bindings, JWKSet jwkSet) {
+        super(spec, next, bindings, jwkSet);
 
         URI resourceUri = URI.create(spec.getResource());
         String resourcePath = resourceUri.getPath();

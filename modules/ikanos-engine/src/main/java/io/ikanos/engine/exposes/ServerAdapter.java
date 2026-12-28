@@ -255,6 +255,9 @@ public abstract class ServerAdapter extends Adapter {
 
         if ("oauth2".equals(authentication.getType())
                 && authentication instanceof OAuth2AuthenticationSpec oauth2) {
+            // The introspection credentials must render, or every request would be refused (#1444)
+            ServerAuthenticationRestlet.requireCredentials(authentication,
+                    getCapability().getBindings(), describe());
             // Handles authentication.required: false itself, as it also serves metadata (#1291)
             return createOAuth2Restlet(oauth2, next);
         }
@@ -316,7 +319,7 @@ public abstract class ServerAdapter extends Adapter {
      * adapter-specific variant (e.g. MCP's Protected Resource Metadata extension).
      */
     protected Restlet createOAuth2Restlet(OAuth2AuthenticationSpec oauth2, Restlet next) {
-        return new OAuth2AuthenticationRestlet(oauth2, next);
+        return new OAuth2AuthenticationRestlet(oauth2, next, getCapability().getBindings());
     }
 
     private ChallengeAuthenticator buildChallengeAuthenticator(AuthenticationSpec authentication,

@@ -20,12 +20,16 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
+import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.OAuth2IntrospectionSpec;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 
+import java.time.Duration;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 
@@ -188,6 +192,39 @@ public class ServerAuthenticationRestlet extends Restlet {
         } else if (authentication instanceof DigestAuthenticationSpec digest) {
             requireNotBlank("digest username", digest.getUsername(), bindings, adapter);
             requireDeclaredPassword("digest password", digest.getPassword(), bindings, adapter);
+        } else if (authentication instanceof OAuth2AuthenticationSpec oauth2
+                && oauth2.usesIntrospection()) {
+            requireIntrospection(oauth2, bindings, adapter);
+        }
+    }
+
+    /**
+     * Fails when {@code tokenValidation: introspection} has no {@code introspection} block, a
+     * credential or endpoint of it that renders blank, or a {@code cacheTtl} that is not a
+     * duration (#1444).
+     */
+    private static void requireIntrospection(OAuth2AuthenticationSpec oauth2,
+            Map<String, Object> bindings, String adapter) {
+        OAuth2IntrospectionSpec introspection = oauth2.getIntrospection();
+        if (introspection == null) {
+            throw new IllegalArgumentException("The oauth2 authentication of " + adapter
+                    + " validates tokens by introspection but declares no 'introspection' block"
+                    + " with the clientId and clientSecret to call the introspection endpoint"
+                    + " with.");
+        }
+        requireNotBlank("oauth2 introspection clientId", introspection.getClientId(), bindings,
+                adapter);
+        requireNotBlank("oauth2 introspection clientSecret", introspection.getClientSecret(),
+                bindings, adapter);
+        if (introspection.getEndpoint() != null) {
+            requireNotBlank("oauth2 introspection endpoint", introspection.getEndpoint(),
+                    bindings, adapter);
+        }
+        try {
+            Duration.parse(introspection.cacheTtlOrDefault());
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("The oauth2 introspection cacheTtl of " + adapter
+                    + " is not an ISO 8601 duration, such as PT1M.", e);
         }
     }
 

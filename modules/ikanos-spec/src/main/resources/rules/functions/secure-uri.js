@@ -7,7 +7,9 @@
  *
  * - `mcp-endpoint`: the `endpoint` of a consumed MCP adapter (`ikanos-mcp-consumes-endpoint-https`);
  * - `oauth2-token-endpoint`: the `tokenEndpoint` of the consumed `oauth2` authentication of an
- *   adapter (`ikanos-consumed-oauth2-token-endpoint-https`).
+ *   adapter (`ikanos-consumed-oauth2-token-endpoint-https`);
+ * - `oauth2-introspection-endpoint`: the `introspection.endpoint` of the exposed `oauth2`
+ *   authentication of an adapter (`ikanos-oauth2-introspection-endpoint-https`).
  *
  * The loopback host must be the whole authority: a userinfo such as `http://localhost:x@evil.com/`
  * names `evil.com` and is refused. A value taken whole from a binding (`{{MCP_URL}}`) cannot be
@@ -45,9 +47,31 @@ export default function secureUri(document, options) {
       }
     });
   };
+  if (check === "oauth2-introspection-endpoint") {
+    scanExposes(document.exposes, ["exposes"], results);
+    scanExposes(document.capability && document.capability.exposes, ["capability", "exposes"],
+      results);
+    return results;
+  }
   scan(document.consumes, ["consumes"]);
   scan(document.capability && document.capability.consumes, ["capability", "consumes"]);
   return results;
+}
+
+function scanExposes(exposes, basePath, results) {
+  if (!Array.isArray(exposes)) {
+    return;
+  }
+  exposes.forEach((entry, index) => {
+    const authentication = entry && typeof entry === "object" ? entry.authentication : undefined;
+    const introspection = authentication && typeof authentication === "object"
+      && authentication.type === "oauth2" ? authentication.introspection : undefined;
+    if (introspection && typeof introspection === "object") {
+      verify(introspection.endpoint,
+        [...basePath, index, "authentication", "introspection", "endpoint"],
+        "An oauth2 introspection 'endpoint'", results);
+    }
+  });
 }
 
 function verify(value, path, what, results) {

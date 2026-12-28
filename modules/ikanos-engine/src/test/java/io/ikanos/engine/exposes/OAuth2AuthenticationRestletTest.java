@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.restlet.Request;
@@ -37,6 +38,7 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.OAuth2IntrospectionSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 
 /**
@@ -572,25 +574,248 @@ class OAuth2AuthenticationRestletTest {
                 "Issuer with trailing slash should match configured issuer without trailing slash");
     }
 
+    // ─── Token introspection (#1444) ────────────────────────────────────────────
+
+    private static final String INTROSPECTION_ENDPOINT = "https://auth.example.com/introspect";
+
     @Test
-    void handleShouldRejectIntrospectionMode() throws Exception {
-        OAuth2AuthenticationSpec spec = minimalSpec();
-        spec.setTokenValidation("introspection");
-        OAuth2AuthenticationRestlet restlet = buildRestlet(spec);
+    void handleShouldDispatchAnActiveIntrospectedToken() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                answers("{\"active\":true,\"iss\":\"https://auth.example.com\","
+                        + "\"aud\":\"https://mcp.example.com/mcp\",\"sub\":\"agent-42\","
+                        + "\"exp\":" + futureEpochSeconds() + "}"));
 
-        String token = signedJwt(new JWTClaimsSet.Builder()
-                .issuer("https://auth.example.com")
-                .expirationTime(futureDate())
-                .build());
+        Request request = bearerRequest("opaque-token");
+        restlet.handle(request, new Response(request));
 
-        Request request = bearerRequest(token);
+        assertTrue(tracker.wasCalled(), "An active token should reach the next restlet");
+        JWTClaimsSet claims = (JWTClaimsSet) request.getAttributes()
+                .get(OAuth2AuthenticationRestlet.VALIDATED_CLAIMS_ATTRIBUTE);
+        assertEquals("agent-42", claims.getSubject());
+    }
+
+    @Test
+    void handleShouldRefuseAnInactiveIntrospectedTokenAsInvalid() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet =
+                introspectionRestlet(tracker, answers("{\"active\":false}"));
+
+        Request request = bearerRequest("revoked-token");
         Response response = new Response(request);
-
         restlet.handle(request, response);
 
         assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
-        String rawValue = response.getChallengeRequests().get(0).getRawValue();
-        assertTrue(rawValue.contains("introspection is not yet supported"));
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("error=\"invalid_token\""));
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void handleShouldAnswerServiceUnavailableWhenTheAuthorizationServerCannotAnswer() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                new StubIntrospection(token -> new TokenIntrospection.Unavailable("down")));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+        assertNotNull(response.getRetryAfter(), "A 503 should carry Retry-After");
+        assertTrue(response.getChallengeRequests().isEmpty(),
+                "A 503 should not tell the client to drop its token");
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void handleShouldRefuseAnActiveIntrospectedTokenForAnotherAudience() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers("{\"active\":true,\"iss\":\"https://auth.example.com\","
+                        + "\"aud\":\"https://other.example.com\"}"));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("Invalid audience"));
+    }
+
+    @Test
+    void handleShouldRefuseAnActiveIntrospectedTokenFromAnotherIssuer() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers("{\"active\":true,\"iss\":\"https://evil.example.com\","
+                        + "\"aud\":\"https://mcp.example.com/mcp\"}"));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("Invalid issuer"));
+    }
+
+    @Test
+    void handleShouldRefuseAnActiveIntrospectedTokenPastItsExpiry() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers("{\"active\":true,\"iss\":\"https://auth.example.com\","
+                        + "\"aud\":[\"https://mcp.example.com/mcp\"],\"exp\":"
+                        + (System.currentTimeMillis() / 1000 - 60) + "}"));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("Token expired"));
+    }
+
+    @Test
+    void handleShouldAskTheDiscoveredIntrospectionEndpoint() {
+        List<String> endpoints = new java.util.concurrent.CopyOnWriteArrayList<>();
+        StubIntrospection stub = new StubIntrospection(token -> activeAnswer(), endpoints);
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), new TrackingRestlet(), Map.of(), null, stub) {
+            @Override
+            protected String fetchUri(String uri) {
+                return uri.endsWith("/.well-known/oauth-authorization-server")
+                        ? "{\"issuer\":\"https://auth.example.com\",\"introspection_endpoint\":"
+                                + "\"https://auth.example.com/oauth/introspect\"}"
+                        : null;
+            }
+        };
+
+        Request request = bearerRequest("opaque-token");
+        restlet.handle(request, new Response(request));
+
+        assertEquals(List.of("https://auth.example.com/oauth/introspect"), endpoints);
+    }
+
+    @Test
+    void handleShouldAskTheDeclaredEndpointWithoutDiscovery() {
+        List<String> endpoints = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<String> fetched = new java.util.concurrent.CopyOnWriteArrayList<>();
+        StubIntrospection stub = new StubIntrospection(token -> activeAnswer(), endpoints);
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec("{{INTROSPECTION_URL}}"), new TrackingRestlet(),
+                Map.of("INTROSPECTION_URL", INTROSPECTION_ENDPOINT), null, stub) {
+            @Override
+            protected String fetchUri(String uri) {
+                fetched.add(uri);
+                return null;
+            }
+        };
+
+        Request request = bearerRequest("opaque-token");
+        restlet.handle(request, new Response(request));
+
+        assertEquals(List.of(INTROSPECTION_ENDPOINT), endpoints);
+        assertTrue(fetched.isEmpty(), "A declared endpoint should not need discovery: " + fetched);
+    }
+
+    @Test
+    void handleShouldAnswerServiceUnavailableWhenNoIntrospectionEndpointIsDiscovered() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), tracker, Map.of(), null,
+                new StubIntrospection(token -> activeAnswer())) {
+            @Override
+            protected String fetchUri(String uri) {
+                return "{\"issuer\":\"https://auth.example.com\"}";
+            }
+        };
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void handleShouldNotRetryDiscoveryOnEveryRequestWhileItFails() {
+        List<String> fetched = new java.util.concurrent.CopyOnWriteArrayList<>();
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), new TrackingRestlet(), Map.of(), null,
+                new StubIntrospection(token -> activeAnswer())) {
+            @Override
+            protected String fetchUri(String uri) {
+                fetched.add(uri);
+                return null;
+            }
+        };
+
+        for (int i = 0; i < 3; i++) {
+            Request request = bearerRequest("opaque-token");
+            restlet.handle(request, new Response(request));
+        }
+
+        // One discovery: both well-known documents, once
+        assertEquals(2, fetched.size(), fetched.toString());
+    }
+
+    private static String activeAnswerJson() {
+        return "{\"active\":true,\"iss\":\"https://auth.example.com\","
+                + "\"aud\":\"https://mcp.example.com/mcp\"}";
+    }
+
+    private static TokenIntrospection.Answer activeAnswer() {
+        return TokenIntrospection.read(activeAnswerJson());
+    }
+
+    private static long futureEpochSeconds() {
+        return futureDate().getTime() / 1000;
+    }
+
+    private static OAuth2AuthenticationSpec introspectionSpec(String endpoint) {
+        OAuth2AuthenticationSpec spec = minimalSpec();
+        spec.setTokenValidation("introspection");
+        OAuth2IntrospectionSpec introspection = new OAuth2IntrospectionSpec();
+        introspection.setClientId("resource-server");
+        introspection.setClientSecret("{{CLIENT_SECRET}}");
+        introspection.setEndpoint(endpoint);
+        spec.setIntrospection(introspection);
+        return spec;
+    }
+
+    private static StubIntrospection answers(String json) {
+        return new StubIntrospection(token -> TokenIntrospection.read(json));
+    }
+
+    private static OAuth2AuthenticationRestlet introspectionRestlet(Restlet next,
+            TokenIntrospection introspection) {
+        return new OAuth2AuthenticationRestlet(introspectionSpec(INTROSPECTION_ENDPOINT), next,
+                Map.of(), null, introspection);
+    }
+
+    /** Answers every introspection request from a function, without any HTTP call. */
+    private static class StubIntrospection extends TokenIntrospection {
+
+        private final java.util.function.Function<String, Answer> answers;
+        private final List<String> endpoints;
+
+        StubIntrospection(java.util.function.Function<String, Answer> answers) {
+            this(answers, new java.util.ArrayList<>());
+        }
+
+        StubIntrospection(java.util.function.Function<String, Answer> answers,
+                List<String> endpoints) {
+            super(introspectionSpec(null).getIntrospection(), Map.of("CLIENT_SECRET", "secret"),
+                    null, System::currentTimeMillis);
+            this.answers = answers;
+            this.endpoints = endpoints;
+        }
+
+        @Override
+        Answer ask(String endpoint, String token) {
+            endpoints.add(endpoint);
+            return answers.apply(token);
+        }
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────────

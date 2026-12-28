@@ -59,6 +59,7 @@ functions:
   - elicit-url
   - sample-steps
   - consumed-oauth2
+  - exposes-oauth2-introspection
   - secure-uri
   - consumed-mtls
   - grpc-consumed-endpoint
@@ -1050,6 +1051,52 @@ rules:
       function: exposes-authorization
       functionOptions:
         check: machine-clients
+
+  ikanos-oauth2-introspection:
+    message: "{{error}}"
+    description: >
+      With `tokenValidation: introspection`, the engine asks the authorization
+      server's introspection endpoint (RFC 7662) about each token, and must
+      authenticate there with the `clientId` and `clientSecret` of the
+      `introspection` block. Without the block, the engine refuses to start.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-oauth2-introspection
+      functionOptions:
+        check: required
+
+  ikanos-oauth2-introspection-unused:
+    message: "{{error}}"
+    description: >
+      The `introspection` block only applies with `tokenValidation:
+      introspection`. With `jwks`, the default, tokens are validated against
+      the authorization server's public keys and the block is ignored.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-oauth2-introspection
+      functionOptions:
+        check: unused
+
+  ikanos-oauth2-introspection-endpoint-https:
+    message: "{{error}}"
+    description: >
+      The introspection request carries the caller's token and the client
+      secret. Plain HTTP is only acceptable for a local authorization server
+      (tests, a sidecar). An endpoint taken whole from a binding cannot be
+      checked at lint time. A discovered `introspection_endpoint` is not
+      declared, so it is not checked here. The check is shared with
+      `ikanos-consumed-oauth2-token-endpoint-https` (function `secure-uri`).
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: secure-uri
+      functionOptions:
+        check: oauth2-introspection-endpoint
 
   ikanos-exposes-mounts-distinct:
     message: >-
