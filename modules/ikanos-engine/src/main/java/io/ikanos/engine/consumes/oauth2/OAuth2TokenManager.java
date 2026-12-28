@@ -89,13 +89,15 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code error_description}; only the RFC 6749 {@code error} code is.</p>
  *
  * <p>Both grants are supported: {@code clientCredentials}, and {@code refreshToken}, which starts
- * from the bound refresh token and keeps a rotated one in memory only, warning the operator to
- * update the bind. The client authenticates with {@code clientSecretBasic},
+ * from the bound refresh token and keeps a rotated one in memory (and in the durability store,
+ * below), never in the bind, warning the operator to update the bind. The client authenticates
+ * with {@code clientSecretBasic},
  * {@code clientSecretPost}, {@code privateKeyJwt} (a JWT client assertion, RFC 7523, signed with
  * nimbus-jose-jwt for every token request) or {@code none} (a public client).</p>
  *
  * <p>Under a durability mode ({@link #keepIn}), the access token and a rotated refresh token are
- * kept in the durability store too, sealed (#1506): a restarted process starts from them, and the
+ * kept in the durability store too, sealed (#1506): a restarted process starts from them under
+ * {@code local} or {@code distributed} (the {@code memory} store ends with the process), and the
  * replicas sharing a {@code distributed} store share them. One replica at a time requests a token,
  * under a lease of the store; the others keep serving the valid token they have, or wait a moment
  * for the new one ({@link #SHARED_WAIT}). The entries are keyed by a digest of what the token is
@@ -153,7 +155,8 @@ public final class OAuth2TokenManager {
     private PrivateKey signingKey;
     /**
      * Guarded by {@link #lock}: the refresh token the authorization server rotated to, kept in
-     * memory only (#1219); {@code null} while the bound one is still current.
+     * memory (#1219), and in the durability store too under {@link #keepIn}; {@code null} while
+     * the bound one is still current.
      */
     private String rotatedRefreshToken;
     /**
@@ -936,9 +939,10 @@ public final class OAuth2TokenManager {
     }
 
     /**
-     * Keeps a refresh token the authorization server rotated to (#1219), in memory only: the
-     * bind is never written. Each rotation logs a warning naming the bind to update, never a
-     * value, and is counted. Called with {@link #lock} held.
+     * Keeps a refresh token the authorization server rotated to (#1219), in memory and, under
+     * {@link #keepIn}, in the durability store: the bind is never written. Each rotation logs a
+     * warning naming the bind to update, since a new store or a changed sealing key starts again
+     * from it, never a value, and is counted. Called with {@link #lock} held.
      */
     private void rotate(String issued) {
         if (!isRefreshGrant() || issued == null || issued.isBlank()) {
