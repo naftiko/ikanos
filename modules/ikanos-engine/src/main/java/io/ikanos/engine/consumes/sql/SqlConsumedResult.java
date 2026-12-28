@@ -154,6 +154,24 @@ final class SqlConsumedResult implements ConsumedResult {
         };
     }
 
+    /** The generic reason of a failure, never the driver message; none on success. */
+    @Override
+    public String publicReason() {
+        return isSuccessful() ? null : reason;
+    }
+
+    /**
+     * A failure the adapter classified from its SQLState or its pool: a rejected value (400), a
+     * broken constraint or {@code maxAffectedRows} (409), no free connection (503) or a timeout
+     * (504). Anything else, such as a syntax or access error, a connection failure or a
+     * PL/pgSQL {@code RAISE} with the default SQLState {@code P0001}, stays {@code 502}: a
+     * problem for the operator or the author, not the caller.
+     */
+    @Override
+    public boolean callerFacing() {
+        return status == 400 || status == 409 || status == 503 || status == 504;
+    }
+
     @Override
     public Outcome outcome() {
         return Outcome.fromHttpStatus(status);

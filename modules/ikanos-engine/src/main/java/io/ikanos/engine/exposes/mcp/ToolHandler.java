@@ -847,10 +847,27 @@ public class ToolHandler {
             return textResult(e.getMessage(), true);
         }
         if (e.getUpstreamBody() == null || e.getUpstreamBody().isEmpty()) {
-            return textResult("No response entity received (HTTP " + status + " "
-                    + Status.valueOf(status).getReasonPhrase() + ")", true);
+            return textResult(bodilessErrorText(status,
+                    Status.valueOf(status).getReasonPhrase(), e.getPublicReason()), true);
         }
         return textResult(e.getUpstreamBody(), true);
+    }
+
+    /**
+     * The text of an error result for a failure without a body. The adapter's generic reason,
+     * such as "The database rejected an input value" for a SQL call, tells the agent what went
+     * wrong; without one, the status line is all there is (#1546).
+     *
+     * @param status       the failure's HTTP-equivalent status
+     * @param phrase       the reason phrase of the status line
+     * @param publicReason the adapter's generic reason ({@link ConsumedResult#publicReason()}),
+     *                     or {@code null}
+     */
+    static String bodilessErrorText(int status, String phrase, String publicReason) {
+        if (publicReason != null && !publicReason.isEmpty()) {
+            return publicReason + " (HTTP " + status + ")";
+        }
+        return "No response entity received (HTTP " + status + " " + phrase + ")";
     }
 
     /**
@@ -888,8 +905,8 @@ public class ToolHandler {
             return new McpSchema.CallToolResult(Collections.emptyList(),
                     false, null, null);
         } else if (!hasBody) {
-            return textResult("No response entity received (HTTP " + statusCode + " "
-                    + found.reason() + ")", true);
+            return textResult(bodilessErrorText(statusCode, found.reason(),
+                    found.publicReason()), true);
         }
 
         // Binary path: the consumed operation declared `outputRawFormat: binary`. Buffer the raw

@@ -1530,8 +1530,12 @@ public class OperationStepExecutor {
         int code = result != null ? result.status() : 0;
         Throwable cause = null;
         String body = null;
+        String publicReason = null;
+        boolean callerFacing = false;
         if (result != null) {
             cause = result.failureCause();
+            publicReason = result.publicReason();
+            callerFacing = result.callerFacing();
             // Only an MCP tool returns the body: everywhere else it is released unread, so a
             // large or endless error body is never buffered just to answer 502.
             if (Boolean.TRUE.equals(KEEP_UPSTREAM_ERROR_BODY.get())) {
@@ -1539,7 +1543,14 @@ public class OperationStepExecutor {
             }
             result.release();
         }
-        throw new StepFailedException(stepName, code, cause, body);
+        String message = StepFailedException.message(stepName, code);
+        if (callerFacing && publicReason != null) {
+            // The reason is generic and safe to log; a journal keeps the message, so a run
+            // restored after a restart still answers the status the adapter chose
+            message += ": " + publicReason;
+        }
+        throw new StepFailedException(stepName, code, message, cause, body, publicReason,
+                callerFacing);
     }
 
     /**
@@ -1619,6 +1630,8 @@ public class OperationStepExecutor {
         private final String stepName;
         private final int statusCode;
         private final transient String upstreamBody;
+        private final String publicReason;
+        private final boolean callerFacing;
 
         StepFailedException(String stepName, int statusCode) {
             this(stepName, statusCode, (Throwable) null);
@@ -1639,10 +1652,23 @@ public class OperationStepExecutor {
 
         StepFailedException(String stepName, int statusCode, String message,
                 Throwable cause, String upstreamBody) {
+            this(stepName, statusCode, message, cause, upstreamBody, null, false);
+        }
+
+        /**
+         * @param publicReason the adapter's generic reason for the failure
+         *        ({@link ConsumedResult#publicReason()}), or {@code null}
+         * @param callerFacing whether the adapter chose the status as one the caller can act on
+         *        ({@link ConsumedResult#callerFacing()})
+         */
+        StepFailedException(String stepName, int statusCode, String message,
+                Throwable cause, String upstreamBody, String publicReason, boolean callerFacing) {
             super(message, cause);
             this.stepName = stepName;
             this.statusCode = statusCode;
             this.upstreamBody = upstreamBody;
+            this.publicReason = publicReason;
+            this.callerFacing = callerFacing;
         }
 
         /**
@@ -1656,10 +1682,13 @@ public class OperationStepExecutor {
         public StepFailedException calledFrom(String callerStep, String target) {
             return new StepFailedException(callerStep, statusCode,
                     "Step '" + callerStep + "' failed calling '" + target + "': " + getMessage(),
-                    this, upstreamBody);
+                    this, upstreamBody, publicReason, callerFacing);
         }
 
-        /** The step and status in a message made by {@link #message}. */
+        /**
+         * The step and status in a message made by {@link #message}, and the reason of a
+         * caller-facing failure, which {@link OperationStepExecutor#failIfUnsuccessful} appends.
+         */
         private static final java.util.regex.Pattern RECORDED = java.util.regex.Pattern.compile(
                 "^Step '([^']*)'.*?(?:with HTTP|connector error) ([0-9]+)");
 
@@ -1667,20 +1696,27 @@ public class OperationStepExecutor {
          * The failure an earlier run journaled, from its message alone: a journal keeps a
          * failure's class and message, so a run restored after a restart still answers it as an
          * upstream failure. The step and status are read back from the message when it names
-         * them; the upstream body is not journaled.
+         * them, and so is the reason of a caller-facing failure, so a REST operation still
+         * answers its status (#1546); the upstream body is not journaled.
          */
         public static StepFailedException restored(String message) {
             String step = null;
             int status = 0;
+            String reason = null;
             java.util.regex.Matcher matcher = RECORDED.matcher(message != null ? message : "");
             if (matcher.find()) {
                 step = matcher.group(1);
                 status = Integer.parseInt(matcher.group(2));
+                String rest = message.substring(matcher.end());
+                if (rest.startsWith(": ") && rest.length() > 2) {
+                    reason = rest.substring(2);
+                }
             }
-            return new StepFailedException(step, status, message, null, null);
+            return new StepFailedException(step, status, message, null, null, reason,
+                    reason != null);
         }
 
-        private static String message(String stepName, int statusCode) {
+        static String message(String stepName, int statusCode) {
             if (statusCode <= 0) {
                 return "Step '" + stepName + "' failed: no response received";
             }
@@ -1714,6 +1750,23 @@ public class OperationStepExecutor {
          */
         public String getUpstreamBody() {
             return upstreamBody;
+        }
+
+        /**
+         * @return the adapter's generic reason for the failure, safe to show a caller, or
+         *         {@code null}; see {@link ConsumedResult#publicReason()}
+         */
+        public String getPublicReason() {
+            return publicReason;
+        }
+
+        /**
+         * @return whether the adapter chose {@link #getStatusCode()} as one the caller can act
+         *         on, which a REST operation then answers rather than {@code 502} (#1546); see
+         *         {@link ConsumedResult#callerFacing()}
+         */
+        public boolean isCallerFacing() {
+            return callerFacing;
         }
     }
 
