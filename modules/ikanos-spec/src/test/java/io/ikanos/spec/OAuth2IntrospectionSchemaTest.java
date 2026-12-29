@@ -59,7 +59,7 @@ class OAuth2IntrospectionSchemaTest {
             """;
 
     private static String capability(String introspection) {
-        String indented = introspection.lines().map(line -> "        " + line)
+        String indented = introspection.lines().map(line -> "      " + line)
                 .reduce((a, b) -> a + "\n" + b).orElse("");
         return """
                 ikanos: "%s"
