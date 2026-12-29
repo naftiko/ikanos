@@ -10,7 +10,7 @@
 2. Fork the repo and branch from `main` (`feat/`, `fix/`, `chore/`)
 3. Keep PRs **atomic**, rebased on `main`, with CI green
 4. A **maintainer** will review and merge your PR
-5. All contributions are accepted under the [Apache 2.0 License](https://github.com/naftiko/ikanos/blob/main/LICENSE)
+5. All contributions are accepted under the [Apache 2.0 License](https://github.com/naftiko/ikanos-mcp-framework/blob/main/LICENSE.md)
 
 ---
 
@@ -41,7 +41,7 @@ bash ./scripts/pr-check-mac-linux.sh
 
 ## Bugs & Features
 
-- Report bugs and suggest features in the [Issue Tracker](https://github.com/naftiko/ikanos/issues)
+- Report bugs and suggest features in the [Issue Tracker](https://github.com/naftiko/ikanos-mcp-framework/issues)
 - Please **search existing issues** before creating a new one to avoid duplicates
 - When opening an issue, select the appropriate **template** — GitHub will guide you through the required fields:
   - **Bug Report** — for unexpected behavior or broken functionality
@@ -128,7 +128,7 @@ The `needs confirmation` label is added automatically, so it only says the issue
 
 ### 3. Open a Pull Request
 
-Submit your work via a [Pull Request](https://github.com/naftiko/ikanos/pulls):
+Submit your work via a [Pull Request](https://github.com/naftiko/ikanos-mcp-framework/pulls):
 
 - [ ] Fill in the **PR template** (`.github/PULL_REQUEST_TEMPLATE.md`, loaded automatically by GitHub)
 - [ ] Link the related Issue
@@ -232,6 +232,6 @@ two rules:
 
 ## License
 
-All contributions are accepted under the [Apache 2.0 License](https://github.com/naftiko/ikanos/blob/main/LICENSE).
+All contributions are accepted under the [Apache 2.0 License](https://github.com/naftiko/ikanos-mcp-framework/blob/main/LICENSE.md).
 
 > ⚠️ You must ensure you have **full rights** on the code you are submitting, for example from your employer.

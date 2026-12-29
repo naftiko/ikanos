@@ -1,11 +1,11 @@
 <img src="https://naftiko.github.io/docs/images/logos/logo_ikanos_horizontal.png" width="300">
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
-[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-coverage.json)](https://github.com/naftiko/ikanos/actions/workflows/quality-gate.yml)
-[![Quality Gate](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-quality-gate.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
-[![Bugs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-bugs.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
-[![Trivy](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-trivy.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
-[![Gitleaks](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-gitleaks.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos-mcp-framework/badges/main/ikanos-coverage.json)](https://github.com/naftiko/ikanos-mcp-framework/actions/workflows/quality-gate.yml)
+[![Quality Gate](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos-mcp-framework/badges/main/ikanos-quality-gate.json)](https://github.com/naftiko/ikanos-mcp-framework/actions/workflows/nightly-quality-gate.yml)
+[![Bugs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos-mcp-framework/badges/main/ikanos-bugs.json)](https://github.com/naftiko/ikanos-mcp-framework/actions/workflows/nightly-quality-gate.yml)
+[![Trivy](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos-mcp-framework/badges/main/ikanos-trivy.json)](https://github.com/naftiko/ikanos-mcp-framework/actions/workflows/nightly-quality-gate.yml)
+[![Gitleaks](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos-mcp-framework/badges/main/ikanos-gitleaks.json)](https://github.com/naftiko/ikanos-mcp-framework/actions/workflows/nightly-quality-gate.yml)
 
 **Ikanos** is the open source engine that integrates the data and APIs you already own into governed, right-sized capabilities for AI agents. You declare each capability in YAML, and Ikanos runs it: Spec-Driven Integration.
 
@@ -76,7 +76,7 @@ See **[Who is it for?](https://shipyard.naftiko.io/ikanos/latest/concepts/who-is
 
 | Feature | Description |
 |---|---|
-| **Spec-Driven Integration** | One capability per agent job, declared entirely in **YAML**: `consumes`, `aggregates`, `exposes` and `binds`. Linted by embedded [Polychro](https://github.com/naftiko/polychro) |
+| **Spec-Driven Integration** | One capability per agent job, declared entirely in **YAML**: `consumes`, `aggregates`, `exposes` and `binds`. Linted by embedded [Polychro](https://github.com/naftiko/polychro-spec-linter) |
 | **Consume Anything You Own** | **HTTP** APIs, **gRPC**, **GraphQL**, **Smithy**, **SQL** databases over JDBC and upstream **MCP servers**, with Bearer, API key, Basic, Digest or **OAuth 2.0** authentication |
 | **Data Format Conversion** | Protobuf, XML, YAML, CSV, TSV, PSV, Avro, HTML, Markdown → JSON, plus byte-faithful binary |
 | **Templating & Querying** | Mustache templates, JSONPath expressions and CEL expressions to map, filter, select and decide on the data an agent needs |
