@@ -50,6 +50,7 @@ import io.ikanos.engine.imports.ExposesImportStrategy;
 import io.ikanos.engine.imports.ImportResolver;
 import io.ikanos.engine.imports.NamespaceUniquenessValidator;
 import io.ikanos.validation.StepGuardValidator;
+import io.ikanos.validation.DeclaredResponseValidator;
 import io.ikanos.validation.RootSectionsValidator;
 import io.ikanos.engine.imports.SourceFileLoader;
 import io.ikanos.validation.BodyConditionValidator;
@@ -72,6 +73,7 @@ import io.ikanos.validation.InferredToolCallResolver;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.validation.ForwardTrustedHeadersValidator;
 import io.ikanos.engine.exposes.rest.RestServerAdapter;
+import io.ikanos.engine.exposes.rest.UnsupportedResponseSelection;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BindingResolver;
 import io.ikanos.validation.InputDefaults;
@@ -376,6 +378,10 @@ public class Capability {
         for (String warning : StepGuardValidator.findWarnings(spec)) {
             Context.getCurrentLogger().log(Level.WARNING, warning);
         }
+        // Declared REST responses that select the answer (#1546): checked first, so a mistake
+        // names itself, then refused while the REST port cannot select them yet
+        DeclaredResponseValidator.validate(spec);
+        UnsupportedResponseSelection.refuse(spec);
         ConsumedQueryParameterValidator.validate(spec);
         ForwardTrustedHeadersValidator.validate(spec);
         ConsumedHeaderValidator.validate(spec);

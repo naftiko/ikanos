@@ -3796,11 +3796,57 @@
                 },
                 "description": "Response payloads keyed by media type (e.g. `image/jpeg`, `application/json`).",
                 "minProperties": 1
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A guard, read like a step's `onlyIf`, that selects this response from the operation's result: a bare name tests that a value is present and not `null` or `false`; anything else is a CEL expression such as `output.ok == false` or `output == null`. It reads `output` (the operation's mapped output), the inputs, the step outputs and `outcome.<step>` in `steps` mode, and `auth.claims`. Responses with `when` are tried in ascending status order and the first that holds wins; otherwise the one `2xx` or `3xx` response without `when` applies, if any; otherwise the status is the one the operation answers without declared responses. Only on a concrete status (not `4XX`), never on a binary response, and not yet supported by the engine: a capability that declares it is refused at load until runtime selection ships."
+              },
+              "outputParameters": {
+                "description": "This response's own body, which replaces the operation's when the response is selected. In `call` and `ref` mode a list of mapped output parameters (`MappedOutputParameter`), as on the operation; in `steps` mode a map of orchestrated output parameters that shape the response's `mappings`. Not yet supported by the engine: refused at load until runtime selection ships.",
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/MappedOutputParameter"
+                    },
+                    "minItems": 1
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "$ref": "#/$defs/OrchestratedOutputParameter"
+                    },
+                    "minProperties": 1
+                  }
+                ]
+              },
+              "mappings": {
+                "type": "array",
+                "description": "In `steps` mode, maps step outputs to this response's own body, as the operation's `mappings` do for its output. Only in `steps` mode. Not yet supported by the engine: refused at load until runtime selection ships.",
+                "items": {
+                  "$ref": "#/$defs/StepOutputMapping"
+                },
+                "minItems": 1
+              },
+              "headers": {
+                "type": "object",
+                "description": "Response headers this response sets, keyed by name. Only `Retry-After` (on `429`, `503` and `3xx`) and `Location` (on `201`, `202` and `3xx`). Not yet supported by the engine: refused at load until runtime selection ships.",
+                "propertyNames": {
+                  "enum": [
+                    "Retry-After",
+                    "Location"
+                  ]
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/RestResponseHeader"
+                },
+                "minProperties": 1
               }
             },
             "additionalProperties": false
           },
-          "description": "Explicit per-status-code response contract for this REST operation, keyed by HTTP status code (e.g. '200', '404'). Used to declare binary response media types and to drive OpenAPI export. Mutually exclusive with `responseBinary`."
+          "description": "Explicit per-status-code response contract for this REST operation, keyed by HTTP status code (e.g. '200', '404'). Used to declare binary response media types and to drive OpenAPI export. A response can also be selected from the operation's result with `when`, carry its own body and set `Retry-After` or `Location`: in an operation that uses any of these, at most one `2xx` or `3xx` response has no `when` (the default). A response without `when` and without a body or headers keeps its meaning: documentation and export only. Mutually exclusive with `responseBinary`."
         },
         "responseBinary": {
           "type": "object",
@@ -3941,6 +3987,37 @@
               }
             ]
           }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "RestResponseHeader": {
+      "type": "object",
+      "description": "The value of a header a declared REST response sets: either a literal `value` or a `mapping`, a JSONPath read like the body's mappings (on the consumed document in `call` mode, on the flow's output in `ref` mode, on the step outputs in `steps` mode). A mapping that finds nothing sets no header.",
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "description": "A literal value, such as `120` for `Retry-After` or `/orders/42` for `Location`."
+        },
+        "mapping": {
+          "type": "string",
+          "pattern": "^\\$",
+          "description": "A JSONPath to the value, such as `$.rows[0].body.retryAfter`."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "value"
+          ]
+        },
+        {
+          "required": [
+            "mapping"
+          ]
         }
       ],
       "additionalProperties": false

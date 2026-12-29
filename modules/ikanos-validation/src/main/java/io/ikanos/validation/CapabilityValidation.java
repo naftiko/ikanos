@@ -243,6 +243,9 @@ public final class CapabilityValidation {
         // Step guards (onlyIf) that do not parse as CEL, which the engine refuses at load
         List<String> guardErrors =
                 spec != null ? StepGuardValidator.findErrors(spec) : List.of();
+        // Declared REST responses that select the answer (#1546) the engine would refuse
+        List<String> responseErrors =
+                spec != null ? DeclaredResponseValidator.findErrors(spec) : List.of();
         List<String> warnings = new ArrayList<>(definitions.warnings());
         warnings.addAll(oas.warnings());
         // A body $onlyIf that matches more than one input of its caller (#1132)
@@ -299,6 +302,7 @@ public final class CapabilityValidation {
         add(problems, "", inferredCallErrors);
         add(problems, "Invalid output mapping: ", outputMappingErrors);
         add(problems, "Invalid step guard: ", guardErrors);
+        add(problems, "Invalid declared response: ", responseErrors);
         add(problems, "Invalid input default: ", defaultErrors);
         add(problems, "Invalid authorization: ", authorizationErrors);
         add(problems, "Invalid input example: ", exampleErrors);
