@@ -169,7 +169,7 @@ class ScheduleCheckpointScopeTest {
 
         maritime.prune(source -> true, Duration.ZERO);
 
-        // A prune leases what it looks at for a second: Finance's reader is not held back
+        // A prune never leases an entry of another scope: Finance's reader is not held back
         assertTrue(finance.claim(NAME, LEASE));
     }
 
@@ -404,7 +404,7 @@ class ScheduleCheckpointScopeTest {
         SourceCheckpoints stopped = checkpoints(type, "old", MARITIME);
         leave(stopped, NAME, "c");
         StaleSchedules stale = new StaleSchedules(checkpoints(type, "pruner", MARITIME),
-                Duration.ofMillis(20), Duration.ofMillis(300));
+                Duration.ofMillis(50), Duration.ofSeconds(4));
         try {
             stale.start();
 

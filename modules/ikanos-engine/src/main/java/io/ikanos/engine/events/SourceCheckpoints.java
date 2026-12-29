@@ -50,8 +50,8 @@ import tools.jackson.databind.node.ObjectNode;
  * restart keeps it; in memory when no store keeps subscriptions.</p>
  *
  * <p>The scope is what lets a capability remove the state of the schedules it no longer declares
- * ({@link #prune}) without touching another capability's (#1566): it lists its own scope only.
- * An entry of another scope, or one without a scope (as written before #1566), is never read,
+ * ({@link #prune}) without touching another capability's (#1566): it acts on its own scope only.
+ * An entry of another scope, or one without a scope (as written before #1566), is never used,
  * leased or removed here. The checkpoints of the other check sources carry no scope: their
  * cursors are positions in an upstream, which a capability whose title changes must keep, and
  * nothing removes them.</p>
