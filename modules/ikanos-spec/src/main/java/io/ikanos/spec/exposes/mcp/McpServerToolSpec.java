@@ -66,6 +66,7 @@ public class McpServerToolSpec {
     private final AtomicReference<McpToolUiSpec> ui = new AtomicReference<>();
     private final AtomicReference<McpToolDownloadSpec> download = new AtomicReference<>();
     private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
+    private final AtomicReference<String> errorWhen = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = InputParameterMapDeserializer.class)
@@ -265,4 +266,13 @@ public class McpServerToolSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getRef() { return ref.get(); }
     public void setRef(String ref) { this.ref.set(ref); }
+
+    /**
+     * @return the guard, read like a step's {@code onlyIf}, under which a successful run of the
+     *         tool answers an error result ({@code isError: true}) with its output (#1546), such
+     *         as {@code output.ok == false}; {@code null} when the tool declares none
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getErrorWhen() { return errorWhen.get(); }
+    public void setErrorWhen(String errorWhen) { this.errorWhen.set(errorWhen); }
 }
