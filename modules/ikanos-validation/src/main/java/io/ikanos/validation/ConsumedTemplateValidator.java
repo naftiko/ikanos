@@ -27,6 +27,8 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.consumes.kafka.KafkaClientSpec;
+import io.ikanos.spec.consumes.kafka.KafkaOperationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 
 /**
@@ -77,6 +79,8 @@ public final class ConsumedTemplateValidator {
                 checkAuthentication(http.getAuthentication(), http.getNamespace(), errors);
             } else if (client instanceof McpClientSpec mcp) {
                 checkAuthentication(mcp.getAuthentication(), mcp.getNamespace(), errors);
+            } else if (client instanceof KafkaClientSpec kafka) {
+                checkKafka(kafka, errors);
             }
         }
         return errors;
@@ -116,6 +120,24 @@ public final class ConsumedTemplateValidator {
                 checkParameters(operation.getInputParameters(), where, errors);
                 checkBody(operation.getBody(), where + " body", errors);
                 checkBodyMarkers(operation.getBody(), where + " body", errors);
+            }
+        }
+    }
+
+    /** Checks the templates and the value's markers of a Kafka adapter's operations. */
+    private static void checkKafka(KafkaClientSpec kafka, List<String> errors) {
+        for (KafkaOperationSpec operation : kafka.getOperations().values()) {
+            String where = kafka.getNamespace() + "." + operation.getName();
+            check(operation.getTopic(), where + " topic", errors);
+            check(operation.getKey(), where + " key", errors);
+            operation.getHeaders().forEach((name, template) -> check(template,
+                    where + " header '" + name + "'", errors));
+            Object value = operation.getValue();
+            checkBody(value, where + " value", errors);
+            if (value instanceof Map<?, ?> || value instanceof Collection<?>) {
+                for (String error : JsonBodyMarkers.findErrors(value)) {
+                    errors.add(where + " value " + error);
+                }
             }
         }
     }

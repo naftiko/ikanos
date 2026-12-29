@@ -131,6 +131,38 @@ class EventsValidatorKafkaTest {
     }
 
     @Test
+    void checkShouldRefuseAPropertyThatWeakensAPublication() {
+        for (String property : List.of("acks", "enable.idempotence", "transactional.id")) {
+            assertOneError(errorsWith("""
+                  bootstrapServers: "{{KAFKA_BROKERS}}"
+            """, """
+                  bootstrapServers: "{{KAFKA_BROKERS}}"
+                  properties:
+                    %s: "0"
+            """.formatted(property)), "sets property '" + property + "'");
+        }
+    }
+
+    @Test
+    void templatesOfAPublicationShouldBeChecked() {
+        String yaml = DOCUMENT.replace("""
+                  bootstrapServers: "{{KAFKA_BROKERS}}"
+            """, """
+                  bootstrapServers: "{{KAFKA_BROKERS}}"
+                  operations:
+                    publish:
+                      description: Publishes
+                      topic: shop.shipped
+                      key: "{{#order}}"
+                      value: { order: { $onlyIf: "{{order}}", id: 1 } }
+            """);
+        List<String> errors = ConsumedTemplateValidator.findErrors(spec(yaml));
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.get(0).startsWith("orders.publish key"), errors.toString());
+        assertTrue(errors.get(1).startsWith("orders.publish value"), errors.toString());
+    }
+
+    @Test
     void checkShouldRefuseSaslPlainWithoutTls() {
         String plain = """
                   bootstrapServers: "{{KAFKA_BROKERS}}"

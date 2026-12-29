@@ -242,6 +242,94 @@ class KafkaSourceIntegrationTest {
         await(() -> seen().contains("q1"), "q1, written while stopped, seen");
     }
 
+    @Test
+    void aFlowStartedByARecordShouldPublishToAnotherTopic() throws Exception {
+        topic("incoming", 1);
+        topic("shipped", 1);
+        send("incoming", "c1", "{\"order\":\"o1\",\"parcels\":2}");
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: Shop
+                  description: Announces the orders it reads
+                capability:
+                  consumes:
+                    - type: kafka
+                      namespace: orders
+                      bootstrapServers: "%s"
+                      events:
+                        placed:
+                          description: An order was placed
+                          delivery: { type: kafka, topic: incoming, startFrom: earliest }
+                          outputParameters:
+                            order: { type: string, required: true, mapping: "$.data.order" }
+                            parcels: { type: integer, required: true, mapping: "$.data.parcels" }
+                      operations:
+                        publish-shipped:
+                          description: Announces a shipped order
+                          topic: shipped
+                          key: "{{order}}"
+                          headers: { event-id: "shipped-{{order}}" }
+                          value: { order: "{{order}}", parcels: "{{parcels}}" }
+                          inputParameters:
+                            order: { type: string }
+                            parcels: { type: integer }
+                          outputParameters:
+                            offset: { type: number, value: "$.offset" }
+                  aggregates:
+                    - title: Shop
+                      namespace: shop
+                      flows:
+                        ship:
+                          description: Announces each order
+                          on:
+                            event: orders.placed
+                            with: { order: "$.data.order", parcels: "$.data.parcels" }
+                          inputParameters:
+                            order: { type: string, description: The order, required: true }
+                            parcels: { type: integer, description: Its parcels, required: true }
+                          steps:
+                            - name: announce
+                              type: call
+                              what: orders.publish-shipped
+                              with: { order: "{{order}}", parcels: "{{parcels}}" }
+                  exposes:
+                    - type: control
+                      address: localhost
+                      port: %d
+                      durability:
+                        mode: local
+                        store:
+                          path: "%s"
+                        sealingKey: "%s"
+                """.formatted(VersionHelper.getSchemaVersion(), cluster.bootstrapServers(),
+                freePort(), folder.resolve("store").toString().replace('\\', '/'), SEALING_KEY);
+        capability = new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
+        capability.start();
+
+        Properties properties = new Properties();
+        properties.put("bootstrap.servers", cluster.bootstrapServers());
+        properties.put("group.id", "reader");
+        properties.put("auto.offset.reset", "earliest");
+        List<org.apache.kafka.clients.consumer.ConsumerRecord<byte[], byte[]>> records =
+                new ArrayList<>();
+        try (var consumer = new org.apache.kafka.clients.consumer.KafkaConsumer<>(properties,
+                new org.apache.kafka.common.serialization.ByteArrayDeserializer(),
+                new org.apache.kafka.common.serialization.ByteArrayDeserializer())) {
+            consumer.subscribe(List.of("shipped"));
+            await(() -> {
+                consumer.poll(Duration.ofMillis(500)).forEach(records::add);
+                return !records.isEmpty();
+            }, "the order announced");
+        }
+        assertEquals(1, records.size());
+        assertEquals("o1", new String(records.get(0).key(), StandardCharsets.UTF_8));
+        assertEquals("{\"order\":\"o1\",\"parcels\":2}",
+                new String(records.get(0).value(), StandardCharsets.UTF_8));
+        assertEquals("shipped-o1", new String(records.get(0).headers().lastHeader("event-id")
+                .value(), StandardCharsets.UTF_8));
+    }
+
     private static Long committed(String group, String topic) {
         try (Admin admin = cluster.admin()) {
             var offsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata()

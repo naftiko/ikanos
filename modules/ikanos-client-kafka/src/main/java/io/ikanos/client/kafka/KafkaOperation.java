@@ -1,0 +1,275 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.client.kafka;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import io.ikanos.engine.consumes.ConsumedOperationView;
+import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.consumes.kafka.KafkaOperationSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.CallerRoot;
+import io.ikanos.validation.GuardNames;
+import io.ikanos.validation.JsonBodyMarkers;
+import io.ikanos.validation.Templates;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * One publishing operation of a {@link KafkaClientAdapter}, checked when the adapter is built, and
+ * the record each call makes of it.
+ *
+ * <p>The key, the headers and the value are templates of the declared inputs, the bindings and the
+ * caller's claims only: any other name is refused at load, so a misspelled input cannot publish
+ * an empty field. The topic is resolved from the bindings once: a caller never chooses it.</p>
+ */
+final class KafkaOperation {
+
+    /** What Kafka accepts as a topic name ({@code org.apache.kafka.common.internals.Topic}). */
+    private static final Pattern TOPIC = Pattern.compile("[a-zA-Z0-9._-]{1,249}");
+
+    private static final ObjectMapper JSON = IkanosMappers.json();
+
+    private final KafkaOperationSpec spec;
+    private final String where;
+    private final String topic;
+    private final Map<String, Object> bindings;
+    private final ConsumedOperationView view;
+
+    /**
+     * @param namespace the adapter's namespace
+     * @param spec the operation as declared
+     * @param topic its topic, resolved from the bindings
+     * @param bindings the capability's bindings, may be null
+     * @throws IllegalArgumentException when the operation cannot make a record
+     */
+    KafkaOperation(String namespace, KafkaOperationSpec spec, String topic,
+            Map<String, Object> bindings) {
+        this.spec = spec;
+        this.where = "Kafka operation " + namespace + "." + spec.getName();
+        this.topic = topic;
+        this.bindings = bindings != null ? bindings : Map.of();
+        this.view = ConsumedOperationView.of(spec, null, null);
+        check();
+    }
+
+    private void check() {
+        if (topic == null || !TOPIC.matcher(topic).matches() || ".".equals(topic)
+                || "..".equals(topic)) {
+            throw new IllegalArgumentException(where + " needs a topic of 1 to 249 letters,"
+                    + " digits, '.', '_' and '-'");
+        }
+        boolean tombstone = spec.publishesTombstone();
+        if (tombstone == (spec.getValue() != null)) {
+            throw new IllegalArgumentException(where
+                    + " requires exactly one of value and tombstone: true");
+        }
+        if (tombstone && spec.getKey() == null) {
+            throw new IllegalArgumentException(where + " publishes a tombstone, which needs the"
+                    + " key of the records it deletes");
+        }
+        if (!(spec.getValue() == null || spec.getValue() instanceof String || !isText())) {
+            throw new IllegalArgumentException(where + " declares valueFormat: string, whose"
+                    + " value is one template, not an object or a list");
+        }
+        Set<String> inputs = new HashSet<>();
+        for (InputParameterSpec input : spec.getInputParameters()) {
+            inputs.add(input.getName());
+        }
+        checkTemplate("key", spec.getKey(), inputs);
+        spec.getHeaders().forEach((name, template) -> checkTemplate("header '" + name + "'",
+                template, inputs));
+        checkValue(spec.getValue(), inputs);
+        if (spec.getValue() instanceof Map<?, ?> || spec.getValue() instanceof Collection<?>) {
+            for (String condition : JsonBodyMarkers.conditions(spec.getValue())) {
+                String head = GuardNames.head(condition);
+                List<String> matches = GuardNames.matches(inputs, head);
+                if (matches.size() > 1) {
+                    throw new IllegalArgumentException(where + " value has '"
+                            + JsonBodyMarkers.ONLY_IF + ": " + condition + "', but "
+                            + GuardNames.ambiguityError(head, matches));
+                }
+                if (matches.isEmpty() && !Templates.CALLER_ROOT.equals(head)
+                        && !bindings.containsKey(head)) {
+                    throw undeclared("value", List.of(condition));
+                }
+            }
+        }
+    }
+
+    private void checkValue(Object value, Set<String> inputs) {
+        if (value instanceof String template) {
+            checkTemplate("value", template, inputs);
+        } else if (value instanceof Map<?, ?> map) {
+            map.forEach((name, member) -> {
+                checkTemplate("value", String.valueOf(name), inputs);
+                checkValue(member, inputs);
+            });
+        } else if (value instanceof Collection<?> items) {
+            items.forEach(item -> checkValue(item, inputs));
+        }
+    }
+
+    private void checkTemplate(String field, String template, Set<String> inputs) {
+        String error = Templates.templateError(template);
+        if (error != null) {
+            throw new IllegalArgumentException(where + " " + field
+                    + " is not a valid template: " + error);
+        }
+        Map<String, Object> known = new HashMap<>(bindings);
+        inputs.forEach(input -> known.put(input, true));
+        known.put(Templates.CALLER_ROOT, true);
+        List<String> unknown = Templates.missingVariables(template, known);
+        if (!unknown.isEmpty()) {
+            throw undeclared(field, unknown);
+        }
+    }
+
+    private IllegalArgumentException undeclared(String field, List<String> names) {
+        return new IllegalArgumentException(where + " " + field + " uses " + names
+                + ", which matches no declared input or binding");
+    }
+
+    String name() {
+        return spec.getName();
+    }
+
+    String topic() {
+        return topic;
+    }
+
+    ConsumedOperationView view() {
+        return view;
+    }
+
+    private boolean isText() {
+        return KafkaOperationSpec.STRING.equals(spec.getValueFormat());
+    }
+
+    /**
+     * The record one call publishes.
+     *
+     * @param parameters the call's parameters, may be null
+     * @return the record, without the trace context
+     * @throws IllegalArgumentException when a required input is missing or has another type, the
+     *         key is empty, or the value is not JSON; the message holds no caller value
+     */
+    ProducerRecord<byte[], byte[]> record(Map<String, Object> parameters) {
+        Map<String, Object> scope = scope(parameters != null ? parameters : Map.of());
+        ProducerRecord<byte[], byte[]> record =
+                new ProducerRecord<>(topic, key(scope), value(scope));
+        spec.getHeaders().forEach((name, template) -> {
+            // As an absent member of the value: a header an optional input leaves without its
+            // value is not sent, rather than sent half empty
+            if (Templates.missingVariables(template, scope).isEmpty()) {
+                record.headers().add(name, utf8(render(template, scope)));
+            }
+        });
+        return record;
+    }
+
+    /** The bindings, the caller's claims and the declared inputs, nothing else. */
+    private Map<String, Object> scope(Map<String, Object> parameters) {
+        Map<String, Object> scope = new HashMap<>(bindings);
+        if (parameters.get(Templates.CALLER_ROOT) instanceof CallerRoot caller) {
+            scope.put(Templates.CALLER_ROOT, caller);
+        }
+        for (InputParameterSpec input : spec.getInputParameters()) {
+            Object value = parameters.get(input.getName());
+            if (value instanceof CallerRoot) {
+                // The caller root is no call parameter: an input named after it is absent, as
+                // for a SQL procedure (#998)
+                value = null;
+            }
+            if (value == null) {
+                if (input.isRequiredOrDefault(true)) {
+                    throw new IllegalArgumentException("Missing required input '"
+                            + input.getName() + "' for " + where);
+                }
+                scope.remove(input.getName());
+                continue;
+            }
+            if (value instanceof String text) {
+                value = Resolver.typedScalar(input, text, JSON);
+            }
+            scope.put(input.getName(), Resolver.requireDeclaredInputType(input, value));
+        }
+        return scope;
+    }
+
+    private byte[] key(Map<String, Object> scope) {
+        if (spec.getKey() == null) {
+            return null;
+        }
+        requireAll("key", spec.getKey(), scope);
+        String key = render(spec.getKey(), scope);
+        if (key.isEmpty()) {
+            // Every such record would go to one partition, and a compacted topic keep only one
+            throw new IllegalArgumentException("The key of " + where + " is empty");
+        }
+        return utf8(key);
+    }
+
+    private byte[] value(Map<String, Object> scope) {
+        Object value = spec.getValue();
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof String template)) {
+            return JSON.writeValueAsBytes(Templates.resolveJsonData(value, scope));
+        }
+        requireAll("value", template, scope);
+        if (isText()) {
+            return utf8(render(template, scope));
+        }
+        String json = Templates.resolveJsonTemplate(template, scope);
+        try {
+            JsonNode parsed = JSON.readerFor(JsonNode.class)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(json);
+            if (parsed == null || parsed.isMissingNode()) {
+                throw new IllegalArgumentException("The value of " + where + " is empty");
+            }
+        } catch (JacksonException e) {
+            // Without the cause, whose message quotes the value
+            throw new IllegalArgumentException("The value of " + where + " is not valid JSON");
+        }
+        return utf8(json);
+    }
+
+    private void requireAll(String field, String template, Map<String, Object> scope) {
+        List<String> missing = Templates.missingVariables(template, scope);
+        if (!missing.isEmpty()) {
+            throw new IllegalArgumentException("Unresolved template parameters in the " + field
+                    + " of " + where + ": " + missing);
+        }
+    }
+
+    private static String render(String template, Map<String, Object> scope) {
+        return Templates.resolveMustacheTemplate(template, scope);
+    }
+
+    private static byte[] utf8(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+}
