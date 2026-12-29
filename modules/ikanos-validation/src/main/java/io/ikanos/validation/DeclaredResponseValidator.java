@@ -49,7 +49,8 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
  * no body of their own.</li>
  * <li>{@code Location} only on {@code 201}, {@code 202} and {@code 3xx}; {@code Retry-After} only
  * on {@code 429}, {@code 503} and {@code 3xx}. Each has a {@code value} or a {@code mapping} that
- * compiles, not both.</li>
+ * compiles, not both. A literal {@code Location} is relative ({@link #locationError}), a literal
+ * {@code Retry-After} a number of seconds or an HTTP date.</li>
  * </ul>
  *
  * <p>A response with none of these fields keeps its meaning before #1546: documentation and
@@ -60,6 +61,12 @@ public final class DeclaredResponseValidator {
     /** The headers a declared response can set. */
     public static final String LOCATION = "Location";
     public static final String RETRY_AFTER = "Retry-After";
+
+    /** The longest {@code Location} a response sends. */
+    static final int MAX_LOCATION_LENGTH = 2048;
+
+    /** The most seconds a {@code Retry-After} asks for: one year. */
+    static final long MAX_RETRY_AFTER_SECONDS = 365L * 24 * 3600;
 
     private DeclaredResponseValidator() {
     }
@@ -278,6 +285,13 @@ public final class DeclaredResponseValidator {
                     + " 'mapping', not " + (value ? "both." : "neither."));
             return;
         }
+        if (value) {
+            String error = LOCATION.equals(name) ? locationError(header.getValue())
+                    : retryAfterError(header.getValue());
+            if (error != null) {
+                errors.add("The value of header " + name + " of " + lower(label) + " " + error);
+            }
+        }
         if (mapping) {
             String path = header.getMapping().trim();
             String error = path.startsWith("$") ? JsonPaths.findCompileError(path)
@@ -286,6 +300,87 @@ public final class DeclaredResponseValidator {
                 errors.add("The mapping of header " + name + " of " + lower(label)
                         + " is not a valid JSONPath: " + error);
             }
+        }
+    }
+
+    /**
+     * Why a {@code Location} value cannot be sent as written, or {@code null} when it can: it
+     * must be a relative reference (a path such as {@code /orders/42}, or a relative path), in
+     * printable ASCII without spaces or a backslash, with neither a scheme nor an authority, so
+     * it always points to the server that answers. The engine applies the same rule to a mapped
+     * value, after turning an absolute URL on the request's own origin into its path.
+     *
+     * @param value the value, a string
+     * @return the reason, phrased to follow "the value ... ", or {@code null}
+     */
+    public static String locationError(Object value) {
+        if (!(value instanceof String text) || text.isEmpty()) {
+            return "must be a non-empty string.";
+        }
+        if (text.length() > MAX_LOCATION_LENGTH) {
+            return "is longer than " + MAX_LOCATION_LENGTH + " characters.";
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c <= 0x20 || c >= 0x7F || c == '\\') {
+                return "must be printable ASCII without spaces or a backslash.";
+            }
+        }
+        java.net.URI uri;
+        try {
+            uri = new java.net.URI(text);
+        } catch (java.net.URISyntaxException e) {
+            return "is not a valid URI reference.";
+        }
+        if (uri.getScheme() != null || uri.getRawAuthority() != null || text.startsWith("//")) {
+            return "must be relative, such as /orders/42: a URL with a scheme or a host could"
+                    + " send the caller to another server.";
+        }
+        return null;
+    }
+
+    /**
+     * Why a literal {@code Retry-After} value is not one, or {@code null} when it is: a number
+     * of seconds (an integer from 0, or a string of digits) or an HTTP date.
+     *
+     * @param value the value, a string or an integer
+     * @return the reason, phrased to follow "the value ... ", or {@code null}
+     */
+    public static String retryAfterError(Object value) {
+        return retryAfterSeconds(value) != null || retryAfterDate(value) != null ? null
+                : "must be a number of seconds from 0 or an HTTP date, such as 120 or"
+                        + " 'Wed, 21 Oct 2026 07:28:00 GMT'.";
+    }
+
+    /**
+     * @return the seconds a {@code Retry-After} value gives (an integral number from 0, or a
+     *         string of digits), capped at a year; {@code null} when it gives none
+     */
+    public static Long retryAfterSeconds(Object value) {
+        if (value instanceof Number number) {
+            double d = number.doubleValue();
+            if (d < 0 || d != Math.floor(d) || Double.isInfinite(d)) {
+                return null;
+            }
+            return Math.min((long) d, MAX_RETRY_AFTER_SECONDS);
+        }
+        if (value instanceof String text && !text.isEmpty() && text.length() <= 18
+                && text.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return Math.min(Long.parseLong(text), MAX_RETRY_AFTER_SECONDS);
+        }
+        return null;
+    }
+
+    /** @return the instant an HTTP date {@code Retry-After} value names, or {@code null} */
+    public static java.time.Instant retryAfterDate(Object value) {
+        if (!(value instanceof String text) || text.isBlank()) {
+            return null;
+        }
+        try {
+            return java.time.ZonedDateTime.parse(text.trim(),
+                    java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
         }
     }
 

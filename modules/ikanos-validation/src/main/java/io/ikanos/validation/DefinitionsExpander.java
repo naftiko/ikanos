@@ -40,6 +40,7 @@ import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
+import io.ikanos.spec.exposes.rest.RestResponseSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
@@ -503,6 +504,33 @@ public final class DefinitionsExpander {
                     operation.getOutputParameters()));
             expandStepMappings(location, operation.getMappings(),
                     operation.getOutputParameters(), orchestrated);
+            expandResponses(location, operation, orchestrated);
+        }
+
+        /**
+         * Expand the body of each declared response of a REST operation (#1546) as the
+         * operation's own: {@code schema:} in its outputs, {@code mappingSets} in its
+         * {@code mappings}. The response's body takes the operation's form.
+         */
+        private void expandResponses(String location, RestServerOperationSpec operation,
+                boolean orchestrated) {
+            if (operation.getResponses() == null) {
+                return;
+            }
+            boolean mapped = !orchestrated
+                    && (operation.getCall() != null || operation.getRef() != null);
+            for (Map.Entry<String, RestResponseSpec> entry
+                    : operation.getResponses().entrySet()) {
+                RestResponseSpec response = entry.getValue();
+                if (response == null || !response.declaresBody()) {
+                    continue;
+                }
+                String where = location + ", response '" + entry.getKey() + "'";
+                response.setOutputParameters(expandOutputs(where, orchestrated, mapped,
+                        response.getOutputParameters()));
+                expandStepMappings(where, response.getMappings(),
+                        response.getOutputParameters(), orchestrated);
+            }
         }
 
         /**

@@ -379,4 +379,55 @@ public class DeclaredResponseValidatorTest {
                 && error.getMessage().contains("more than one 2xx or 3xx response"),
                 error.getMessage());
     }
+    @Test
+    void findErrorsShouldReportALiteralLocationOnAnotherServer() {
+        List<String> errors = DeclaredResponseValidator.findErrors(callOperation("""
+                "201":
+                  headers:
+                    Location:
+                      value: "https://evil.example/commands/1"
+                """));
+
+        assertOneError(errors, "The value of header Location of response '201' of " + WHERE
+                + " must be relative");
+    }
+
+    @Test
+    void locationErrorShouldAcceptOnlyRelativeReferences() {
+        assertEquals(null, DeclaredResponseValidator.locationError("/commands/1?view=full"));
+        assertEquals(null, DeclaredResponseValidator.locationError("commands/1"));
+        for (String refused : new String[] {"//evil.example/x", "https://evil.example/x",
+                "javascript:alert(1)", "/a\\b", "/a b", "/a\r\nSet-Cookie: x=y", "",
+                "/caf\u00e9"}) {
+            assertTrue(DeclaredResponseValidator.locationError(refused) != null, refused);
+        }
+        assertTrue(DeclaredResponseValidator.locationError(42) != null);
+    }
+
+    @Test
+    void findErrorsShouldReportALiteralRetryAfterThatIsNeitherSecondsNorADate() {
+        List<String> errors = DeclaredResponseValidator.findErrors(callOperation("""
+                "503":
+                  when: "output.reloading == true"
+                  headers:
+                    Retry-After:
+                      value: soon
+                """));
+
+        assertOneError(errors, "The value of header Retry-After of response '503' of " + WHERE
+                + " must be a number of seconds from 0 or an HTTP date");
+    }
+
+    @Test
+    void retryAfterShouldReadSecondsAndHttpDates() {
+        assertEquals(120L, DeclaredResponseValidator.retryAfterSeconds(120));
+        assertEquals(120L, DeclaredResponseValidator.retryAfterSeconds("120"));
+        assertEquals(null, DeclaredResponseValidator.retryAfterSeconds(-1));
+        assertEquals(null, DeclaredResponseValidator.retryAfterSeconds(1.5));
+        assertEquals(DeclaredResponseValidator.MAX_RETRY_AFTER_SECONDS,
+                DeclaredResponseValidator.retryAfterSeconds("999999999999999999"));
+        assertEquals(null, DeclaredResponseValidator.retryAfterError(
+                "Wed, 21 Oct 2026 07:28:00 GMT"));
+        assertTrue(DeclaredResponseValidator.retryAfterError("tomorrow") != null);
+    }
 }
