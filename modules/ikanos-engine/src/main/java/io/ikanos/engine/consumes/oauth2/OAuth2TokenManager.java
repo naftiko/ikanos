@@ -50,6 +50,7 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Preference;
 import org.restlet.representation.Representation;
+import org.slf4j.MDC;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
@@ -112,7 +113,8 @@ import tools.jackson.databind.node.ObjectNode;
  * token issued for the old one. Under {@code none}, everything stays in memory, as above.</p>
  *
  * <p>In every mode, a token request runs on a thread of its own ({@link #uninterrupted}), so a
- * cancelled call never loses the refresh token the answer carries (#1596).</p>
+ * cancelled call never loses the refresh token the answer carries (#1596). That call then fails
+ * rather than reach the API.</p>
  *
  * <p>A rotating refresh token is good once: sent again, it makes some servers revoke every token
  * of the family (RFC 9700 §4.14.2). So with {@code refreshToken}, a replica of a
@@ -468,14 +470,22 @@ public final class OAuth2TokenManager {
      * token, or the write that keeps it, after the server spent the old one. Only the waits for
      * another replica end once the caller is gone ({@link #callerGone}). Called with {@link #lock}
      * held, which {@code work} runs under.
+     *
+     * @throws TokenUnavailableException when the caller was interrupted meanwhile: the new token is
+     *         kept for the next call, but this one must not reach the API, which could run it and
+     *         have its answer dropped
      */
     private String uninterrupted(Supplier<String> work) {
         callerGone = false;
         Context restlet = Context.getCurrent();
+        Map<String, String> logContext = MDC.getCopyOfContextMap();
         CompletableFuture<String> result = new CompletableFuture<>();
         Thread.ofVirtual().name("ikanos-token-refresh")
                 .start(io.opentelemetry.context.Context.current().wrap(() -> {
                     Context.setCurrent(restlet);
+                    if (logContext != null) {
+                        MDC.setContextMap(logContext);
+                    }
                     try {
                         result.complete(work.get());
                     } catch (Throwable e) {
@@ -485,7 +495,11 @@ public final class OAuth2TokenManager {
         try {
             while (true) {
                 try {
-                    return result.get();
+                    String token = result.get();
+                    if (callerGone || Thread.currentThread().isInterrupted()) {
+                        throw new TokenUnavailableException(namespace, 1);
+                    }
+                    return token;
                 } catch (InterruptedException e) {
                     callerGone = true;
                 }

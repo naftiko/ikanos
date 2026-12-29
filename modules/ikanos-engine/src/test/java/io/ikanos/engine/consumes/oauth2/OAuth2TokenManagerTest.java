@@ -728,14 +728,11 @@ class OAuth2TokenManagerTest {
         endpoint.delayMillis = 200;
         endpoint.received = caller::interrupt;
 
-        String token;
-        try {
-            token = manager.token(CallerKey.SERVICE);
-        } finally {
-            // Also clears the flag, which would break the tests that follow on this thread
-            assertTrue(Thread.interrupted(), "the caller still learns it was cancelled");
-        }
-        assertEquals("tok-1", token);
+        // A cancelled call must not go on to the API
+        assertThrows(TokenUnavailableException.class, () -> manager.token(CallerKey.SERVICE));
+        assertTrue(Thread.interrupted(), "the caller still learns it was cancelled");
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE), "kept for the next call");
+        assertEquals(1, endpoint.requests.size());
         endpoint.received = () -> { };
         endpoint.delayMillis = 0;
         endpoint.answer = rotating("tok-2", "rt-3");

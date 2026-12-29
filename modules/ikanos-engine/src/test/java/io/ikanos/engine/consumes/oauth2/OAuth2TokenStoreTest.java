@@ -515,8 +515,10 @@ class OAuth2TokenStoreTest {
             sleep(300);
         };
 
-        assertEquals("tok-1", send(podA));
+        // A cancelled call must not go on to the API
+        assertUnavailable(podA);
         assertTrue(Thread.interrupted(), "the caller still learns it was cancelled");
+        assertEquals("tok-1", send(podA));
         server.meanwhile = () -> { };
         clock.advance(Duration.ofSeconds(60));
         assertEquals("tok-2", send(podA));
