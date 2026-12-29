@@ -258,6 +258,37 @@ public class DeclaredResponseValidatorTest {
     }
 
     @Test
+    void findErrorsShouldReportWhenOnAnOperationThatDeclaresDownload() {
+        List<String> errors = DeclaredResponseValidator.findErrors(operation("""
+                call: rules.apply-command
+                outputParameters:
+                  - type: object
+                    mapping: "$.body"
+                download:
+                  url: href
+                """, """
+                "404":
+                  when: "output == null"
+                """));
+
+        assertOneError(errors, WHERE + " declares download, which already picks its answer");
+    }
+
+    @Test
+    void findErrorsShouldAcceptDocumentedResponsesOnAnOperationThatDeclaresDownload() {
+        List<String> errors = DeclaredResponseValidator.findErrors(operation("""
+                call: rules.apply-command
+                download:
+                  url: href
+                """, """
+                "303":
+                  description: See the file
+                """));
+
+        assertEquals(List.of(), errors);
+    }
+
+    @Test
     void findErrorsShouldReportMappingsOnAResponseInCallMode() {
         List<String> errors = DeclaredResponseValidator.findErrors(callOperation("""
                 "422":

@@ -3374,9 +3374,20 @@ public class IkanosPolychroRulesetTest {
         List<String> findings = findingsOf(lintFixture(REST_RESPONSES_VIOLATIONS),
             "ikanos-rest-response-when-not-binary");
 
-        assertEquals(1, findings.size(), String.join("\n", findings));
-        assertTrue(findings.get(0).contains("REST operation 'GET /photos/{{id}}' answers binary"
-            + " content, so it cannot select its answer"), findings.get(0));
+        assertEquals(2, findings.size(), String.join("\n", findings));
+        assertTrue(findings.stream().anyMatch(line -> line.contains("REST operation"
+                + " 'GET /photos/{{id}}' answers binary content, so it cannot select its"
+                + " answer")), String.join("\n", findings));
+    }
+
+    @Test
+    public void restResponseWhenNotBinaryRuleShouldFireOnADownloadOperationWithWhen() {
+        List<String> findings = findingsOf(lintFixture(REST_RESPONSES_VIOLATIONS),
+            "ikanos-rest-response-when-not-binary");
+
+        assertTrue(findings.stream().anyMatch(line -> line.contains("REST operation"
+                + " 'GET /exports' declares download, which already picks its answer")),
+            String.join("\n", findings));
     }
 
     @Test

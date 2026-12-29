@@ -15,7 +15,9 @@
  *   on `201`, `202` and `3xx`; `Retry-After` only on `429`, `503` and `3xx`.
  * - `binary` (`ikanos-rest-response-when-not-binary`): an operation that
  *   answers binary content (a `binary: true` media type, or
- *   `responseBinary`) does not select its answer.
+ *   `responseBinary`), or that declares `download` (which already picks its
+ *   answer: a 303 to the file URL, or the output as it is), does not select
+ *   its answer.
  *
  * The engine checks the same when the capability loads, and also that each
  * `when` compiles as CEL, which this ruleset cannot.
@@ -133,6 +135,15 @@ function checkHeaders(responses, path, where, results) {
 }
 
 function checkBinary(operation, path, where, results) {
+  if (isObject(operation.download)) {
+    results.push({
+      message: where + " declares download, which already picks its answer (a 303 to the"
+        + " file URL, or the output as it is), so it cannot select its answer: remove 'when',"
+        + " the response body and the headers from its responses.",
+      path: [...path, "responses"],
+    });
+    return;
+  }
   const binary = isObject(operation.responseBinary)
     || Object.values(operation.responses).some((response) => isObject(response)
       && isObject(response.content)

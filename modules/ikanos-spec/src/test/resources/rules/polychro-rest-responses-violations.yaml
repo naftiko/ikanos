@@ -4,8 +4,9 @@
 #       without `when` that sets a header, so it is never selected
 #   - ikanos-rest-response-header-status, twice: `Location` on the 200 of
 #       `POST /created`, `Retry-After` on the 422 of `POST /throttled`
-#   - ikanos-rest-response-when-not-binary, once: `GET /photos/{{id}}` answers
-#       binary content and declares a 404 with `when`
+#   - ikanos-rest-response-when-not-binary, twice: `GET /photos/{{id}}` answers
+#       binary content and declares a 404 with `when`, and `GET /exports`
+#       declares `download` and a 404 with `when`
 ikanos: "1.0.0-beta12"
 info:
   title: "Declared response violations"
@@ -126,4 +127,21 @@ capability:
                       binary: true
                 "404":
                   description: "No such photo."
+                  when: "output == null"
+        exports:
+          path: "/exports"
+          description: "Exports."
+          operations:
+            get-export:
+              method: "GET"
+              description: "Get an export file."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              download:
+                url: "href"
+              responses:
+                "404":
+                  description: "No such export."
                   when: "output == null"

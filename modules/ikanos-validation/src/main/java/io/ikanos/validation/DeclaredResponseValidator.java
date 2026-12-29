@@ -41,7 +41,8 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
  * <li>In an operation that selects its answer, at most one {@code 2xx} or {@code 3xx} response
  * has no {@code when}: the default. A {@code 4xx} or {@code 5xx} response without {@code when}
  * is never selected, so it can carry neither a body nor headers.</li>
- * <li>An operation that answers binary content cannot select its answer.</li>
+ * <li>An operation that answers binary content, or declares {@code download} (which already
+ * picks its own answer), cannot select its answer.</li>
  * <li>A response's body takes the operation's form: a list of mapped output parameters in
  * {@code call} and {@code ref} mode, {@code mappings} (shaped by a map of orchestrated output
  * parameters) in {@code steps} mode. A mock operation, a {@code 204} and a {@code 304} have
@@ -130,6 +131,12 @@ public final class DeclaredResponseValidator {
         if (operation.hasBinaryResponse()) {
             errors.add(where + " answers binary content, so it cannot select its answer: remove"
                     + " 'when', the response body and the headers from its responses.");
+            return;
+        }
+        if (operation.getDownload() != null) {
+            errors.add(where + " declares download, which already picks its answer (a 303 to"
+                    + " the file URL, or the output as it is), so it cannot select its answer:"
+                    + " remove 'when', the response body and the headers from its responses.");
             return;
         }
         List<String> defaults = new ArrayList<>();
