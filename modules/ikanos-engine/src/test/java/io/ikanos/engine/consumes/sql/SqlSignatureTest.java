@@ -370,7 +370,8 @@ class SqlSignatureTest {
     }
 
     @Test
-    void compareShouldWarnOfAnOutOnlyPositionOfAPostgresProcedure() throws Exception {
+    void compareShouldPassAnOutOnlyPositionOfACall() throws Exception {
+        // pgjdbc sends an OUT-only position as void, which a CALL accepts for an OUT argument
         Result result = SqlSignature.compare(procedure("""
                 inputParameters:
                   a: { type: integer, position: 1 }
@@ -378,8 +379,7 @@ class SqlSignatureTest {
                   b: { position: 2, sqlType: INTEGER }
                 """), "bump", List.of(bump()), true, false, false);
 
-        assertNull(result.failure());
-        assertTrue(result.warning().contains("OUT position [2]"), result.warning());
+        assertEquals(Result.MATCH, result);
     }
 
     @Test

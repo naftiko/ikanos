@@ -61,6 +61,12 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
             ddl.execute("create function open_orders(status text) returns refcursor"
                     + " language plpgsql as $$ declare c refcursor; begin"
                     + " open c for select status; return c; end $$");
+            // procedures that share a name with a function, in another schema and in the same
+            // one: the function is still called with select * from, which drops OUT arguments
+            ddl.execute("create schema archive");
+            ddl.execute("create procedure archive.open_orders() language sql as $$ select 1 $$");
+            ddl.execute("create procedure course_length(a int, b int) language sql"
+                    + " as $$ select 1 $$");
             ddl.execute("create procedure bump(in a int, inout b int) language plpgsql"
                     + " as $$ begin b := a + b; end $$");
             ddl.execute("create procedure course_total(in course varchar, out total int)"
@@ -268,6 +274,18 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                 inputParameters:
                   course: { type: string, position: 1 }
                   total: { type: integer, position: 2 }
+                outParameters:
+                  total: { position: 2, sqlType: INTEGER }
+                """));
+    }
+
+    @Test
+    void startShouldPassAnOutOnlyPositionOfAProcedure() {
+        // pgjdbc sends the OUT-only position as void, which a CALL accepts for total
+        assertDoesNotThrow(() -> start("course_total", "&escapeSyntaxCallMode=callIfNoReturn",
+                """
+                inputParameters:
+                  course: { type: string, position: 1 }
                 outParameters:
                   total: { position: 2, sqlType: INTEGER }
                 """));

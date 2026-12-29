@@ -868,7 +868,8 @@ public class SqlClientAdapter extends ClientAdapter {
             DatabaseMetaData catalog = connection.getMetaData();
             for (Procedure procedure : procedures.values()) {
                 String problem = procedure.isStored()
-                        ? checkStored(catalog, procedure, jdbcUrl.system(), untypedStrings())
+                        ? checkStored(catalog, procedure, jdbcUrl.system(), untypedStrings(),
+                                callStatements())
                         : checkStatement(connection, procedure);
                 if (problem != null) {
                     problems.add("procedure '" + procedure.name() + "' " + problem);
@@ -941,17 +942,18 @@ public class SqlClientAdapter extends ClientAdapter {
      * ({@link SqlSignature}).
      */
     static String checkStored(DatabaseMetaData catalog, Procedure procedure, String system) {
-        return checkStored(catalog, procedure, system, false);
+        return checkStored(catalog, procedure, system, false, false);
     }
 
     /**
      * {@link #checkStored(DatabaseMetaData, Procedure, String)}, with {@code untypedStrings}
      * saying whether pgjdbc sends strings untyped ({@code stringtype=unspecified}), so that
-     * PostgreSQL types them from the parameter they fill.
+     * PostgreSQL types them from the parameter they fill, and {@code callStatements} whether it
+     * is set to send a {@code CALL} ({@code escapeSyntaxCallMode} {@code call} or
+     * {@code callIfNoReturn}) rather than {@code select * from}.
      */
     static String checkStored(DatabaseMetaData catalog, Procedure procedure, String system,
-            boolean untypedStrings) {
-        boolean proceduresOnly = !"postgresql".equals(system) || majorVersion(catalog) >= 11;
+            boolean untypedStrings, boolean callStatements) {
         String[] parts = procedure.spec().getStoredProcedure().trim().split("\\.");
         String name = parts[parts.length - 1];
         boolean oracle = "oracle".equals(system);
@@ -988,9 +990,6 @@ public class SqlClientAdapter extends ClientAdapter {
                     try (ResultSet found = catalog.getProcedures(inDatabase, inSchema, pattern)) {
                         listed = found.next();
                     }
-                    // from PostgreSQL 11, pgjdbc lists only procedures here, not functions;
-                    // before, it lists functions, and there are no procedures
-                    boolean procedureListed = listed && proceduresOnly;
                     if (!listed && functions) {
                         try (ResultSet found = catalog.getFunctions(inDatabase, inSchema,
                                 pattern)) {
@@ -1001,7 +1000,7 @@ public class SqlClientAdapter extends ClientAdapter {
                     }
                     if (listed) {
                         return checkSignature(catalog, procedure, system, untypedStrings,
-                                inDatabase, inSchema, pattern, functions, procedureListed);
+                                callStatements, inDatabase, inSchema, pattern, functions);
                     }
                 }
             }
@@ -1025,20 +1024,22 @@ public class SqlClientAdapter extends ClientAdapter {
      * list them gets a warning, not a failure.
      *
      * <p>{@code inDatabase}, {@code inSchema} and {@code pattern} are the arguments the procedure
-     * was listed with, and {@code procedureListed} whether {@code getProcedures} listed it: on
-     * PostgreSQL, a procedure, whose {@code OUT} arguments a {@code CALL} passes, rather than a
-     * function, whose {@code OUT} arguments PostgreSQL leaves out.</p>
+     * was listed with. On PostgreSQL, what counts as an argument follows the statement pgjdbc
+     * sends: {@code select * from name(...)}, by default and always before PostgreSQL 11, which
+     * leaves {@code OUT} arguments out, or a {@code CALL} when {@code callStatements}, which
+     * passes them.</p>
      */
     static String checkSignature(DatabaseMetaData catalog, Procedure procedure, String system,
-            boolean untypedStrings, String inDatabase, String inSchema, String pattern,
-            boolean functions, boolean procedureListed) {
+            boolean untypedStrings, boolean callStatements, String inDatabase, String inSchema,
+            String pattern, boolean functions) {
         boolean postgres = "postgresql".equals(system);
+        boolean outsDropped = postgres && !(callStatements && majorVersion(catalog) >= 11);
         String storedName = procedure.spec().getStoredProcedure().trim();
         SqlSignature.Result result;
         try {
             result = SqlSignature.compare(procedure, storedName,
                     SqlSignature.read(catalog, inDatabase, inSchema, pattern, functions),
-                    postgres, untypedStrings, postgres && !procedureListed);
+                    postgres, untypedStrings, outsDropped);
         } catch (SQLException e) {
             result = new SqlSignature.Result(null, "the parameters of stored procedure "
                     + storedName + " could not be read (SQLState " + e.getSQLState()
@@ -1058,6 +1059,23 @@ public class SqlClientAdapter extends ClientAdapter {
         return "postgresql".equals(jdbcUrl.system())
                 && (isUnspecified(urlQuery) || isUnspecified(properties));
     }
+
+    /**
+     * @return whether pgjdbc sends a {@code CALL}: {@code escapeSyntaxCallMode} {@code call} or
+     *     {@code callIfNoReturn}, spelled as pgjdbc matches them, in the URL query, which wins, or
+     *     {@code connection.properties}. Ikanos never writes {@code {? = call ...}}, so both send
+     *     a {@code CALL}.
+     */
+    boolean callStatements() {
+        if (!"postgresql".equals(jdbcUrl.system())) {
+            return false;
+        }
+        String mode = urlQuery.containsKey(CALL_MODE) ? urlQuery.get(CALL_MODE)
+                : properties.get(CALL_MODE);
+        return "call".equals(mode) || "callIfNoReturn".equals(mode);
+    }
+
+    private static final String CALL_MODE = "escapeSyntaxCallMode";
 
     private static boolean isUnspecified(Map<String, String> settings) {
         return settings.entrySet().stream().anyMatch(setting -> "stringtype".equalsIgnoreCase(

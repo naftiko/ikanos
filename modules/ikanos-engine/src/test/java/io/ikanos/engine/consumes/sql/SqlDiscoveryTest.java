@@ -342,8 +342,8 @@ class SqlDiscoveryTest {
 
     @Test
     void checkStoredShouldTakeEveryRoutineAsAFunctionBeforePostgres11() throws Exception {
-        // before PostgreSQL 11, pgjdbc's getProcedures lists functions: open_orders(text)
-        // RETURNS refcursor fills its out position from the returned cursor
+        // before PostgreSQL 11, pgjdbc sends select * from even when set to send a CALL:
+        // open_orders(text) RETURNS refcursor fills its out position from the returned cursor
         SqlClientAdapter.Procedure openOrders = SqlClientAdapter.buildProcedures(spec(url,
                 "verify", """
                 open-orders:
@@ -376,7 +376,23 @@ class SqlDiscoveryTest {
         org.mockito.Mockito.when(catalog.getProcedureColumns(null, null, "open\\_orders", "%"))
                 .thenReturn(columns);
 
-        assertNull(SqlClientAdapter.checkStored(catalog, openOrders, "postgresql", false));
+        assertNull(SqlClientAdapter.checkStored(catalog, openOrders, "postgresql", false, true));
+    }
+
+    @Test
+    void callStatementsShouldFollowTheCallModePgjdbcReads() throws Exception {
+        assertTrue(new SqlClientAdapter(null, spec(
+                "jdbc:postgresql://db/app?escapeSyntaxCallMode=callIfNoReturn", "verify",
+                VALID)).callStatements());
+        assertTrue(new SqlClientAdapter(null, spec(
+                "jdbc:postgresql://db/app?escapeSyntaxCallMode=call", "verify", VALID))
+                .callStatements());
+        // pgjdbc matches the value exactly and falls back to select
+        assertFalse(new SqlClientAdapter(null, spec(
+                "jdbc:postgresql://db/app?escapeSyntaxCallMode=CALL", "verify", VALID))
+                .callStatements());
+        assertFalse(new SqlClientAdapter(null, spec("jdbc:postgresql://db/app", "verify",
+                VALID)).callStatements());
     }
 
     @Test

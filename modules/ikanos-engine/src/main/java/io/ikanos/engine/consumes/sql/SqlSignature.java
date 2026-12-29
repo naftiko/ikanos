@@ -59,13 +59,13 @@ import io.ikanos.spec.InputParameterSpec;
  * <p>Everywhere, a procedure that declares more positions than the database lists parameters
  * fails: the call would pass too many arguments, unless the last one is an array or a type the
  * driver cannot describe, which may be {@code VARIADIC}. Fewer is accepted, as trailing
- * parameters may have defaults. For a PostgreSQL function (one that {@code getProcedures} does
- * not list: from PostgreSQL 11, pgjdbc lists only procedures there; before, every routine is
- * taken as a function), which PostgreSQL picks leaving its {@code OUT} arguments out (pgjdbc
- * sends an {@code OUT}-only position as {@code void}, and fills it from the result, such as a
- * returned {@code refcursor}), the inputs are counted against the parameters that are not
- * {@code OUT}, and compared with them in order. A {@code CALL} to a procedure passes its
- * {@code OUT} arguments, so they count there. Overloads are signatures with the same name: one
+ * parameters may have defaults. On PostgreSQL, pgjdbc sends {@code select * from name(...)} by
+ * default, and always before PostgreSQL 11, which picks a function leaving its {@code OUT}
+ * arguments out (pgjdbc sends an {@code OUT}-only position as {@code void}, and fills it from
+ * the result, such as a returned {@code refcursor}): the inputs are counted against the
+ * parameters that are not {@code OUT}, and compared with them in order. With
+ * {@code escapeSyntaxCallMode} {@code call} or {@code callIfNoReturn} it sends a {@code CALL},
+ * which passes {@code OUT} arguments, so they count there. Overloads are signatures with the same name: one
  * that matches is enough, and when none does the failure describes each. A database that lists
  * no rows for the procedure's parameters, nor a return value, gets a warning, not a
  * failure.</p>
@@ -277,33 +277,13 @@ final class SqlSignature {
 
     /**
      * {@link #compare(SqlClientAdapter.Procedure, String, List, boolean, boolean)}, with
-     * {@code outsDropped} saying whether the routine is a PostgreSQL function. PostgreSQL leaves
-     * a function's OUT arguments out when it picks it, and pgjdbc sends an OUT-only position as
-     * void, which it drops: the inputs are the arguments, in position order, and an OUT-only
-     * position may be filled from the returned value. A {@code CALL} to a procedure
-     * (PostgreSQL 11+) passes its OUT arguments too, so they count there.
+     * {@code outsDropped} saying whether pgjdbc sends {@code select * from name(...)}, as it does
+     * on PostgreSQL by default. PostgreSQL leaves a function's OUT arguments out when it picks
+     * it, and pgjdbc sends an OUT-only position as void, which it drops: the inputs are the
+     * arguments, in position order, and an OUT-only position may be filled from the returned
+     * value. A {@code CALL} (PostgreSQL 11+) passes OUT arguments, so they count there.
      */
-    static Result compare(SqlClientAdapter.Procedure procedure, String storedName,
-            List<Signature> signatures, boolean byArgumentTypes, boolean untypedStrings,
-            boolean outsDropped) {
-        Result result = compareSignatures(procedure, storedName, signatures, byArgumentTypes,
-                untypedStrings, outsDropped);
-        if (byArgumentTypes && !outsDropped && result.failure() == null
-                && result.warning() == null) {
-            List<Integer> outOnly = procedure.outs().stream()
-                    .map(out -> out.getPosition())
-                    .filter(position -> !procedure.positions().contains(position)).toList();
-            if (!outOnly.isEmpty()) {
-                // pgjdbc sends an OUT-only position as void, which a CALL does not pass on
-                return new Result(null, "binds no value at OUT position" + (outOnly.size() == 1
-                        ? " " : "s ") + outOnly + " of PostgreSQL procedure " + storedName
-                        + ", which a CALL needs; declare an input at the same position (INOUT)");
-            }
-        }
-        return result;
-    }
-
-    private static Result compareSignatures(SqlClientAdapter.Procedure procedure,
+    static Result compare(SqlClientAdapter.Procedure procedure,
             String storedName, List<Signature> signatures, boolean byArgumentTypes,
             boolean untypedStrings, boolean outsDropped) {
         int declared = outsDropped ? procedure.inputs().size() : procedure.arity();
