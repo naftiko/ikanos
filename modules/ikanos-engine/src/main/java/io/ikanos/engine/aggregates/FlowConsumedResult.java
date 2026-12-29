@@ -165,6 +165,31 @@ public class FlowConsumedResult implements ConsumedResult {
         return source != null ? source.reason() : "OK";
     }
 
+    /** The generic reason of the result that decides the status, such as a SQL failure's. */
+    @Override
+    public String publicReason() {
+        ConsumedResult source = statusSource();
+        return source != null ? source.publicReason() : null;
+    }
+
+    /**
+     * Whether the result that decides the status is a failure its adapter chose for the caller,
+     * so a flow called by {@code what:} or a unit's {@code call:} answers it as the operation
+     * would (#1546).
+     */
+    @Override
+    public boolean callerFacing() {
+        ConsumedResult source = statusSource();
+        return source != null && source.callerFacing();
+    }
+
+    /** Why the result that decides the status failed, logged under the error reference. */
+    @Override
+    public Throwable failureCause() {
+        ConsumedResult source = statusSource();
+        return source != null ? source.failureCause() : null;
+    }
+
     @Override
     public boolean hasBody() {
         if (ownOutput != null) {

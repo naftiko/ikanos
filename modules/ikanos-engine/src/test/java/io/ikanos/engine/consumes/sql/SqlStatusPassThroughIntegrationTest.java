@@ -121,6 +121,23 @@ class SqlStatusPassThroughIntegrationTest {
                               what: shop.add-order
                               with:
                                 id: orders.id
+                        add-order-call:
+                          description: Adds one order, with a single call.
+                          inputParameters:
+                            id: { type: string, description: Order id }
+                          call: shop.add-order
+                          with:
+                            id: "{{id}}"
+                        add-order-nested:
+                          description: Adds one order, through a single-call flow.
+                          inputParameters:
+                            id: { type: string, description: Order id }
+                          steps:
+                            - name: add
+                              type: call
+                              what: orders.add-order-call
+                              with:
+                                id: orders.id
                   exposes:
                     - type: rest
                       address: localhost
@@ -159,6 +176,13 @@ class SqlStatusPassThroughIntegrationTest {
                             add-order:
                               method: POST
                               ref: orders.add-order
+                        nested-order:
+                          path: /nested-orders/{id}
+                          description: One order, through a step calling a single-call flow.
+                          operations:
+                            add-order:
+                              method: POST
+                              ref: orders.add-order-nested
                         quantity:
                           path: /quantities/{quantity}
                           description: A quantity.
@@ -195,6 +219,10 @@ class SqlStatusPassThroughIntegrationTest {
                           description: Adds one order, through a flow
                           hints: { readOnly: false }
                           ref: orders.add-order
+                        add-order-nested:
+                          description: Adds one order, through a step calling a flow
+                          hints: { readOnly: false }
+                          ref: orders.add-order-nested
                 """.formatted(VersionHelper.getSchemaVersion(), url, port);
     }
 
@@ -250,6 +278,24 @@ class SqlStatusPassThroughIntegrationTest {
 
         assertEquals(409, response.statusCode(), response.body());
         assertNoDatabaseDetail(response.body());
+    }
+
+    @Test
+    void restRefShouldAnswerConflictWhenAStepCallsASingleCallFlowThatBreaksAConstraint()
+            throws Exception {
+        HttpResponse<String> response = send("POST", "/nested-orders/o1");
+
+        assertEquals(409, response.statusCode(), response.body());
+        assertNoDatabaseDetail(response.body());
+    }
+
+    @Test
+    void toolRefShouldAnswerTheAdaptersReasonWhenAStepCallsASingleCallFlowThatFails()
+            throws Exception {
+        McpSchema.CallToolResult result = callTool("add-order-nested", "o1");
+
+        assertTrue(Boolean.TRUE.equals(result.isError()), text(result));
+        assertEquals("The call conflicts with a database constraint (HTTP 409)", text(result));
     }
 
     @Test
