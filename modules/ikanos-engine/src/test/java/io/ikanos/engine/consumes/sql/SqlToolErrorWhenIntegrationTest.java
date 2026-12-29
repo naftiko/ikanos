@@ -160,6 +160,17 @@ class SqlToolErrorWhenIntegrationTest {
                           outputParameters:
                             - type: object
                               mapping: $.rows[0]
+                        step-raw:
+                          description: Applies a command through a step, mapping nothing
+                          inputParameters:
+                            command: { type: string, required: true, description: The command }
+                          steps:
+                            - name: apply
+                              type: call
+                              what: rules.apply-command
+                              with:
+                                command: "{{command}}"
+                          errorWhen: "outcome.apply == 'success' && output.rows[0].ok == false"
                         step-command:
                           description: Applies a command, then reads it, unless refused
                           inputParameters:
@@ -292,6 +303,20 @@ class SqlToolErrorWhenIntegrationTest {
         JsonNode body = JSON.readTree(text(applied));
         assertEquals("applied ship", body.get("result").asString());
         assertEquals("Ship", body.get("name").asString());
+    }
+
+    @Test
+    void stepsToolWithoutMappingsShouldReadTheLastStepDocument() throws Exception {
+        McpSchema.CallToolResult refused = callTool("step-raw", Map.of("command", "refuse"));
+        assertTrue(isError(refused), text(refused));
+        assertNull(refused.structuredContent());
+        assertEquals("unknown sku", JSON.readTree(text(refused)).get("rows").get(0)
+                .get("errors").get(1).asString());
+
+        McpSchema.CallToolResult applied = callTool("step-raw", Map.of("command", "ship"));
+        assertFalse(isError(applied), text(applied));
+        assertEquals("applied ship", JSON.readTree(text(applied)).get("rows").get(0)
+                .get("result").asString());
     }
 
     @Test

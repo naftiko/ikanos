@@ -115,6 +115,22 @@ class ToolHandlerErrorWhenTest {
     }
 
     @Test
+    void aTextWithTrailingWordsShouldBeReadAsAString() {
+        for (String text : List.of("2 rows deleted", "false - account locked", "null pointer",
+                "{\"ok\":false} trailing")) {
+            McpServerToolSpec isText = tool("output == '" + text + "'");
+            McpSchema.CallToolResult result =
+                    handler(isText).applyErrorWhen(isText, success(text), Map::of);
+            assertTrue(result.isError(), text);
+            assertEquals(text, text(result), "the guard held on the text, not a guard error");
+        }
+
+        McpServerToolSpec noOutput = tool("output == null");
+        McpSchema.CallToolResult nullPointer = success("null pointer");
+        assertSame(nullPointer, handler(noOutput).applyErrorWhen(noOutput, nullPointer, Map::of));
+    }
+
+    @Test
     void theGuardShouldReadTheInputsAndOutputShouldWinOverOne() {
         McpServerToolSpec tool = tool("command == 'refuse' && output.ok == false");
 

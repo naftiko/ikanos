@@ -85,6 +85,14 @@ public class ToolHandler {
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build();
 
+    /**
+     * Reads the output {@code errorWhen} reads: one complete JSON value, so a text such as
+     * {@code 2 rows deleted} or {@code null pointer} is a string, not {@code 2} or {@code null}.
+     */
+    private static final ObjectMapper STRICT_JSON = IkanosMappers.jsonBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
+
     private final Capability capability;
     private final Map<String, McpServerToolSpec> toolSpecs;
     private final OperationStepExecutor stepExecutor;
@@ -585,7 +593,7 @@ public class ToolHandler {
 
     /**
      * The output {@code errorWhen} reads from the text of a result: its JSON, or the text as a
-     * string when it is not JSON; {@code null} for no text, empty text or JSON {@code null}.
+     * string when it is not one complete JSON value; {@code null} for no text, empty text or JSON {@code null}.
      */
     private static JsonNode outputOf(String text) {
         if (text == null || text.isEmpty()) {
@@ -593,7 +601,7 @@ public class ToolHandler {
         }
         JsonNode output;
         try {
-            output = JSON.readTree(text);
+            output = STRICT_JSON.readTree(text);
         } catch (JacksonException e) {
             return JSON.getNodeFactory().stringNode(text);
         }
