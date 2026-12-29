@@ -427,12 +427,13 @@ final class SqlStatement {
     }
 
     /**
-     * @return whether the statement may return rows, for a declared row count (#1547):
-     *     {@code RETURNING} outside parentheses on a database other than SQL Server, or any
-     *     {@code OUTPUT} outside parentheses on SQL Server, whatever its columns. Looser than
-     *     {@link #returnsRows()} on purpose, so a correct capability is never refused: a column
-     *     named {@code output} or {@code returning}, or an {@code OUTPUT ... INTO} that writes
-     *     its rows to a table, passes, and such a call then finds no row.
+     * @return whether the statement may return rows, for a declared row count (#1547): the
+     *     word {@code RETURNING} or {@code OUTPUT} outside parentheses, whatever the database
+     *     (a wrapper driver such as {@code jdbc:otel:sqlserver:} reads as the standard dialect)
+     *     and whatever follows. Looser than {@link #returnsRows()} on purpose, so a correct
+     *     capability is never refused: a column named {@code output} or {@code returning}, or
+     *     an {@code OUTPUT ... INTO} that writes its rows to a table, passes, and such a call
+     *     then finds no row.
      */
     boolean mayReturnRows() {
         for (int i = 0; i < keywords.size(); i++) {
@@ -440,8 +441,7 @@ final class SqlStatement {
                 continue;
             }
             String keyword = keywords.get(i);
-            if (dialect == Dialect.SQLSERVER ? "OUTPUT".equals(keyword)
-                    : "RETURNING".equals(keyword)) {
+            if ("RETURNING".equals(keyword) || "OUTPUT".equals(keyword)) {
                 return true;
             }
         }

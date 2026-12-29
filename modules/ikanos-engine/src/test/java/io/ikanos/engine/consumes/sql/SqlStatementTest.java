@@ -638,7 +638,7 @@ class SqlStatementTest {
     }
 
     @Test
-    void mayReturnRowsShouldReadAnyOutputOnSqlServerAndReturningElsewhere() {
+    void mayReturnRowsShouldReadAnyOutputOrReturningOnEveryDatabase() {
         SqlStatement.Dialect sqlServer = SqlStatement.Dialect.SQLSERVER;
         assertTrue(SqlStatement.parse("update t set a = 1 output case when inserted.a < 0"
                 + " then 'low' else 'ok' end as state, inserted.id where id = {{id}}",
@@ -653,9 +653,12 @@ class SqlStatementTest {
                 SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
         assertFalse(SqlStatement.parse("update t set a = 1 where id = {{id}}",
                 SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
-        // RETURNING is no clause on SQL Server, nor OUTPUT elsewhere
-        assertFalse(SqlStatement.parse("insert into t (a) output inserted.id values (1)",
-                SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
+        // A wrapper driver (jdbc:otel:sqlserver:) reads as the standard dialect
+        assertTrue(SqlStatement.parse("update t set a = 1 output inserted.id where id = {{id}}",
+                SqlStatement.Dialect.STANDARD).mayReturnRows());
+        // A word inside parentheses is no clause
+        assertFalse(SqlStatement.parse("update t set a = (select output from s) where id = {{id}}",
+                SqlStatement.Dialect.STANDARD).mayReturnRows());
     }
 
     @Test
