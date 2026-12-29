@@ -6,7 +6,8 @@
 # - tool 'read-archive': the policy's `allow` holds a no-break space, which the load refuses too.
 # - resource 'files': a forwarded resource whose policy reads '{{owner}}', not a path variable.
 # - tool 'check-record': the policy reads '{{folder}}', which the tool does not declare, and
-#   'records-mcp.shelf' and '{{&box}}', which it does not declare either.
+#   'records-mcp.shelf' and '{{&box}}', which it does not declare either, and uses a
+#   section in 'with.list'.
 # - tool 'read-huge': an exponent of more than 9 digits, which the load refuses too.
 # - tool 'read-far': an array index above 2147483647, which the load refuses too.
 ikanos: "1.0.0-beta12"
@@ -127,6 +128,7 @@ capability:
                 folder: "{{folder}}"
                 shelf: "records-mcp.shelf"
                 box: "{{&box}}"
+                list: "{{#record}}{{.}}{{/record}}"
               allow: "$.allowed == true"
           call: "entitlements.can-read"
         read-huge:

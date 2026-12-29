@@ -971,6 +971,8 @@ public class IkanosPolychroRulesetTest {
         assertTrue(result.output().contains("reads 'records-mcp.shelf' in 'with'"),
             result.output());
         assertTrue(result.output().contains("reads '{{box}}' in 'with'"), result.output());
+        assertTrue(result.output().contains("uses a section, partial or delimiter tag in"
+            + " 'with.list'"), result.output());
     }
 
     @Test

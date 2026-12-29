@@ -295,6 +295,10 @@ public final class AuthorizationPolicies {
             if (entry.getValue() != null && merged.get(entry.getKey()) == null) {
                 return entry.getKey();
             }
+            // A section or a delimiter change renders an absent input as text: refuse it whole
+            if (entry.getValue() instanceof String text && UNSUPPORTED_TAG.matcher(text).find()) {
+                return entry.getKey();
+            }
             // A placeholder inside a longer template renders as empty text: 'rec-' is no record
             if (entry.getValue() instanceof String text) {
                 Matcher placeholder = PLACEHOLDER.matcher(text);
@@ -310,6 +314,14 @@ public final class AuthorizationPolicies {
         }
         return null;
     }
+
+    /**
+     * A section, inverted section, closing, partial or set-delimiter tag, or {@code {{.}}}: a
+     * policy's {@code with} takes plain placeholders only, which the load and the ruleset
+     * check too ({@code AuthorizationRules.validatePolicy}).
+     */
+    private static final Pattern UNSUPPORTED_TAG =
+            Pattern.compile("\\{\\{\\s*(?:[#^/=>]|\\.\\s*}})");
 
     /** A {@code {{path}}}, {@code {{{path}}}} or {@code {{&path}}} placeholder. */
     private static final Pattern PLACEHOLDER =

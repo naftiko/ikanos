@@ -105,6 +105,17 @@ function checkPolicies(declared, consumes) {
         });
       }
     }
+    if (policy.with && typeof policy.with === "object" && !Array.isArray(policy.with)) {
+      Object.entries(policy.with).forEach(([key, value]) => {
+        if (typeof value === "string" && UNSUPPORTED_TAG.test(value)) {
+          results.push({
+            message: `The 'policy' on ${where} uses a section, partial or delimiter tag in`
+              + ` 'with.${key}': use plain '{{name}}' placeholders, which an absent input refuses.`,
+            path: [...policyPath, "with", key],
+          });
+        }
+      });
+    }
     if (names && policy.with && typeof policy.with === "object" && !Array.isArray(policy.with)) {
       Object.entries(policy.with).forEach(([key, value]) => {
         if (typeof value !== "string") {
@@ -634,6 +645,9 @@ function trimPath(path) {
   }
   return trimmed;
 }
+
+/** A section, inverted section, closing, partial or set-delimiter tag, or `{{.}}`. */
+const UNSUPPORTED_TAG = /\{\{\s*(?:[#^/=>]|\.\s*\}\})/;
 
 /** A `{{name}}` placeholder, its first segment being the input it reads. */
 const PLACEHOLDER = /\{\{\{?\s*&?\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\s*\}\}/g;

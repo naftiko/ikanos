@@ -6226,7 +6226,7 @@
         },
         "with": {
           "$ref": "#/$defs/WithInjector",
-          "description": "The parameters of the decision call, Mustache templates over the request's inputs and the caller's claims, such as `user: \"{{auth.claims.sub}}\"` and `record: \"{{id}}\"`. A claim the token does not carry is a refusal, and so is an input the call does not carry: the policy is never asked without a value its `with` names. Where the unit's inputs are declared, a placeholder that names none of them fails the load."
+          "description": "The parameters of the decision call, Mustache templates over the request's inputs and the caller's claims, such as `user: \"{{auth.claims.sub}}\"` and `record: \"{{id}}\"`. A claim the token does not carry is a refusal, and so is an input the call does not carry: the policy is never asked without a value its `with` names. Where the unit's inputs are declared, a placeholder that names none of them fails the load. Plain placeholders only: a section, partial or delimiter change fails the load."
         },
         "allow": {
           "type": "string",

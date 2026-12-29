@@ -241,6 +241,15 @@ public class AuthorizationRules {
             errors.add(location + " declares a 'policy' whose 'call' ('" + policy.getCall()
                     + "') is not 'namespace.operation'");
         }
+        if (policy.getWith() != null) {
+            policy.getWith().forEach((key, value) -> {
+                if (value instanceof String text && UNSUPPORTED_TAG.matcher(text).find()) {
+                    errors.add(location + " declares a 'policy' whose 'with." + key + "' uses a"
+                            + " section, partial or delimiter tag: use plain '{{name}}'"
+                            + " placeholders, which an absent input refuses");
+                }
+            });
+        }
         String reason = PolicyExpression.findError(policy.getAllow());
         if (reason != null) {
             errors.add(location + " declares a 'policy' whose 'allow' does not parse: " + reason);
@@ -250,6 +259,10 @@ public class AuthorizationRules {
     /** A {@code {{name}}} placeholder, its first segment being the input it reads. */
     private static final Pattern PLACEHOLDER =
             Pattern.compile("\\{\\{\\{?\\s*&?\\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\\s*}}");
+
+    /** A section, inverted section, closing, partial or set-delimiter tag, or {@code {{.}}}. */
+    private static final Pattern UNSUPPORTED_TAG =
+            Pattern.compile("\\{\\{\\s*(?:[#^/=>]|\\.\\s*}})");
 
     /** The root of the caller's claims ({@code auth.claims.*}), which is not an input. */
     private static final String CALLER_ROOT = "auth";

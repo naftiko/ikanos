@@ -156,6 +156,17 @@ class AuthorizationPolicyRulesTest {
         assertEquals(List.of(), errors(declared));
     }
 
+    @Test
+    void findErrorsShouldRefuseASectionOrADelimiterChangeInTheWith() throws Exception {
+        String section = rest("", reading("id")).replace("record: \"{{id}}\"",
+                "record: \"{{#id}}{{.}}{{/id}}\"");
+        assertSingleError(errors(section), "declares a 'policy' whose 'with.record' uses a"
+                + " section, partial or delimiter tag");
+        String delimiters = rest("", reading("id")).replace("record: \"{{id}}\"",
+                "record: \"{{=<% %>=}}<%id%>\"");
+        assertSingleError(errors(delimiters), "whose 'with.record' uses a section");
+    }
+
     /** A tool whose inputs come from its flow is left to the run-time refusal. */
     @Test
     void findErrorsShouldLeaveAToolWithARefToTheRunTime() throws Exception {

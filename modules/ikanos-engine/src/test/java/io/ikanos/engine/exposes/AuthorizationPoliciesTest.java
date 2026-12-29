@@ -189,6 +189,22 @@ class AuthorizationPoliciesTest {
         }
     }
 
+    /** A section or a delimiter change would render an absent input as text: refused. */
+    @Test
+    void absentInputShouldRefuseSectionsPartialsAndDelimiterChanges() {
+        for (String form : List.of("{{#ids}}{{.}},{{/ids}}", "{{^id}}*{{/id}}",
+                "{{ # ids}}x{{/ids}}", "{{=<% %>=}}<%id%>", "{{> part}}", "{{.}}")) {
+            AuthorizationPolicySpec policy = policy(Map.of("records", form));
+            assertEquals("records", AuthorizationPolicies.absentInput(policy,
+                    Map.of("ids", List.of("1"), "id", "1"), null), form);
+        }
+        Answering executor = new Answering("{\"allowed\":true}");
+        AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
+                policy(Map.of("records", "{{#ids}}{{.}},{{/ids}}")), Map.of(), executor, "x");
+        assertFalse(decision.allowed());
+        assertEquals(0, executor.seen.size());
+    }
+
     @Test
     void absentInputShouldCatchAMissingFieldOfAPresentInput() {
         AuthorizationPolicySpec policy = policy(Map.of("owner", "{{doc.owner}}"));
