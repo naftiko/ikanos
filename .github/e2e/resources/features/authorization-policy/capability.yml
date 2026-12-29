@@ -57,7 +57,6 @@ capability:
     address: "0.0.0.0"
     port: 3001
     namespace: ships-rest
-    description: "Ships, read only while active"
     resources:
       ships:
         path: "/ships/{{imo}}"
