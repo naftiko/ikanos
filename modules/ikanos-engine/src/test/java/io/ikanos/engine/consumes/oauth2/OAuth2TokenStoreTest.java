@@ -250,73 +250,310 @@ class OAuth2TokenStoreTest {
         assertEquals("refresh-1", endpoint.forms.get(1).getFirstValue("refresh_token"));
     }
 
-    @Test
-    void rotatedRefreshTokenShouldBeSentNextWhenTheStoreCouldNotKeepIt() throws Exception {
-        endpoint.answers.add(token("tok-1", 60, "refresh-1"));
-        endpoint.answers.add(token("tok-2", 60, "refresh-2"));
-        boolean[] failPuts = {false};
-        io.ikanos.durable.store.ClientStateStore flaky = new FlakyStore(stores.clients(), failPuts);
-        OAuth2TokenManager podA = new OAuth2TokenManager("crm", refreshGrant(), BINDINGS, null,
-                endpoint, clock).keepIn(ClientState.over(flaky, "crm", key, "pod-a",
-                        Duration.ZERO));
-        podA.token(CallerKey.SERVICE);
-        clock.advance(Duration.ofSeconds(60));
-        // refresh-1 to refresh-2: the store keeps refresh-1, already spent
-        failPuts[0] = true;
-        podA.token(CallerKey.SERVICE);
-        failPuts[0] = false;
-        clock.advance(Duration.ofSeconds(60));
+    /**
+     * An authorization server whose refresh tokens are good once: each request gets the next one,
+     * and a token already used counts as a reuse.
+     */
+    private final class RotatingEndpoint extends Restlet {
+        private final java.util.Set<String> used = new java.util.HashSet<>();
+        private String valid = "refresh-0";
+        private int requests;
+        private int reuses;
+        private Runnable meanwhile = () -> { };
 
-        podA.token(CallerKey.SERVICE);
-
-        assertEquals("refresh-2", endpoint.forms.get(2).getFirstValue("refresh_token"));
-        // Written again before the refresh: a restart sends the newest one too
-        OAuth2TokenManager restarted = replica("pod-a2", refreshGrant(), BINDINGS);
-        clock.advance(Duration.ofSeconds(3600));
-        restarted.token(CallerKey.SERVICE);
-        assertEquals("refresh-2", endpoint.forms.get(3).getFirstValue("refresh_token"));
+        @Override
+        public synchronized void handle(Request request, Response response) {
+            requests++;
+            String sent;
+            try {
+                sent = new Form(request.getEntity().getText()).getFirstValue("refresh_token");
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            if (!sent.equals(valid)) {
+                reuses += used.contains(sent) ? 1 : 0;
+                response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                response.setEntity("{\"error\":\"invalid_grant\"}", MediaType.APPLICATION_JSON);
+                return;
+            }
+            used.add(sent);
+            valid = "refresh-" + used.size();
+            meanwhile.run();
+            response.setStatus(Status.SUCCESS_OK);
+            response.setEntity(token("tok-" + used.size(), 60, valid),
+                    MediaType.APPLICATION_JSON);
+        }
     }
 
-    /** A client state store whose writes fail while asked to, as a database gone for a moment. */
-    private static final class FlakyStore implements io.ikanos.durable.store.ClientStateStore {
+    /** The store, answering nothing while {@link #down}, as a database that cannot be reached. */
+    private final class Database implements io.ikanos.durable.store.ClientStateStore {
+        private volatile boolean down;
 
-        private final io.ikanos.durable.store.ClientStateStore delegate;
-        private final boolean[] failPuts;
-
-        FlakyStore(io.ikanos.durable.store.ClientStateStore delegate, boolean[] failPuts) {
-            this.delegate = delegate;
-            this.failPuts = failPuts;
+        private io.ikanos.durable.store.ClientStateStore up() {
+            if (down) {
+                throw new IllegalStateException("unreachable");
+            }
+            return stores.clients();
         }
 
         @Override
         public java.util.Optional<io.ikanos.durable.store.ClientEntry> get(String namespace,
                 String key) {
-            return delegate.get(namespace, key);
+            return up().get(namespace, key);
         }
 
         @Override
         public long put(String namespace, String key, byte[] value, Duration ttl) {
-            if (failPuts[0] && key.startsWith("oauth2/refresh-token/")) {
-                throw new IllegalStateException("unreachable");
-            }
-            return delegate.put(namespace, key, value, ttl);
+            return up().put(namespace, key, value, ttl);
         }
 
         @Override
         public java.util.OptionalLong compareAndSet(String namespace, String key,
                 long expectedVersion, byte[] value, Duration ttl) {
-            return delegate.compareAndSet(namespace, key, expectedVersion, value, ttl);
+            return up().compareAndSet(namespace, key, expectedVersion, value, ttl);
         }
 
         @Override
         public boolean delete(String namespace, String key, long expectedVersion) {
-            return delegate.delete(namespace, key, expectedVersion);
+            return up().delete(namespace, key, expectedVersion);
         }
 
         @Override
         public int deleteExpired(int limit) {
-            return delegate.deleteExpired(limit);
+            return up().deleteExpired(limit);
         }
+    }
+
+    private final RotatingEndpoint server = new RotatingEndpoint();
+    private final Database database = new Database();
+
+    /** A replica of a distributed set, over {@link #database} and {@link #server}. */
+    private OAuth2TokenManager pod(String owner) {
+        return new OAuth2TokenManager("crm", refreshGrant(), BINDINGS, null, server, clock)
+                .keepIn(ClientState.over(database, "crm", key, owner, Duration.ZERO));
+    }
+
+    /** The only process of a store of its own, as under local. */
+    private OAuth2TokenManager alone(String owner) {
+        return new OAuth2TokenManager("crm", refreshGrant(), BINDINGS, null, server, clock)
+                .keepIn(ClientState.overOwn(database, "crm", key, owner, Duration.ZERO));
+    }
+
+    private static String send(OAuth2TokenManager manager) {
+        return manager.token(CallerKey.SERVICE);
+    }
+
+    private static void assertUnavailable(OAuth2TokenManager manager) {
+        assertThrows(TokenUnavailableException.class, () -> send(manager));
+    }
+
+    @Test
+    void replicasShouldNeverSendASpentRefreshTokenInAnOutageOfTheStore() {
+        OAuth2TokenManager podA = pod("pod-a");
+        OAuth2TokenManager podB = pod("pod-b");
+        // Each has refreshed, so each remembers a refresh token; only pod-b's is the current one
+        assertEquals("tok-1", send(podA));
+        clock.advance(Duration.ofSeconds(60));
+        assertEquals("tok-2", send(podB));
+        for (int outage = 0; outage < 3; outage++) {
+            clock.advance(Duration.ofSeconds(60));
+            int before = server.requests;
+            database.down = true;
+            assertUnavailable(podA);
+            assertUnavailable(podB);
+            assertEquals(before, server.requests, "neither can tell which token is current");
+            database.down = false;
+            String renewed = send(podA);
+            assertEquals(renewed, send(podB));
+        }
+        assertEquals(0, server.reuses);
+    }
+
+    @Test
+    void replicaShouldServeATokenReadFromTheStoreWhileTheStoreIsDown() {
+        OAuth2TokenManager podB = pod("pod-b");
+        assertEquals("tok-1", send(pod("pod-a")));
+        assertEquals("tok-1", send(podB));
+        database.down = true;
+        clock.advance(Duration.ofSeconds(10));
+
+        assertEquals("tok-1", send(podB));
+        // Inside the refresh margin too, until it expires
+        clock.advance(Duration.ofSeconds(45));
+        assertEquals("tok-1", send(podB));
+        clock.advance(Duration.ofSeconds(5));
+        assertUnavailable(podB);
+        assertEquals(1, server.requests);
+    }
+
+    @Test
+    void refusedTokenShouldNotBeRenewedNorServedWhileTheStoreIsDown() {
+        OAuth2TokenManager podA = pod("pod-a");
+        assertEquals("tok-1", send(podA));
+        database.down = true;
+
+        assertThrows(TokenUnavailableException.class,
+                () -> podA.renew(CallerKey.SERVICE, "tok-1"));
+        assertUnavailable(podA);
+        assertEquals(1, server.requests);
+        database.down = false;
+        assertEquals("tok-2", send(podA));
+    }
+
+    @Test
+    void clientCredentialsShouldGoOnWithoutTheStore() {
+        OAuth2TokenManager podA = new OAuth2TokenManager("crm", clientCredentials(), BINDINGS,
+                null, endpoint, clock).keepIn(ClientState.over(database, "crm", key, "pod-a"));
+        database.down = true;
+
+        assertEquals("tok-1", send(podA));
+        clock.advance(Duration.ofSeconds(3600));
+        assertEquals("tok-2", send(podA));
+    }
+
+    @Test
+    void rotatedRefreshTokenTheStoreCouldNotTakeShouldBeSavedBeforeAnyOtherRefresh()
+            throws Exception {
+        OAuth2TokenManager podA = pod("pod-a");
+        OAuth2TokenManager podB = pod("pod-b").waiting(Duration.ofSeconds(12),
+                Duration.ofSeconds(7));
+        send(podA);
+        send(podB);
+        clock.advance(Duration.ofSeconds(60));
+        // The store goes while the server rotates refresh-1 to refresh-2
+        server.meanwhile = () -> database.down = true;
+        assertEquals("tok-2", send(podA));
+        server.meanwhile = () -> { };
+        assertEquals("tok-2", send(podA), "the token itself is good");
+        clock.advance(Duration.ofSeconds(60));
+        assertUnavailable(podA);
+        assertEquals(2, server.requests, "no refresh with a token the store does not know");
+
+        database.down = false;
+        // Whichever comes first, pod-b waits for what pod-a got
+        assertEquals("tok-3", send(podB));
+        assertEquals("tok-3", send(podA));
+        assertEquals(0, server.reuses);
+    }
+
+    @Test
+    void replicaTakingOverShouldWaitForTheTokenTheOtherWasGetting() throws Exception {
+        OAuth2TokenManager podB = pod("pod-b").waiting(Duration.ofSeconds(1),
+                Duration.ofSeconds(20));
+        ClientState podA = ClientState.over(stores.clients(), "crm", key, "pod-a");
+        String entry = podB.storeKey("oauth2/refresh-token/");
+        // pod-a lost the lease after it sent refresh-0, which the server replaced
+        podA.write(entry, sending("pod-a", null), null);
+        server.used.add("refresh-0");
+        server.valid = "refresh-1";
+        CompletableFuture<String> waiting = CompletableFuture.supplyAsync(() -> send(podB));
+        Thread.sleep(500);
+        assertEquals(0, server.requests);
+        podA.write(entry, sending(null, "refresh-1"), null);
+
+        assertEquals("tok-2", waiting.get(10, TimeUnit.SECONDS));
+        assertEquals(0, server.reuses);
+    }
+
+    @Test
+    void replicaTakingOverFromADeadOneShouldGoOnAfterAWhile() {
+        OAuth2TokenManager podB = pod("pod-b").waiting(Duration.ofSeconds(1),
+                Duration.ofMillis(300));
+        ClientState.over(stores.clients(), "crm", key, "pod-a").write(
+                podB.storeKey("oauth2/refresh-token/"), sending("pod-a", null), null);
+
+        assertEquals("tok-1", send(podB));
+    }
+
+    private static tools.jackson.databind.JsonNode sending(String owner, String refreshToken) {
+        var node = io.ikanos.spec.util.IkanosMappers.json().createObjectNode();
+        try {
+            node.put("bound", java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                    .getInstance("SHA-256").digest("refresh-0".getBytes(StandardCharsets.UTF_8))));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        if (owner != null) {
+            node.put("sending", owner);
+        }
+        if (refreshToken != null) {
+            node.put("refreshToken", refreshToken);
+        }
+        return node;
+    }
+
+    @Test
+    void boundRefreshTokenShouldNeverBeStored() {
+        OAuth2TokenManager podA = replica("pod-a", refreshGrant(), BINDINGS);
+        // This server does not rotate: the stub answers no refresh_token
+        podA.token(CallerKey.SERVICE);
+
+        tools.jackson.databind.JsonNode entry = ClientState.over(stores.clients(), "crm", key,
+                "pod-b").readFresh(podA.storeKey("oauth2/refresh-token/")).orElseThrow().value();
+        assertFalse(entry.has("refreshToken"));
+        assertFalse(entry.has("sending"), "no one is sending it any more");
+    }
+
+    @Test
+    void olderRefreshTokenInTheStoreShouldNotReplaceTheOneThisReplicaHas() {
+        OAuth2TokenManager podA = pod("pod-a");
+        send(podA);
+        // A database restored from before the rotation
+        ClientState.over(stores.clients(), "crm", key, "pod-x").write(
+                podA.storeKey("oauth2/refresh-token/"), sending(null, "refresh-0"), null);
+        clock.advance(Duration.ofSeconds(60));
+
+        assertEquals("tok-2", send(podA));
+        assertEquals(0, server.reuses);
+    }
+
+    @Test
+    void singleProcessShouldNotStartFromTheBindWhenItCannotReadTheStore() {
+        send(alone("run-1"));
+        clock.advance(Duration.ofSeconds(60));
+        OAuth2TokenManager restarted = alone("run-2");
+        database.down = true;
+
+        assertUnavailable(restarted);
+        assertEquals(1, server.requests, "refresh-0 was spent by the run before");
+        database.down = false;
+        assertEquals("tok-2", send(restarted));
+        assertEquals(0, server.reuses);
+    }
+
+    @Test
+    void singleProcessShouldGoOnRefreshingWithoutTheStoreOnceItKnowsTheToken() throws Exception {
+        OAuth2TokenManager running = alone("run-1");
+        send(running);
+        database.down = true;
+        for (int i = 2; i < 5; i++) {
+            clock.advance(Duration.ofSeconds(60));
+            assertEquals("tok-" + i, send(running));
+        }
+        database.down = false;
+        // Saved in the background, with no call: a restart then sends the newest one
+        ClientState read = ClientState.over(stores.clients(), "crm", key, "reader");
+        String entry = running.storeKey("oauth2/refresh-token/");
+        for (int i = 0; i < 100 && !"refresh-4".equals(read.readFresh(entry).orElseThrow()
+                .value().path("refreshToken").asString()); i++) {
+            Thread.sleep(100);
+        }
+        clock.advance(Duration.ofSeconds(60));
+        assertEquals("tok-5", send(alone("run-2")));
+        assertEquals(0, server.reuses);
+    }
+
+    @Test
+    void callsQueuedBehindAWaitInVainShouldNotWaitInTurn() {
+        OAuth2TokenManager podB = pod("pod-b").waiting(Duration.ofSeconds(1),
+                Duration.ofSeconds(1));
+        stores.clients().put("crm", "lease:" + podB.storeKey("oauth2/refresh/"),
+                "pod-a".getBytes(StandardCharsets.UTF_8), Duration.ofMinutes(5));
+        assertUnavailable(podB);
+
+        long start = System.nanoTime();
+        assertUnavailable(podB);
+        assertTrue(System.nanoTime() - start < 500_000_000L);
     }
 
     @Test
@@ -351,7 +588,8 @@ class OAuth2TokenStoreTest {
 
     @Test
     void replicaShouldGiveUpWaitingWhenNoTokenComes() {
-        OAuth2TokenManager podB = replica("pod-b", clientCredentials(), BINDINGS);
+        OAuth2TokenManager podB = replica("pod-b", clientCredentials(), BINDINGS)
+                .waiting(Duration.ofSeconds(1), Duration.ofSeconds(1));
         String lease = "lease:" + podB.storeKey("oauth2/refresh/");
         stores.clients().put("crm", lease, "pod-a".getBytes(StandardCharsets.UTF_8),
                 Duration.ofMinutes(5));
