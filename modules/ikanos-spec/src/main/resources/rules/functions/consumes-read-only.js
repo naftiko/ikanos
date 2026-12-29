@@ -45,13 +45,12 @@ function checkConsumes(consumes, basePath, readOnly, results) {
     const namespace = typeof entry.from === "string" ? entry.as || entry.import : entry.namespace;
     readOnly.add(namespace);
     const where = "consumes '" + namespace + "' is readOnly: true, but ";
-    // Only these send HTTP requests of their own shape: the other types fix the method
-    const http = entry.type === "http" || entry.type === "oas";
-    if (http) {
-      checkInputs(entry.inputParameters, where + "the adapter", [...path, "inputParameters"], results);
-    }
+    // Every input of a contract-described entry is a header, with or without `in: header`
+    const contract = ["grpc", "graphql", "smithy"].includes(entry.type);
+    checkInputs(entry.inputParameters, where + "the adapter", [...path, "inputParameters"], results,
+      contract);
     const authentication = isObject(entry.authentication) ? entry.authentication : {};
-    if (http && authentication.type === "apikey"
+    if (entry.type !== "mcp" && authentication.type === "apikey"
         && String(authentication.placement).toLowerCase() !== "query"
         && overridesMethod(authentication.key)) {
       results.push({
@@ -113,15 +112,15 @@ function checkConsumes(consumes, basePath, readOnly, results) {
 }
 
 /** Header inputs, keyed by name (or, in the older form, a list whose items have one). */
-function checkInputs(inputs, where, path, results) {
+function checkInputs(inputs, where, path, results, onlyHeaders = false) {
   if (!inputs || typeof inputs !== "object") {
     return;
   }
   for (const [key, input] of Object.entries(inputs)) {
-    if (!isObject(input) || String(input.in).toLowerCase() !== "header") {
+    if (!isObject(input) || (!onlyHeaders && String(input.in).toLowerCase() !== "header")) {
       continue;
     }
-    const name = input.wireName || (Array.isArray(inputs) ? input.name : key);
+    const name = (!onlyHeaders && input.wireName) || (Array.isArray(inputs) ? input.name : key);
     if (overridesMethod(name)) {
       results.push({
         message: where + " sends the header '" + name + "', which can turn a read into a write.",

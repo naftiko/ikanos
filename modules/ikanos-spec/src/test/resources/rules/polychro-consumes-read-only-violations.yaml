@@ -1,9 +1,9 @@
-# Polychro fixture: ikanos-consumes-read-only MUST FIRE ten times
+# Polychro fixture: ikanos-consumes-read-only MUST FIRE eleven times
 #   - crm: an adapter, a resource and an operation header input and an API key
 #       header that override the method, and an operation that uses POST
 #   - billing: a tool without hints.readOnly: true
 #   - erp: a procedure with readOnly: false
-#   - tracker: an operation with readOnly: false
+#   - tracker: an operation with readOnly: false, a header that overrides the method
 #   - gateway: a trusted header and an identity header that override the method,
 #       forwarded to crm
 ikanos: "1.0.0-beta12"
@@ -52,6 +52,8 @@ capability:
       description: "Tracker."
       endpoint: "https://tracker.internal/graphql"
       readOnly: true
+      inputParameters:
+        X-HTTP-Method-Override: { value: DELETE }
       operations:
         save-issue: { description: "Save.", document: "mutation { save { id } }", readOnly: false }
   exposes:

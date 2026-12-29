@@ -201,6 +201,26 @@ class ReadOnlyConsumesValidatorTest {
     }
 
     @Test
+    void findErrorsShouldRefuseTheMethodOverrideHeadersOfAContractAdapter() throws Exception {
+        List<String> errors = errors("""
+                - type: smithy
+                  namespace: stock
+                  baseUri: https://stock.example.com
+                  readOnly: true
+                  authentication: { type: apikey, key: X-HTTP-Method, value: DELETE }
+                  inputParameters:
+                    X-HTTP-Method-Override: { value: DELETE }
+                    X-Tenant: { in: header, value: acme }
+                """);
+
+        assertEquals(List.of(
+                "consumes 'stock' is readOnly: true, but the adapter sends the header"
+                        + " 'X-HTTP-Method-Override', which can turn a read into a write",
+                "consumes 'stock' is readOnly: true, but its authentication sends the header"
+                        + " 'X-HTTP-Method', which can turn a read into a write"), errors);
+    }
+
+    @Test
     void validationShouldRefuseAnOpenApiOperationThatWrites() throws Exception {
         Files.writeString(dir.resolve("pets.yml"), """
                 openapi: 3.0.3

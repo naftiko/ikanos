@@ -1879,8 +1879,8 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void consumesReadOnlyRuleShouldFireForEveryDeclaredWrite() {
         LintResult result = lintFixture("rules/polychro-consumes-read-only-violations.yaml");
-        assertEquals(10, findings(result, "error  ikanos-consumes-read-only"),
-            "Expected ikanos-consumes-read-only on the method, the three header inputs, the API"
+        assertEquals(11, findings(result, "error  ikanos-consumes-read-only"),
+            "Expected ikanos-consumes-read-only on the method, the four header inputs, the API"
                 + " key header, the MCP tool, the SQL procedure, the GraphQL operation and the two forwards."
                 + System.lineSeparator() + result.output());
     }

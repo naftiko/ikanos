@@ -25,6 +25,7 @@ import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.ContractOperationSpec;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
+import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -144,6 +145,11 @@ public final class ReadOnlyConsumesValidator {
                 }
             }
         } else if (client instanceof ContractClientSpec contract) {
+            // Every input of these entries is a header, sent under its own name
+            for (InputParameterSpec input : contract.getInputParameters()) {
+                checkHeader(input.getName(), where + "the adapter", errors);
+            }
+            checkApiKey(contract.getAuthentication(), where, errors);
             for (ContractOperationSpec operation : contract.operations().values()) {
                 if (Boolean.FALSE.equals(operation.getReadOnly())) {
                     errors.add(where + "its operation '" + operation.getName()
@@ -156,11 +162,7 @@ public final class ReadOnlyConsumesValidator {
 
     private static void checkHttp(HttpClientSpec http, String where, List<String> errors) {
         checkInputs(http.getInputParameters(), where + "the adapter", errors);
-        if (http.getAuthentication() instanceof ApiKeyAuthenticationSpec apiKey
-                && !apiKey.isQueryPlacement() && overridesMethod(apiKey.getKey())) {
-            errors.add(where + "its authentication sends the header '" + apiKey.getKey()
-                    + "', which can turn a read into a write");
-        }
+        checkApiKey(http.getAuthentication(), where, errors);
         if (http.getResources() == null) {
             return;
         }
@@ -189,10 +191,24 @@ public final class ReadOnlyConsumesValidator {
         for (InputParameterSpec input : inputs) {
             String name = input.getWireName() != null && !input.getWireName().isBlank()
                     ? input.getWireName() : input.getName();
-            if ("header".equalsIgnoreCase(input.getIn()) && overridesMethod(name)) {
-                errors.add(where + " sends the header '" + name
-                        + "', which can turn a read into a write");
+            if ("header".equalsIgnoreCase(input.getIn())) {
+                checkHeader(name, where, errors);
             }
+        }
+    }
+
+    private static void checkApiKey(AuthenticationSpec authentication, String where,
+            List<String> errors) {
+        if (authentication instanceof ApiKeyAuthenticationSpec apiKey
+                && !apiKey.isQueryPlacement()) {
+            checkHeader(apiKey.getKey(), where + "its authentication", errors);
+        }
+    }
+
+    private static void checkHeader(String name, String where, List<String> errors) {
+        if (overridesMethod(name)) {
+            errors.add(where + " sends the header '" + name
+                    + "', which can turn a read into a write");
         }
     }
 
