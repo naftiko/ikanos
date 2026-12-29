@@ -9,6 +9,8 @@
 #     bare or with its namespace
 #   - ikanos-consumed-oauth2-loopback-discovery: allowLoopbackHttpDiscovery on a loopback
 #     MCP endpoint that discovers its token endpoint, with a loopback http:// issuer
+#   - ikanos-consumed-oauth2-login: grant authorizationCode with declared endpoints, and
+#     discovered from an MCP server with and without a declared client
 ikanos: "1.0.0-beta12"
 info:
   title: "Consumed oauth2 rules — compliant"
@@ -35,6 +37,9 @@ capability:
         PUBLIC_REFRESH_TOKEN: "public-refresh-token"
         ORDERS_CLIENT_ID: "orders-client-id"
         ORDERS_CLIENT_SECRET: "orders-client-secret"
+        CALENDAR_LOGIN: "calendar-login"
+        TICKETS_LOGIN: "tickets-login"
+        WIKI_LOGIN: "wiki-login"
   consumes:
     - type: http
       namespace: dataverse
@@ -169,6 +174,56 @@ capability:
       tools:
         test-tool:
           description: The harness tool
+          hints: { readOnly: true }
+    - type: http
+      namespace: calendar
+      description: "A user's sign-in, both endpoints declared."
+      baseUri: "https://calendar.example.com/api"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        authorizationEndpoint: "https://idp.example.com/authorize"
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "calendar-client"
+        login: "{{secrets.CALENDAR_LOGIN}}"
+        scopes: [ calendar.read, offline_access ]
+        authorizationRequestParameters:
+          prompt: consent
+      resources:
+        events:
+          path: "/events"
+          operations:
+            list-events:
+              method: GET
+    - type: mcp
+      namespace: tickets
+      description: "A user's sign-in, everything discovered."
+      endpoint: "https://tickets.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        login: "{{TICKETS_LOGIN}}"
+        clientMetadataUrl: "https://ikanos.example.com/client.json"
+        registration: none
+      tools:
+        get-ticket:
+          description: Retrieve one ticket
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: wiki
+      description: "A user's sign-in with a client registered beforehand."
+      endpoint: "https://wiki.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        clientId: "{{ORDERS_CLIENT_ID}}"
+        clientSecret: "{{ORDERS_CLIENT_SECRET}}"
+        login: "{{WIKI_LOGIN}}"
+      tools:
+        get-page:
+          description: Retrieve one page
           hints: { readOnly: true }
   exposes:
     - type: mcp

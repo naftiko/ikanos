@@ -1,0 +1,114 @@
+# Consumed servers a user signs in to — `grant: authorizationCode`.
+#
+# A running capability has no browser: its operator signs a user in once, beforehand,
+#
+#   ikanos auth login capability-oauth2-login.yml --namespace tickets
+#   ikanos auth login capability-oauth2-login.yml --namespace calendar
+#
+# and the command keeps the login (the authorization server, the client and the refresh
+# token) under the binds key that `login` names, in ./shared/oauth2-logins.yaml. That file
+# holds secrets: keep it out of the repository. The capability renews its access tokens
+# from it, and says which command to run when a login no longer holds.
+#
+# - `tickets` is a remote MCP server: its authorization server is found from the server's
+#   own metadata. With no `clientId`, the command uses the Client ID Metadata Document at
+#   `clientMetadataUrl` when the authorization server supports them (print the one to host
+#   there with `--print-client-metadata`), else registers a client. `registration: none`
+#   would keep it from registering one.
+# - `calendar` is an HTTP API: both endpoints, the client registered beforehand with the
+#   redirect address http://127.0.0.1:8971/callback, and its `issuer` are declared.
+#
+# Durability `local` keeps a refresh token that the authorization server replaces at each
+# use: without it, a restart needs a new login.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Support desk — OAuth sign-in example"
+  description: "Read tickets from a remote MCP server and events from a calendar API, both signed in to by a user."
+
+capability:
+  binds:
+    - namespace: "logins"
+      description: "What `ikanos auth login` obtained."
+      location: "file:///./shared/oauth2-logins.yaml"
+      keys:
+        TICKETS_LOGIN: "tickets-login"
+        CALENDAR_LOGIN: "calendar-login"
+    - namespace: "secrets"
+      description: "The key that seals what the durability store keeps."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        SEALING_KEY: "sealing-key"
+  consumes:
+    - type: "mcp"
+      namespace: "tickets"
+      description: "The ticketing vendor's remote MCP server."
+      endpoint: "https://tickets.vendor.example/mcp"
+      authentication:
+        type: "oauth2"
+        grant: "authorizationCode"
+        login: "{{logins.TICKETS_LOGIN}}"
+        clientMetadataUrl: "https://ikanos.example.com/oauth/client.json"
+      tools:
+        get-ticket:
+          description: "Retrieve one ticket."
+          hints:
+            readOnly: true
+            idempotent: true
+          inputParameters:
+            ticket-id:
+              required: true
+              description: "Ticket identifier."
+    - type: "http"
+      namespace: "calendar"
+      description: "The calendar API."
+      baseUri: "https://calendar.vendor.example/v1"
+      authentication:
+        type: "oauth2"
+        grant: "authorizationCode"
+        issuer: "https://login.vendor.example"
+        authorizationEndpoint: "https://login.vendor.example/oauth2/authorize"
+        tokenEndpoint: "https://login.vendor.example/oauth2/token"
+        clientId: "support-desk"
+        login: "{{logins.CALENDAR_LOGIN}}"
+        scopes: ["events.read", "offline_access"]
+      resources:
+        events:
+          path: "/events"
+          operations:
+            list-events:
+              method: "GET"
+  exposes:
+    - type: "mcp"
+      address: "localhost"
+      port: 3001
+      namespace: "support-desk"
+      description: "Read-only support desk tools."
+      tools:
+        get-ticket:
+          description: "Read the status, requester and conversation of a customer request."
+          hints:
+            readOnly: true
+            idempotent: true
+          inputParameters:
+            ticket-id:
+              required: true
+              description: "Ticket identifier."
+          call: "tickets.get-ticket"
+          with:
+            ticket-id: "support-desk.ticket-id"
+        list-events:
+          description: "List the calendar's events."
+          hints:
+            readOnly: true
+            idempotent: true
+          call: "calendar.list-events"
+    - type: "control"
+      address: "localhost"
+      port: 9090
+      durability:
+        mode: "local"
+        sealingKey: "{{secrets.SEALING_KEY}}"
+        store:
+          type: "h2"
+          path: "./data/support-desk"

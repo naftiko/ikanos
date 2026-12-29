@@ -11,15 +11,23 @@
  * - `client-authentication`: the fields each `clientAuthentication` method needs and refuses:
  *   `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no `privateKey`;
  *   `privateKeyJwt` needs `privateKey` and takes no `clientSecret`; `none` is for the
- *   `refreshToken` grant only and takes neither; with the method left out, exactly one of
- *   `clientSecret` and `privateKey` is given. The `refreshToken` field goes with the
+ *   `refreshToken` and `authorizationCode` grants only and takes neither; with the method left out,
+ *   exactly one of `clientSecret` and `privateKey` is given, or neither with `authorizationCode`.
+ *   The `refreshToken` field goes with the
  *   `refreshToken` grant and only with it.
  * - `reserved-parameters`: `tokenRequestParameters` never names a form field the grant or the client
- *   authentication sends itself, nor `resource` on a consumed MCP adapter (which has `resource`).
+ *   authentication sends itself, nor `resource` on a consumed MCP adapter (which has `resource`);
+ *   the same for `authorizationRequestParameters` and what `ikanos auth login` sends.
  * - `token-endpoint`: `tokenEndpoint` is required on every consumed adapter but MCP, which have no
  *   Protected Resource Metadata to discover it from, and `resource` is for a consumed MCP adapter
  *   only. A consumed MCP adapter that leaves `tokenEndpoint` out needs an `issuer`: the credentials
  *   belong to one authorization server, and the server's own metadata does not choose it.
+ * - `login`: the fields of the `authorizationCode` grant (#1336). It needs `login` and refuses the
+ *   others' `refreshToken`; the fields only `ikanos auth login` reads go with this grant.
+ *   `authorizationEndpoint` and `tokenEndpoint` are declared together, with a `clientId`; only a
+ *   consumed MCP adapter may leave them out, and may then leave out the `clientId` too, which
+ *   `clientMetadataUrl` and `registration` are for. A `clientId` belongs to one `issuer`, and a
+ *   `clientSecret`, `privateKey` or `clientAuthentication` to a declared `clientId`.
  * - `loopback-discovery`: `allowLoopbackHttpDiscovery` (#1337) is for a consumed MCP adapter that
  *   discovers its token endpoint (no `tokenEndpoint`) and whose `endpoint` is itself on the
  *   loopback interface (`localhost`, `127.0.0.0/8`, `[::1]`); an `http://` `issuer` needs the flag
@@ -38,6 +46,21 @@ const ADAPTER_LABELS = {
 const RESERVED_PARAMETERS = [
   "grant_type", "client_id", "client_secret", "client_assertion", "client_assertion_type",
   "scope", "refresh_token",
+];
+
+/** What the exchange of an authorization code sends too. */
+const RESERVED_CODE_PARAMETERS = ["code", "code_verifier", "redirect_uri"];
+
+/** What `ikanos auth login` puts in the authorization request itself, or must never be set. */
+const RESERVED_AUTHORIZATION_PARAMETERS = [
+  "response_type", "response_mode", "client_id", "client_secret", "redirect_uri", "scope", "state",
+  "code_challenge", "code_challenge_method", "request", "request_uri",
+];
+
+/** The fields only `grant: authorizationCode` takes. */
+const LOGIN_FIELDS = [
+  "login", "authorizationEndpoint", "clientMetadataUrl", "registration",
+  "authorizationRequestParameters",
 ];
 
 export default function consumedOAuth2(document, options) {
@@ -81,6 +104,8 @@ function checkAdapter(entry, authentication, path, check, bindings) {
       return checkReservedParameters(adapterType, authentication, path);
     case "token-endpoint":
       return checkTokenEndpoint(adapterType, authentication, path);
+    case "login":
+      return checkLogin(adapterType, authentication, path);
     case "loopback-discovery":
       return checkLoopbackDiscovery(adapterType, entry, authentication, path);
     case "binds-reference":
@@ -117,15 +142,16 @@ function checkClientAuthentication(authentication, path) {
         + "'privateKeyJwt'.", "clientSecret");
     }
   } else if (method === "none") {
-    if (authentication.grant !== "refreshToken") {
-      fail("'clientAuthentication: none' is for a public client using the 'refreshToken' grant.",
-        "clientAuthentication");
+    if (authentication.grant !== "refreshToken" && authentication.grant !== "authorizationCode") {
+      fail("'clientAuthentication: none' is for a public client using the 'refreshToken' or "
+        + "'authorizationCode' grant.", "clientAuthentication");
     }
     if (secret || key) {
       fail("'clientAuthentication: none' sends only the 'clientId': remove 'clientSecret' and "
         + "'privateKey'.");
     }
-  } else if (method === undefined && secret === key) {
+  } else if (method === undefined && secret === key
+      && (secret || authentication.grant !== "authorizationCode")) {
     fail("Give exactly one of 'clientSecret' and 'privateKey', or state "
       + "'clientAuthentication'.");
   }
@@ -140,16 +166,74 @@ function checkClientAuthentication(authentication, path) {
 }
 
 function checkReservedParameters(adapterType, authentication, path) {
-  const parameters = authentication.tokenRequestParameters;
+  const login = authentication.grant === "authorizationCode";
+  const resource = adapterType === "mcp" ? ["resource"] : [];
+  return [
+    ...reservedIn(authentication, "tokenRequestParameters", "the engine", path,
+      [...RESERVED_PARAMETERS, ...(login ? RESERVED_CODE_PARAMETERS : []), ...resource]),
+    ...reservedIn(authentication, "authorizationRequestParameters", "'ikanos auth login'", path,
+      [...RESERVED_AUTHORIZATION_PARAMETERS, ...resource]),
+  ];
+}
+
+function reservedIn(authentication, field, sender, path, reserved) {
+  const parameters = authentication[field];
   if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
     return [];
   }
-  const reserved = adapterType === "mcp" ? [...RESERVED_PARAMETERS, "resource"] : RESERVED_PARAMETERS;
   return Object.keys(parameters).filter((name) => reserved.includes(name)).map((name) => ({
-    message: "'tokenRequestParameters." + name + "' is sent by the engine itself"
+    message: "'" + field + "." + name + "' is sent by " + sender + " itself"
       + (name === "resource" ? " from the 'resource' field" : "") + ": remove it.",
-    path: [...path, "tokenRequestParameters", name],
+    path: [...path, field, name],
   }));
+}
+
+function checkLogin(adapterType, authentication, path) {
+  const results = [];
+  const fail = (message, field) => results.push({
+    message,
+    path: field ? [...path, field] : path,
+  });
+  if (authentication.grant !== "authorizationCode") {
+    LOGIN_FIELDS.filter((field) => has(authentication, field)).forEach((field) =>
+      fail("'" + field + "' goes with 'grant: authorizationCode'.", field));
+    return results;
+  }
+  if (!has(authentication, "login")) {
+    fail("'grant: authorizationCode' needs a 'login': the binds reference where "
+      + "'ikanos auth login' keeps what it obtained.");
+  }
+  const endpoint = has(authentication, "authorizationEndpoint");
+  const declared = endpoint || has(authentication, "tokenEndpoint") || adapterType !== "mcp";
+  if (declared) {
+    if (!endpoint) {
+      fail("'grant: authorizationCode' needs an 'authorizationEndpoint' beside 'tokenEndpoint'"
+        + (adapterType === "mcp" ? ", or neither, to have both discovered." : "."));
+    } else if (!has(authentication, "tokenEndpoint") && adapterType === "mcp") {
+      // Reported by the token-endpoint check on the other adapters
+      fail("'authorizationEndpoint' goes with a 'tokenEndpoint': declare both, or neither, to have "
+        + "both discovered.", "authorizationEndpoint");
+    }
+    if (!has(authentication, "clientId")) {
+      fail("'grant: authorizationCode' with declared endpoints needs a 'clientId': another way to "
+        + "get one needs the authorization server's metadata, which only a consumed MCP adapter "
+        + "discovers.");
+    }
+    ["clientMetadataUrl", "registration"].filter((field) => has(authentication, field))
+      .forEach((field) => fail("'" + field + "' is for a consumed MCP adapter that discovers its "
+        + "authorization server.", field));
+  }
+  if ((declared || has(authentication, "clientId")) && !has(authentication, "issuer")) {
+    fail("'grant: authorizationCode' needs an 'issuer' here: the authorization server the "
+      + "'clientId' belongs to, compared with the 'iss' of its answers.");
+  }
+  if (!has(authentication, "clientId")) {
+    ["clientSecret", "privateKey", "clientAuthentication"]
+      .filter((field) => has(authentication, field))
+      .forEach((field) => fail("'" + field + "' goes with a declared 'clientId': 'ikanos auth "
+        + "login' keeps the credentials of a client it registers in 'login'.", field));
+  }
+  return results;
 }
 
 function checkTokenEndpoint(adapterType, authentication, path) {
@@ -163,7 +247,7 @@ function checkTokenEndpoint(adapterType, authentication, path) {
         path,
       });
     }
-    if (has(authentication, "issuer")) {
+    if (has(authentication, "issuer") && authentication.grant !== "authorizationCode") {
       results.push({
         message: "'issuer' is for a consumed MCP adapter, which discovers its token endpoint.",
         path: [...path, "issuer"],
@@ -178,7 +262,9 @@ function checkTokenEndpoint(adapterType, authentication, path) {
     }
     return results;
   }
-  if (!has(authentication, "tokenEndpoint") && !has(authentication, "issuer")) {
+  // The login check says when the authorizationCode grant needs one
+  if (!has(authentication, "tokenEndpoint") && !has(authentication, "issuer")
+      && authentication.grant !== "authorizationCode") {
     return [{
       message: "A consumed MCP adapter that leaves 'tokenEndpoint' out needs an 'issuer': the "
         + "authorization server its credentials belong to.",
@@ -226,7 +312,8 @@ function checkLoopbackDiscovery(adapterType, entry, authentication, path) {
         path: [...path, "allowLoopbackHttpDiscovery"],
       });
     }
-  } else if (typeof issuer === "string" && /^http:\/\//i.test(issuer)) {
+  } else if (typeof issuer === "string" && /^http:\/\//i.test(issuer)
+      && !(authentication.grant === "authorizationCode" && has(authentication, "tokenEndpoint"))) {
     results.push({
       message: "An 'http://' 'issuer' needs 'allowLoopbackHttpDiscovery: true': discovery follows "
         + "https:// only otherwise.",
@@ -239,7 +326,7 @@ function checkLoopbackDiscovery(adapterType, entry, authentication, path) {
 const VARIABLE = /\{\{\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*\}\}/g;
 const BINDS_FIELDS = [
   "tokenEndpoint", "issuer", "clientId", "clientSecret", "privateKey", "refreshToken", "keyId",
-  "assertionAudience",
+  "assertionAudience", "authorizationEndpoint", "clientMetadataUrl", "login",
 ];
 
 function checkBindsReference(authentication, path, bindings) {
@@ -261,11 +348,12 @@ function checkBindsReference(authentication, path, bindings) {
     }
   };
   BINDS_FIELDS.forEach((field) => check(authentication[field], field));
-  const parameters = authentication.tokenRequestParameters;
-  if (parameters && typeof parameters === "object" && !Array.isArray(parameters)) {
-    Object.keys(parameters).forEach((name) => check(parameters[name],
-      "tokenRequestParameters." + name));
-  }
+  ["tokenRequestParameters", "authorizationRequestParameters"].forEach((field) => {
+    const parameters = authentication[field];
+    if (parameters && typeof parameters === "object" && !Array.isArray(parameters)) {
+      Object.keys(parameters).forEach((name) => check(parameters[name], field + "." + name));
+    }
+  });
   return results;
 }
 

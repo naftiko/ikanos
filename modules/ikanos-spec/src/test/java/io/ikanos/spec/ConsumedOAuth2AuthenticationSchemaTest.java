@@ -317,4 +317,85 @@ class ConsumedOAuth2AuthenticationSchemaTest {
         assertFalse(text.contains("NS_REFRESH_TOKEN"), text);
         assertTrue(text.contains("refreshToken"), text);
     }
+
+    /** Signed in for by a user, the client and both endpoints declared (#1336). */
+    private static final String AUTHORIZATION_CODE = """
+            type: oauth2
+            grant: authorizationCode
+            issuer: "https://idp.example.com"
+            authorizationEndpoint: "https://idp.example.com/authorize"
+            tokenEndpoint: "https://idp.example.com/token"
+            clientId: "crm-client"
+            login: "{{secrets.CRM_LOGIN}}"
+            authorizationRequestParameters:
+              prompt: consent
+            """;
+
+    /** The same on an MCP server, which names its authorization server itself. */
+    private static final String AUTHORIZATION_CODE_DISCOVERED = """
+            type: oauth2
+            grant: authorizationCode
+            login: "{{secrets.CRM_LOGIN}}"
+            clientMetadataUrl: "https://ikanos.example.com/client.json"
+            registration: none
+            """;
+
+    @Test
+    void schemaShouldAcceptAuthorizationCodeWithDeclaredOrDiscoveredEndpoints() throws Exception {
+        assertValid(http(AUTHORIZATION_CODE));
+        assertValid(mcp(AUTHORIZATION_CODE));
+        assertValid(mcp(AUTHORIZATION_CODE_DISCOVERED));
+    }
+
+    @Test
+    void referenceExampleShouldValidateAgainstSchema() throws Exception {
+        String resource = "schemas/examples/capability-oauth2-login.yml";
+        try (InputStream in = ConsumedOAuth2AuthenticationSchemaTest.class.getClassLoader()
+                .getResourceAsStream(resource)) {
+            assertValid(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void schemaShouldRequireAClientIdOnlyWithoutAuthorizationCode() throws Exception {
+        String withoutClient = SECRET_POST.replaceAll("(?m)^clientId:.*\\R", "");
+        assertInvalid(mcp(withoutClient));
+        assertValid(mcp(AUTHORIZATION_CODE_DISCOVERED));
+    }
+
+    @Test
+    void schemaShouldRefuseALoginThatIsNotExactlyOneBindsReference() throws Exception {
+        assertInvalid(http(AUTHORIZATION_CODE.replace("\"{{secrets.CRM_LOGIN}}\"",
+                "\"{\\\"refreshToken\\\": 1}\"")));
+        assertInvalid(http(AUTHORIZATION_CODE.replace("{{secrets.CRM_LOGIN}}",
+                "x{{secrets.CRM_LOGIN}}")));
+    }
+
+    @Test
+    void schemaShouldRefuseAnUnknownRegistration() throws Exception {
+        assertInvalid(mcp(AUTHORIZATION_CODE_DISCOVERED.replace("registration: none",
+                "registration: sometimes")));
+    }
+
+    @Test
+    void authorizationCodeShouldReadIntoTheConsumedSpecAsAPublicClient() throws Exception {
+        IkanosSpec spec = IkanosMappers.yaml().readValue(mcp(AUTHORIZATION_CODE_DISCOVERED),
+                IkanosSpec.class);
+        McpClientSpec client = (McpClientSpec) spec.getCapability().getConsumes().get(0);
+        ConsumedOAuth2AuthenticationSpec auth = assertInstanceOf(
+                ConsumedOAuth2AuthenticationSpec.class, client.getAuthentication());
+        assertTrue(auth.usesLogin());
+        assertEquals("{{secrets.CRM_LOGIN}}", auth.getLogin());
+        assertEquals("https://ikanos.example.com/client.json", auth.getClientMetadataUrl());
+        assertFalse(auth.allowsDynamicRegistration());
+        assertNull(auth.getClientId());
+        assertEquals("none", auth.effectiveClientAuthentication());
+        String written = IkanosMappers.yaml().writeValueAsString(auth);
+        assertFalse(written.contains("clientId"), "Nothing undeclared is written:\n" + written);
+    }
+
+    @Test
+    void dynamicRegistrationShouldBeAllowedUnlessRefused() {
+        assertTrue(new ConsumedOAuth2AuthenticationSpec().allowsDynamicRegistration());
+    }
 }
