@@ -83,12 +83,9 @@ public final class AuthorizationPolicies {
         return Boolean.TRUE.equals(ALLOWED.get());
     }
 
-    /** Marks the current HTTP response, if any, as the answer to a call a policy refused. */
-    public static void markRefused() {
-        Response http = Response.getCurrent();
-        if (http != null) {
-            http.getAttributes().put(REFUSED_ATTRIBUTE, Boolean.TRUE);
-        }
+    /** Marks an HTTP response as the answer to a call a policy refused. */
+    public static void markRefused(Response http) {
+        http.getAttributes().put(REFUSED_ATTRIBUTE, Boolean.TRUE);
     }
 
     /**

@@ -226,13 +226,12 @@ public class ToolsCallHandler extends McpCallHandler {
      * token lacks a scope, {@code -32600} "Forbidden", and {@code 403} on the HTTP response, without the
      * {@code insufficient_scope} challenge, since no other token would change the answer. The message never carries the policy's answer; it names the error
      * reference when the policy failed rather than refused. The MCP server answers a
-     * {@code -32600} error with {@code 400}, so the HTTP response is marked and the MCP
-     * endpoint's filter sets {@code 403} once the reply is written
+     * {@code -32600} error with {@code 400}, so the authorization interceptor marks the HTTP
+     * response and the MCP endpoint's filter sets {@code 403} once the reply is written
      * ({@link AuthorizationPolicies#applyRefusal}).
      */
     static HandlerResult forbidden(JsonNode idNode,
             AuthorizationPolicies.PolicyDeniedException denied) {
-        AuthorizationPolicies.markRefused();
         return new HandlerFailureResult(INVALID_REQUEST, buildJsonRpcError(idNode,
                 INVALID_REQUEST.getCode(), denied.getMessage()));
     }
