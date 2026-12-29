@@ -117,6 +117,20 @@ public class DeclaredResponseValidatorTest {
     }
 
     @Test
+    void findErrorsShouldNotCountADocumentedRangeAsASecondDefault() {
+        List<String> errors = DeclaredResponseValidator.findErrors(callOperation("""
+                "200":
+                  description: Accepted
+                "2XX":
+                  description: Any success
+                "404":
+                  when: "output == null"
+                """));
+
+        assertEquals(List.of(), errors);
+    }
+
+    @Test
     void findErrorsShouldReportAWhenThatIsNotValidCel() {
         List<String> errors = DeclaredResponseValidator.findErrors(callOperation("""
                 "422":

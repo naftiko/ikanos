@@ -1,6 +1,6 @@
 # Polychro fixture — declared REST response rules MUST NOT FIRE (#1546):
 #   - `POST /commands` selects 422 and 404 with `when`, has one default (200)
-#     and documents a 502 without `when`, body or headers
+#     and documents a 2XX range and a 502 without `when`, body or headers
 #   - `POST /created` sets `Location` on its 201 default, and `Retry-After` on
 #     a 503 with `when`
 #   - `GET /photos/{{id}}` answers binary content and selects nothing
@@ -48,6 +48,8 @@ capability:
               responses:
                 "200":
                   description: "Accepted."
+                "2XX":
+                  description: "Any success, documented only."
                 "422":
                   description: "A rule refused the command."
                   when: "output.ok == false"

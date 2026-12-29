@@ -88,7 +88,7 @@ function checkDefault(responses, path, where, results) {
     if (!isObject(response) || response.when !== undefined) {
       continue;
     }
-    if (isSuccess(code)) {
+    if (isSuccess(code) && /^[2-5][0-9]{2}$/.test(code)) {
       defaults.push(code);
     } else if (selects(response)) {
       results.push({

@@ -148,7 +148,8 @@ public final class DeclaredResponseValidator {
             String code = entry.getKey();
             String label = "Response '" + code + "' of " + where;
             boolean success = code.startsWith("2") || code.startsWith("3");
-            if (response.getWhen() == null && success) {
+            // A range key (2XX) only documents: it can never be the answer, so not a default
+            if (response.getWhen() == null && success && isConcrete(code)) {
                 defaults.add(code);
             }
             if (!response.selectsAnswer()) {
