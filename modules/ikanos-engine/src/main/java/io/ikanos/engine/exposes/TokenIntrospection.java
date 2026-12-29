@@ -43,6 +43,7 @@ import org.restlet.data.Status;
 import com.nimbusds.jwt.JWTClaimsSet;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.consumes.http.OAuth2IntrospectionSpec;
 
@@ -66,6 +67,9 @@ class TokenIntrospection {
 
     /** Tokens whose active answer is cached at most; a new token is not cached past it. */
     static final int MAX_CACHED_TOKENS = 10_000;
+
+    /** Longest introspection answer read, far above any real one; a longer one is unreadable. */
+    static final int MAX_ANSWER_CHARS = 64 * 1024;
 
     /** How often a failing introspection endpoint is logged at most, in milliseconds. */
     static final long WARNING_INTERVAL_MS = 30_000L;
@@ -176,12 +180,13 @@ class TokenIntrospection {
         try {
             Response response = client.handle(request);
             Status status = response.getStatus();
+            // Read, bounded, and released whatever the status, so the connection is not held
+            body = BoundedReader.readEntity(response.getEntity(), MAX_ANSWER_CHARS);
             if (!Status.SUCCESS_OK.equals(status)) {
                 // The token may still be valid: the request is refused, never let through, and
                 // the client is not told to drop its token
                 return unavailable("the introspection endpoint answered HTTP " + status.getCode());
             }
-            body = response.getEntity() != null ? response.getEntity().getText() : null;
         } catch (Exception e) {
             return unavailable("the introspection endpoint could not be reached ("
                     + e.getClass().getSimpleName() + ")");

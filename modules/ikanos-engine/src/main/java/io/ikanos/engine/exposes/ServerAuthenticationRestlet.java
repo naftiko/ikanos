@@ -171,6 +171,10 @@ public class ServerAuthenticationRestlet extends Restlet {
      * accept an empty one, and a partly empty one a guessable one (#856). Someone who wants no
      * credential removes the authentication block instead.
      *
+     * <p>An oauth2 authentication that validates tokens by introspection (#1444) must declare an
+     * {@code introspection} block whose {@code clientId}, {@code clientSecret} and, when declared,
+     * {@code endpoint} are not blank, and whose {@code cacheTtl} is an ISO 8601 duration.</p>
+     *
      * <p>A basic or digest password that is omitted stays an empty one, as decided in #699; a
      * declared one follows the same rule as the username.</p>
      *

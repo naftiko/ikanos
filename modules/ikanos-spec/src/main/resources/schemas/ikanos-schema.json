@@ -6125,7 +6125,7 @@
     },
     "AuthOAuth2Introspection": {
       "type": "object",
-      "description": "Token introspection (RFC 7662) for `tokenValidation: introspection`, needed with it and ignored otherwise (the `ikanos-oauth2-introspection` rule checks both). The engine sends each token it has not cached to the introspection endpoint with `POST`, authenticated with `clientId` and `clientSecret` in an HTTP Basic header (`client_secret_basic`, RFC 7662 §2.1).",
+      "description": "Token introspection (RFC 7662) for `tokenValidation: introspection`, needed with it and ignored otherwise (the `ikanos-oauth2-introspection` rule flags a missing block, `ikanos-oauth2-introspection-unused` an ignored one). The engine sends each token it has not cached to the introspection endpoint with `POST`, authenticated with `clientId` and `clientSecret` in an HTTP Basic header (`client_secret_basic`, RFC 7662 §2.1).",
       "properties": {
         "clientId": {
           "type": "string",
@@ -6139,7 +6139,7 @@
         "endpoint": {
           "type": "string",
           "format": "uri",
-          "description": "Introspection endpoint. When left out, the engine takes the `introspection_endpoint` of the authorization server metadata (RFC 8414), discovered from `authorizationServerUri` as the `jwks_uri` is (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`). The token and the client secret are sent to it, so it must use `https://` (`ikanos-oauth2-introspection-endpoint-https`)."
+          "description": "Introspection endpoint. When left out, the engine takes the `introspection_endpoint` of the authorization server metadata (RFC 8414), discovered from `authorizationServerUri` as the `jwks_uri` is (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`), and uses a discovered one only over HTTPS, on localhost, or on the authorization server's own origin. The token and the client secret are sent to it, so it must use `https://` (`ikanos-oauth2-introspection-endpoint-https`)."
         },
         "cacheTtl": {
           "$ref": "#/$defs/IsoDuration",

@@ -759,6 +759,39 @@ class OAuth2AuthenticationRestletTest {
         assertEquals(2, fetched.size(), fetched.toString());
     }
 
+    @Test
+    void discoveredIntrospectionEndpointShouldBeSecureOrOnTheAuthorizationServerOrigin() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers(activeAnswerJson()));
+
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "https://other.example.com/introspect"));
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://localhost:8080/introspect"));
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "https://auth.example.com/oauth2/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://evil.example.com/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint("not a uri"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(" "));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(null));
+    }
+
+    @Test
+    void discoveredPlainHttpEndpointShouldBeAcceptedOnTheAuthorizationServerOrigin() {
+        OAuth2AuthenticationSpec spec = introspectionSpec(null);
+        spec.setAuthorizationServerUri("http://idp.internal:8080/realms/demo");
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(spec,
+                new TrackingRestlet(), Map.of(), null, answers(activeAnswerJson()));
+
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://idp.internal:8080/realms/demo/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://idp.internal:9090/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://user@idp.internal:8080/introspect"));
+    }
+
     private static String activeAnswerJson() {
         return "{\"active\":true,\"iss\":\"https://auth.example.com\","
                 + "\"aud\":\"https://mcp.example.com/mcp\"}";

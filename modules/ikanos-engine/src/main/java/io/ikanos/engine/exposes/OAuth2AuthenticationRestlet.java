@@ -44,6 +44,7 @@ import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import io.ikanos.engine.util.SecureUris;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -489,6 +490,35 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         }
     }
 
+    /**
+     * Whether a discovered {@code introspection_endpoint} may receive the tokens and the client
+     * secret: {@code https://}, {@code http://} on the loopback interface, or on the same origin
+     * (scheme, host and port) as {@code authorizationServerUri}, which the capability declares.
+     * Any other {@code http://} URL would send them in clear text to a host the metadata chose.
+     */
+    boolean acceptsDiscoveredIntrospectionEndpoint(String endpoint) {
+        if (endpoint == null || endpoint.isBlank()) {
+            return false;
+        }
+        if (SecureUris.isHttpsOrLoopback(endpoint)) {
+            return true;
+        }
+        if (spec.getAuthorizationServerUri() == null) {
+            return false;
+        }
+        try {
+            java.net.URI candidate = new java.net.URI(endpoint);
+            java.net.URI issuer = new java.net.URI(spec.getAuthorizationServerUri());
+            return candidate.getScheme() != null
+                    && candidate.getScheme().equalsIgnoreCase(issuer.getScheme())
+                    && candidate.getRawAuthority() != null
+                    && candidate.getRawAuthority().equalsIgnoreCase(issuer.getRawAuthority())
+                    && candidate.getRawUserInfo() == null;
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
     /** The declared introspection endpoint, else the discovered one, or {@code null}. */
     String introspectionEndpoint() {
         return declaredIntrospectionEndpoint != null ? declaredIntrospectionEndpoint
@@ -516,8 +546,16 @@ public class OAuth2AuthenticationRestlet extends Restlet {
                     discoveredJwksUri = metadata.get("jwks_uri").asString();
                 }
                 if (metadata.hasNonNull("introspection_endpoint")) {
-                    discoveredIntrospectionEndpoint =
-                            metadata.get("introspection_endpoint").asString();
+                    String endpoint = metadata.get("introspection_endpoint").asString();
+                    if (acceptsDiscoveredIntrospectionEndpoint(endpoint)) {
+                        discoveredIntrospectionEndpoint = endpoint;
+                    } else {
+                        Context.getCurrentLogger().log(Level.WARNING,
+                                "Ignoring the introspection_endpoint of {0}: it is neither"
+                                        + " https://, on the loopback interface, nor on the"
+                                        + " authorization server's own origin",
+                                baseUri);
+                    }
                 }
             } catch (JacksonException e) {
                 Context.getCurrentLogger().log(Level.WARNING, "Failed to parse AS metadata", e);

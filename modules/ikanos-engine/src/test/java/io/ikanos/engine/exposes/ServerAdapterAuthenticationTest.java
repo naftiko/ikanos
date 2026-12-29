@@ -227,6 +227,59 @@ class ServerAdapterAuthenticationTest {
     }
 
     @Test
+    void oauth2IntrospectionWithoutBlockShouldBeRefusedAtStartup() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
+            ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "https://auth.example.com"
+                            resource: "https://api.example.com"
+                            tokenValidation: "introspection"
+                    """);
+            adapter.buildServerChain(new Router());
+        });
+
+        assertTrue(e.getMessage().contains("'introspection' block"), e.getMessage());
+    }
+
+    @Test
+    void oauth2IntrospectionWithBlankEndpointShouldBeRefusedAtStartup() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
+            ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "https://auth.example.com"
+                            resource: "https://api.example.com"
+                            tokenValidation: "introspection"
+                            introspection:
+                              clientId: "ikanos-rs"
+                              clientSecret: "{{API_KEY}}"
+                              endpoint: " "
+                    """);
+            adapter.buildServerChain(new Router());
+        });
+
+        assertTrue(e.getMessage().contains("introspection endpoint"), e.getMessage());
+    }
+
+    @Test
+    void oauth2IntrospectionWithBoundCredentialsShouldStart() throws Exception {
+        ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "https://auth.example.com"
+                        resource: "https://api.example.com"
+                        tokenValidation: "introspection"
+                        introspection:
+                          clientId: "ikanos-rs"
+                          clientSecret: "{{API_KEY}}"
+                """);
+
+        assertEquals(OAuth2AuthenticationRestlet.class,
+                adapter.buildServerChain(new Router()).getClass());
+    }
+
+    @Test
     void serverSpecShouldDeserializeAuthentication() throws Exception {
         String authBlock = """
                       authentication:
