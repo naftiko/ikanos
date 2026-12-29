@@ -167,4 +167,15 @@ class ResponseSelectionTest {
         assertNull(ResponseSelection.scalar(json.valueToTree(Map.of("a", 1))));
         assertNull(ResponseSelection.scalar(NullNode.getInstance()));
     }
+    @Test
+    void readJsonShouldReadOnlyOneCompleteJsonValueAsJson() {
+        assertEquals("2 rows deleted", ResourceRestlet.readJson("2 rows deleted").asString());
+        assertTrue(ResourceRestlet.readJson("2 rows deleted").isString());
+        assertTrue(ResourceRestlet.readJson("null pointer").isString());
+        assertTrue(ResourceRestlet.readJson("{\"ok\":false} trailing").isString());
+        assertTrue(ResourceRestlet.readJson("").isString());
+        assertTrue(ResourceRestlet.readJson("null").isNull());
+        assertEquals(2, ResourceRestlet.readJson(" 2 ").asInt());
+        assertFalse(ResourceRestlet.readJson("{\"ok\":false}").path("ok").asBoolean(true));
+    }
 }

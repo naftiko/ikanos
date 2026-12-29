@@ -65,7 +65,9 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.node.NullNode;
 import java.io.IOException;
 import java.net.URLDecoder;
@@ -96,6 +98,10 @@ public class ResourceRestlet extends Restlet {
      * Jackson 3 mapper cannot change once built (#919).
      */
     private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    /** Reads a text as JSON only when the whole text is one JSON value. */
+    private static final ObjectReader STRICT_JSON =
+            MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final Capability capability;
     private final RestServerSpec serverSpec;
@@ -1029,13 +1035,23 @@ public class ResourceRestlet extends Restlet {
         }
     }
 
-    /** A JSON text as a tree, or as a string when it is not JSON. */
-    private static JsonNode readJson(String text) {
-        try {
-            return MAPPER.readTree(text);
-        } catch (RuntimeException e) {
-            return MAPPER.getNodeFactory().stringNode(text);
+    /**
+     * A JSON text as a tree, or as a string when it is not one complete JSON value: text such as
+     * {@code 2 rows deleted} is that string, never the number {@code 2}.
+     */
+    static JsonNode readJson(String text) {
+        if (text == null) {
+            return null;
         }
+        try {
+            JsonNode tree = STRICT_JSON.readTree(text);
+            if (tree != null && !tree.isMissingNode()) {
+                return tree;
+            }
+        } catch (RuntimeException e) {
+            // Not one JSON value: read as text below
+        }
+        return MAPPER.getNodeFactory().stringNode(text);
     }
 
     /**
