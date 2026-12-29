@@ -38,6 +38,9 @@ public class ServeCommandTest {
 
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(2);
 
+    /** How long the control server gets to become ready; a loaded CI runner can take over 5 s. */
+    private static final Duration READY_BUDGET = Duration.ofSeconds(15);
+
     @TempDir
     Path tempDir;
 
@@ -130,7 +133,8 @@ public class ServeCommandTest {
 
     private void waitUntilReady(HttpClient httpClient, int port) throws Exception {
         Throwable lastFailure = null;
-        for (int attempt = 0; attempt < 50; attempt++) {
+        long deadline = System.nanoTime() + READY_BUDGET.toNanos();
+        while (System.nanoTime() < deadline) {
             try {
                 HttpResponse<String> response = httpClient.send(readyRequest(port),
                         HttpResponse.BodyHandlers.ofString());
@@ -146,7 +150,8 @@ public class ServeCommandTest {
         }
 
         assertNotNull(lastFailure, "Server should become ready or expose the last failure");
-        throw new AssertionError("Control server did not become ready", lastFailure);
+        throw new AssertionError("Control server did not become ready within " + READY_BUDGET,
+                lastFailure);
     }
 
     private void waitUntilStopped(HttpClient httpClient, int port) throws Exception {
