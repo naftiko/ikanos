@@ -78,6 +78,17 @@ final class SqlRowDocument {
      * @throws SqlClientException when a column has a type the document cannot carry
      */
     static ObjectNode read(ResultSet resultSet) throws SQLException {
+        return read(resultSet, 0);
+    }
+
+    /**
+     * Read at most {@code maxRows} rows of a result set into a new document; every row when
+     * {@code maxRows} is {@code 0} or less.
+     *
+     * @throws SQLException when the driver fails
+     * @throws SqlClientException when a column has a type the document cannot carry
+     */
+    static ObjectNode read(ResultSet resultSet, int maxRows) throws SQLException {
         ObjectNode document = NODES.objectNode();
         ArrayNode rows = document.putArray(ROWS);
         ResultSetMetaData meta = resultSet.getMetaData();
@@ -91,7 +102,7 @@ final class SqlRowDocument {
                         + "' appears twice in the result; give each column its own alias");
             }
         }
-        while (resultSet.next()) {
+        while ((maxRows <= 0 || rows.size() < maxRows) && resultSet.next()) {
             ObjectNode row = rows.addObject();
             for (int c = 1; c <= columns; c++) {
                 row.set(labels[c - 1], column(resultSet, meta, c, labels[c - 1]));

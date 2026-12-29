@@ -92,6 +92,14 @@ capability:
           statement: select a$$tag$column from events where id = {{id}}
           inputParameters:
             id: { type: string }
+        # A write may declare one row when it returns it.
+        close-order:
+          description: Closes one order and returns it.
+          readOnly: false
+          rows: one
+          statement: update orders set status = 'CLOSED' where id = {{id}} returning id, status
+          inputParameters:
+            id: { type: string }
     # An Oracle URL reads q'[...]' as a literal.
     - type: sql
       namespace: fin

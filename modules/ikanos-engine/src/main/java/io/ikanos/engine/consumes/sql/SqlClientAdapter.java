@@ -555,10 +555,6 @@ public class SqlClientAdapter extends ClientAdapter {
             if (procedure.spec().getFetchSize() != null) {
                 statement.setFetchSize(procedure.spec().getFetchSize());
             }
-            if (declaresAtMostOneRow(procedure)) {
-                // Two rows are enough to break the declared count: read no further
-                statement.setMaxRows(2);
-            }
             for (SqlBind bind : binds) {
                 bind.bind(statement);
             }
@@ -568,7 +564,11 @@ public class SqlClientAdapter extends ClientAdapter {
             ObjectNode document;
             if (firstResultSet(statement)) {
                 try (ResultSet rows = statement.getResultSet()) {
-                    document = SqlRowDocument.read(rows);
+                    // Two rows are enough to break a count of one: read no further. Not
+                    // Statement.setMaxRows, which SQL Server applies as SET ROWCOUNT to every
+                    // statement of a stored procedure
+                    document = SqlRowDocument.read(rows,
+                            declaresAtMostOneRow(procedure) ? 2 : 0);
                 }
             } else {
                 document = SqlRowDocument.empty();
