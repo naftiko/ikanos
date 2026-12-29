@@ -951,6 +951,7 @@ public class SqlClientAdapter extends ClientAdapter {
      */
     static String checkStored(DatabaseMetaData catalog, Procedure procedure, String system,
             boolean untypedStrings) {
+        boolean proceduresOnly = !"postgresql".equals(system) || majorVersion(catalog) >= 11;
         String[] parts = procedure.spec().getStoredProcedure().trim().split("\\.");
         String name = parts[parts.length - 1];
         boolean oracle = "oracle".equals(system);
@@ -987,8 +988,9 @@ public class SqlClientAdapter extends ClientAdapter {
                     try (ResultSet found = catalog.getProcedures(inDatabase, inSchema, pattern)) {
                         listed = found.next();
                     }
-                    // since PostgreSQL 11, pgjdbc lists only procedures here, not functions
-                    boolean procedureListed = listed;
+                    // from PostgreSQL 11, pgjdbc lists only procedures here, not functions;
+                    // before, it lists functions, and there are no procedures
+                    boolean procedureListed = listed && proceduresOnly;
                     if (!listed && functions) {
                         try (ResultSet found = catalog.getFunctions(inDatabase, inSchema,
                                 pattern)) {
@@ -1007,6 +1009,15 @@ public class SqlClientAdapter extends ClientAdapter {
             return "could not be looked up (SQLState " + e.getSQLState() + ")";
         }
         return "names a stored procedure that the database does not list";
+    }
+
+    /** @return the database's major version, or {@link Integer#MAX_VALUE} when unknown */
+    static int majorVersion(DatabaseMetaData catalog) {
+        try {
+            return catalog.getDatabaseMajorVersion();
+        } catch (SQLException | RuntimeException | AbstractMethodError unknown) {
+            return Integer.MAX_VALUE;
+        }
     }
 
     /**

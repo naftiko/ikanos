@@ -341,6 +341,45 @@ class SqlDiscoveryTest {
     }
 
     @Test
+    void checkStoredShouldTakeEveryRoutineAsAFunctionBeforePostgres11() throws Exception {
+        // before PostgreSQL 11, pgjdbc's getProcedures lists functions: open_orders(text)
+        // RETURNS refcursor fills its out position from the returned cursor
+        SqlClientAdapter.Procedure openOrders = SqlClientAdapter.buildProcedures(spec(url,
+                "verify", """
+                open-orders:
+                  description: Open orders.
+                  storedProcedure: open_orders
+                  readOnly: true
+                  inputParameters:
+                    status: { type: string, position: 1 }
+                  outParameters:
+                    orders: { position: 2, sqlType: OTHER }
+                """), SqlStatement.Dialect.STANDARD).get("open-orders");
+        ResultSet listed = org.mockito.Mockito.mock(ResultSet.class);
+        org.mockito.Mockito.when(listed.next()).thenReturn(true);
+        ResultSet columns = org.mockito.Mockito.mock(ResultSet.class);
+        org.mockito.Mockito.when(columns.next()).thenReturn(true, true, false);
+        org.mockito.Mockito.when(columns.getString("PROCEDURE_SCHEM")).thenReturn("public");
+        org.mockito.Mockito.when(columns.getString("PROCEDURE_NAME")).thenReturn("open_orders");
+        org.mockito.Mockito.when(columns.getString("SPECIFIC_NAME")).thenReturn("open_orders_1");
+        org.mockito.Mockito.when(columns.getInt("COLUMN_TYPE")).thenReturn(
+                DatabaseMetaData.procedureColumnReturn, DatabaseMetaData.procedureColumnIn);
+        org.mockito.Mockito.when(columns.getInt("DATA_TYPE")).thenReturn(
+                java.sql.Types.OTHER, java.sql.Types.VARCHAR);
+        org.mockito.Mockito.when(columns.getString("TYPE_NAME")).thenReturn("refcursor", "text");
+        org.mockito.Mockito.when(columns.getInt("ORDINAL_POSITION")).thenReturn(0, 1);
+        DatabaseMetaData catalog = org.mockito.Mockito.mock(DatabaseMetaData.class);
+        org.mockito.Mockito.when(catalog.getDatabaseMajorVersion()).thenReturn(10);
+        org.mockito.Mockito.when(catalog.getSearchStringEscape()).thenReturn("\\");
+        org.mockito.Mockito.when(catalog.getProcedures(null, null, "open\\_orders"))
+                .thenReturn(listed);
+        org.mockito.Mockito.when(catalog.getProcedureColumns(null, null, "open\\_orders", "%"))
+                .thenReturn(columns);
+
+        assertNull(SqlClientAdapter.checkStored(catalog, openOrders, "postgresql", false));
+    }
+
+    @Test
     void checkStatementShouldNotNeedParameterMetadata() throws Exception {
         adapter = new SqlClientAdapter(null, spec(url, "verify", VALID));
         PreparedStatement statement = (PreparedStatement) Proxy.newProxyInstance(

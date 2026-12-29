@@ -63,6 +63,10 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                     + " open c for select status; return c; end $$");
             ddl.execute("create procedure bump(in a int, inout b int) language plpgsql"
                     + " as $$ begin b := a + b; end $$");
+            ddl.execute("create procedure course_total(in course varchar, out total int)"
+                    + " language plpgsql as $$ begin total := length(course); end $$");
+            ddl.execute("create function course_length(out total int, course varchar)"
+                    + " language sql as $$ select length(course) $$");
             ddl.execute("create function split_first(out head text, whole text)"
                     + " language sql as $$ select split_part(whole, ' ', 1) $$");
             ddl.execute("create function today_count() returns int language sql"
@@ -256,8 +260,30 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
     }
 
     @Test
-    void startShouldCountTheOutArgumentsOfAProcedure() {
-        // a CALL passes a procedure's OUT arguments, so the INOUT position is bound
+    void startShouldCountTheOutArgumentOfAProcedure() {
+        // a CALL passes a procedure's OUT argument: binding a value there makes two inputs,
+        // which only pass when the OUT argument counts
+        assertDoesNotThrow(() -> start("course_total", "&escapeSyntaxCallMode=callIfNoReturn",
+                """
+                inputParameters:
+                  course: { type: string, position: 1 }
+                  total: { type: integer, position: 2 }
+                outParameters:
+                  total: { position: 2, sqlType: INTEGER }
+                """));
+    }
+
+    @Test
+    void startShouldMatchAnInputPastAFunctionOutArgumentByRank() {
+        // PostgreSQL leaves the OUT argument out: the one input fills course, not total
+        assertDoesNotThrow(() -> start("course_length", "", """
+                inputParameters:
+                  course: { type: string, position: 1 }
+                """));
+    }
+
+    @Test
+    void startShouldPassAnInoutArgumentOfAProcedure() {
         assertDoesNotThrow(() -> start("bump", "&escapeSyntaxCallMode=callIfNoReturn", """
                 inputParameters:
                   a: { type: integer, position: 1 }

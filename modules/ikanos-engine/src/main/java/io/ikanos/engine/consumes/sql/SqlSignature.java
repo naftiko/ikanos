@@ -58,16 +58,17 @@ import io.ikanos.spec.InputParameterSpec;
  *
  * <p>Everywhere, a procedure that declares more positions than the database lists parameters
  * fails: the call would pass too many arguments, unless the last one is an array or a type the
- * driver cannot describe, which may be {@code VARIADIC}. For a PostgreSQL function (one that
- * {@code getProcedures} does not list: since PostgreSQL 11, pgjdbc lists only procedures there),
- * which PostgreSQL picks leaving its {@code OUT} arguments out (pgjdbc sends an
- * {@code OUT}-only position as {@code void}, and fills it from the result, such as a returned
- * {@code refcursor}), the inputs are counted against the parameters that are not {@code OUT},
- * and compared with them in order. A {@code CALL} to a procedure passes its {@code OUT}
- * arguments, so they count there. Fewer is accepted, as trailing parameters may have defaults. Overloads are signatures
- * with the same name: one that matches is enough, and when none does the failure describes
- * each. A database that lists no rows for the procedure's parameters, nor a return value, gets
- * a warning, not a failure.</p>
+ * driver cannot describe, which may be {@code VARIADIC}. Fewer is accepted, as trailing
+ * parameters may have defaults. For a PostgreSQL function (one that {@code getProcedures} does
+ * not list: from PostgreSQL 11, pgjdbc lists only procedures there; before, every routine is
+ * taken as a function), which PostgreSQL picks leaving its {@code OUT} arguments out (pgjdbc
+ * sends an {@code OUT}-only position as {@code void}, and fills it from the result, such as a
+ * returned {@code refcursor}), the inputs are counted against the parameters that are not
+ * {@code OUT}, and compared with them in order. A {@code CALL} to a procedure passes its
+ * {@code OUT} arguments, so they count there. Overloads are signatures with the same name: one
+ * that matches is enough, and when none does the failure describes each. A database that lists
+ * no rows for the procedure's parameters, nor a return value, gets a warning, not a
+ * failure.</p>
  */
 final class SqlSignature {
 
