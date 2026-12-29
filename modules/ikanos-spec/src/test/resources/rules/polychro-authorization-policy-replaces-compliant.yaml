@@ -1,6 +1,7 @@
 # Spectral fixture — ikanos-authorization-policy-replaces-scopes MUST NOT FIRE (issue #1068).
 #
-# Each block that sets a policy repeats the scopes or claims of the block it replaces.
+# Each block that sets a policy repeats the scopes or claims of the block it replaces, except
+# tool 'browse-records', an anonymous one, which cannot list them.
 ikanos: "1.0.0-beta12"
 
 info:
@@ -101,6 +102,7 @@ capability:
         type: "oauth2"
         authorizationServerUri: "https://idp.example.org/realms/app"
         resource: "https://app.example.org/mcp"
+        required: false
       authorization:
         claims:
           role: ["clerk"]
@@ -114,5 +116,15 @@ capability:
               call: "entitlements.can-read"
               with:
                 user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          ref: "records.read-record"
+        browse-records:
+          description: "Lists the public records of the registry for any caller."
+          authorization:
+            access: "anonymous"
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "guest"
               allow: "$.allowed == true"
           ref: "records.read-record"

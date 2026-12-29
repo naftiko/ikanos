@@ -53,7 +53,8 @@
  *   REST resource (forwarded or not) or operation or an MCP tool, while the nearest broader
  *   `authorization` (the resource's, else the adapter's) requires scopes or claims. The nearest
  *   block replaces the broader one whole, so the call no longer requires them (#1068). The scopes
- *   listed in `authentication.scopes` are not counted: no call requires them.
+ *   listed in `authentication.scopes` are not counted: no call requires them, nor is a block with
+ *   `access: anonymous`, which cannot list scopes or claims.
  *
  * Resources, operations and tools are read as maps keyed by name, or as lists of named entries.
  */
@@ -617,8 +618,9 @@ function checkPolicyReplaces(adapter, adapterPath) {
   const blockOf = (owner) => (owner && owner.authorization
     && typeof owner.authorization === "object" ? owner.authorization : null);
   const check = (where, block, path, broaderWhere, broader) => {
-    if (!block || !block.policy || requiresClaims(block) || !broader
-        || !requiresClaims(broader)) {
+    // An anonymous block cannot repeat scopes or claims: dropping them is its point
+    if (!block || !block.policy || requiresClaims(block) || block.access === "anonymous"
+        || !broader || !requiresClaims(broader)) {
       return;
     }
     const dropped = [];
