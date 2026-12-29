@@ -22,7 +22,7 @@ jobs:
           app-id: ${{ secrets.APP_SYNC_IKANOS_VERSION_ID }}
           private-key: ${{ secrets.APP_SYNC_IKANOS_VERSION_PRIVATE_KEY }}
           owner: naftiko
-          repositories: warden
+          repositories: warden-backstage-integration
                 
       - name: Checkout ikanos
         uses: actions/checkout@v7
@@ -37,7 +37,7 @@ jobs:
       - name: Checkout warden
         uses: actions/checkout@v7
         with:
-          repository: naftiko/warden
+          repository: naftiko/warden-backstage-integration
           token: ${{ steps.app-token.outputs.token }}
           path: warden
 

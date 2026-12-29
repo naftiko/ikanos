@@ -39,8 +39,8 @@ RUN apk upgrade --no-cache
 
 LABEL org.opencontainers.image.title="Ikanos" \
       org.opencontainers.image.description="Ikanos Capability Engine." \
-      org.opencontainers.image.url="https://github.com/naftiko/ikanos" \
-      org.opencontainers.image.source="https://github.com/naftiko/ikanos" \
+      org.opencontainers.image.url="https://github.com/naftiko/ikanos-mcp-framework" \
+      org.opencontainers.image.source="https://github.com/naftiko/ikanos-mcp-framework" \
       org.opencontainers.image.licenses="Apache-2.0"
 WORKDIR /app
 

@@ -13,19 +13,19 @@
 # Ikanos CLI installer for Windows.
 #
 # Usage (run in PowerShell):
-#   irm https://naftiko.github.io/ikanos/install.ps1 | iex
+#   irm https://naftiko.github.io/ikanos-mcp-framework/install.ps1 | iex
 #
 # To pin the *installer script itself* to a specific release (protects a
 # scripted/automated install from a future change to this script,
 # fetch it from the frozen per-tag path instead of
 # the "latest" alias above:
-#   irm https://naftiko.github.io/ikanos/v1.0.0/install.ps1 | iex
+#   irm https://naftiko.github.io/ikanos-mcp-framework/v1.0.0/install.ps1 | iex
 #
 # This is independent from IKANOS_VERSION below, which pins the *ikanos
 # package* being installed — the two can be combined, e.g. to reproduce an
 # install exactly as it happened at v1.0.0 (same installer logic, same
 # package):
-#   $env:IKANOS_VERSION = "v1.0.0"; irm https://naftiko.github.io/ikanos/v1.0.0/install.ps1 | iex
+#   $env:IKANOS_VERSION = "v1.0.0"; irm https://naftiko.github.io/ikanos-mcp-framework/v1.0.0/install.ps1 | iex
 #
 # An installer from v1.0.0-beta9 or older installs releases up to
 # v1.0.0-beta9 only: from v1.0.0-beta10, a package's .sha256 file holds
@@ -46,7 +46,7 @@
 #
 # What it does:
 #   1. Detects CPU arch and downloads the matching jlink-runtime + jar zip
-#      from a GitHub Release (naftiko/ikanos).
+#      from a GitHub Release (naftiko/ikanos-mcp-framework).
 #   2. Verifies its SHA-256 against the release's per-asset checksum file.
 #   3. Extracts it to a versioned directory under $IKANOS_HOME\versions\
 #      and repoints $IKANOS_HOME\current at it (junction, no admin needed —
@@ -68,7 +68,7 @@ $ErrorActionPreference = "Stop"
 $OriginalProgressPreference = $ProgressPreference
 $ProgressPreference = "SilentlyContinue"
 
-$Repo = "naftiko/ikanos"
+$Repo = "naftiko/ikanos-mcp-framework"
 $IkanosHome = if ($env:IKANOS_HOME) { $env:IKANOS_HOME } else { Join-Path $env:USERPROFILE ".ikanos" }
 # Absolute from here on: the wrapper and the PATH entry must not depend on the
 # directory the installer was run from.

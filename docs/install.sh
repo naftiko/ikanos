@@ -14,19 +14,19 @@
 # Ikanos CLI installer.
 #
 # Usage:
-#   curl -fsSL https://naftiko.github.io/ikanos/install.sh | sh
+#   curl -fsSL https://naftiko.github.io/ikanos-mcp-framework/install.sh | sh
 #
 # To pin the *installer script itself* to a specific release (protects a
 # scripted/automated install from a future change to this script,
 # fetch it from the frozen per-tag path instead of
 # the "latest" alias above:
-#   curl -fsSL https://naftiko.github.io/ikanos/v1.0.0/install.sh | sh
+#   curl -fsSL https://naftiko.github.io/ikanos-mcp-framework/v1.0.0/install.sh | sh
 #
 # This is independent from IKANOS_VERSION below, which pins the *ikanos
 # package* being installed — the two can be combined, e.g. to reproduce an
 # install exactly as it happened at v1.0.0 (same installer logic, same
 # package):
-#   curl -fsSL https://naftiko.github.io/ikanos/v1.0.0/install.sh | IKANOS_VERSION=v1.0.0 sh
+#   curl -fsSL https://naftiko.github.io/ikanos-mcp-framework/v1.0.0/install.sh | IKANOS_VERSION=v1.0.0 sh
 #
 # An installer from v1.0.0-beta9 or older installs releases up to
 # v1.0.0-beta9 only: from v1.0.0-beta10, a package's .sha256 file holds
@@ -47,7 +47,7 @@
 #
 # What it does:
 #   1. Detects OS/arch and downloads the matching jlink-runtime + jar
-#      tarball from a GitHub Release (naftiko/ikanos).
+#      tarball from a GitHub Release (naftiko/ikanos-mcp-framework).
 #   2. Verifies its SHA-256 against the release's per-asset checksum file.
 #   3. Extracts it to a versioned directory under $IKANOS_HOME/versions/
 #      and symlinks $IKANOS_HOME/current to it.
@@ -62,7 +62,7 @@
 
 set -eu
 
-REPO="naftiko/ikanos"
+REPO="naftiko/ikanos-mcp-framework"
 IKANOS_HOME="${IKANOS_HOME:-$HOME/.ikanos}"
 IKANOS_VERSION="${IKANOS_VERSION:-}"
 IKANOS_NO_MODIFY_RC="${IKANOS_NO_MODIFY_RC:-0}"

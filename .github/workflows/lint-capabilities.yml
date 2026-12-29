@@ -46,7 +46,7 @@ jobs:
       # Polychro GitHub Action, so --schema and --ruleset are always passed as flags.
       - name: Install Polychro
         run: |
-          base="https://github.com/naftiko/polychro/releases/download/v${POLYCHRO_VERSION}"
+          base="https://github.com/naftiko/polychro-spec-linter/releases/download/v${POLYCHRO_VERSION}"
           mkdir -p "$RUNNER_TEMP/polychro"
           cd "$RUNNER_TEMP/polychro"
           curl -fsSL -o polychro-cli-linux-amd64 "$base/polychro-cli-linux-amd64"

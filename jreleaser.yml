@@ -1,4 +1,4 @@
-# How the Ikanos CLI is packaged and released, by JReleaser, as naftiko/platform-cli and naftiko/polychro do.
+# How the Ikanos CLI is packaged and released, by JReleaser, as naftiko/platform-cli and naftiko/polychro-spec-linter do.
 # Each OS runner runs `jreleaser assemble --select-current-platform` (publish-cli-packages.yml): its own JDK builds
 # its own package. On a v* tag, one job then runs `jreleaser full-release` with all of them (create-release.yml).
 # Try it locally without publishing anything:
@@ -10,7 +10,7 @@ project:
   description: The Ikanos command-line interface
   longDescription: The open source capability engine for Spec-Driven Integration.
   links:
-    homepage: https://github.com/naftiko/ikanos
+    homepage: https://github.com/naftiko/ikanos-mcp-framework
   authors:
     - Naftiko
   license: Apache-2.0
@@ -195,7 +195,7 @@ checksum:
 release:
   github:
     owner: naftiko
-    name: ikanos
+    name: ikanos-mcp-framework
     # The tag already exists: it's what starts the release workflow.
     skipTag: true
     # Named like the earlier releases; the codename ("Trawler"...) and the story are added by hand.
