@@ -492,23 +492,31 @@ public class OAuth2AuthenticationRestlet extends Restlet {
 
     /**
      * Whether a discovered {@code introspection_endpoint} may receive the tokens and the client
-     * secret: {@code https://}, {@code http://} on the loopback interface, or on the same origin
-     * (scheme, host and port) as {@code authorizationServerUri}, which the capability declares.
-     * Any other {@code http://} URL would send them in clear text to a host the metadata chose.
+     * secret, as {@link #isSafeIntrospectionEndpoint} decides.
      */
     boolean acceptsDiscoveredIntrospectionEndpoint(String endpoint) {
+        return isSafeIntrospectionEndpoint(endpoint, spec.getAuthorizationServerUri());
+    }
+
+    /**
+     * Whether an introspection endpoint, declared or discovered, may receive the tokens and the
+     * client secret: {@code https://}, {@code http://} on the loopback interface, or on the same
+     * origin (scheme, host and port) as {@code authorizationServerUri}, which the capability
+     * declares. Any other {@code http://} URL would send them in clear text to another host.
+     */
+    static boolean isSafeIntrospectionEndpoint(String endpoint, String authorizationServerUri) {
         if (endpoint == null || endpoint.isBlank()) {
             return false;
         }
         if (SecureUris.isHttpsOrLoopback(endpoint)) {
             return true;
         }
-        if (spec.getAuthorizationServerUri() == null) {
+        if (authorizationServerUri == null) {
             return false;
         }
         try {
             java.net.URI candidate = new java.net.URI(endpoint);
-            java.net.URI issuer = new java.net.URI(spec.getAuthorizationServerUri());
+            java.net.URI issuer = new java.net.URI(authorizationServerUri);
             return candidate.getScheme() != null
                     && candidate.getScheme().equalsIgnoreCase(issuer.getScheme())
                     && candidate.getRawAuthority() != null

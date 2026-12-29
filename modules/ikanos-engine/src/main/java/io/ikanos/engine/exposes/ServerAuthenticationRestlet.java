@@ -173,7 +173,8 @@ public class ServerAuthenticationRestlet extends Restlet {
      *
      * <p>An oauth2 authentication that validates tokens by introspection (#1444) must declare an
      * {@code introspection} block whose {@code clientId}, {@code clientSecret} and, when declared,
-     * {@code endpoint} are not blank, and whose {@code cacheTtl} is an ISO 8601 duration.</p>
+     * {@code endpoint} are not blank, whose endpoint uses https, a loopback host or the
+     * authorization server's origin, and whose {@code cacheTtl} is an ISO 8601 duration.</p>
      *
      * <p>A basic or digest password that is omitted stays an empty one, as decided in #699; a
      * declared one follows the same rule as the username.</p>
@@ -204,8 +205,8 @@ public class ServerAuthenticationRestlet extends Restlet {
 
     /**
      * Fails when {@code tokenValidation: introspection} has no {@code introspection} block, a
-     * credential or endpoint of it that renders blank, or a {@code cacheTtl} that is not a
-     * duration (#1444).
+     * credential or endpoint of it that renders blank, an endpoint that would get the tokens in
+     * clear text, or a {@code cacheTtl} that is not a duration (#1444).
      */
     private static void requireIntrospection(OAuth2AuthenticationSpec oauth2,
             Map<String, Object> bindings, String adapter) {
@@ -223,6 +224,16 @@ public class ServerAuthenticationRestlet extends Restlet {
         if (introspection.getEndpoint() != null) {
             requireNotBlank("oauth2 introspection endpoint", introspection.getEndpoint(),
                     bindings, adapter);
+            String endpoint = Secrets.resolve(introspection.getEndpoint(),
+                    bindings != null ? bindings : Map.of());
+            if (!OAuth2AuthenticationRestlet.isSafeIntrospectionEndpoint(endpoint,
+                    oauth2.getAuthorizationServerUri())) {
+                // Name the template, never the rendered value
+                throw new IllegalArgumentException("The oauth2 introspection endpoint of "
+                        + adapter + " (" + introspection.getEndpoint() + ") would receive the"
+                        + " tokens and the client secret in clear text: use https://, a"
+                        + " loopback host, or the origin of authorizationServerUri.");
+            }
         }
         try {
             Duration.parse(introspection.cacheTtlOrDefault());

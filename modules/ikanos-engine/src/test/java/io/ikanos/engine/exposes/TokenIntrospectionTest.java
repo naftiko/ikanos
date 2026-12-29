@@ -51,6 +51,8 @@ class TokenIntrospectionTest {
     private final AtomicInteger calls = new AtomicInteger();
     private final AtomicInteger status = new AtomicInteger(200);
     private final AtomicReference<String> answer = new AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean chunked =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private final List<String> authorizations = new CopyOnWriteArrayList<>();
     private final List<String> forms = new CopyOnWriteArrayList<>();
 
@@ -116,6 +118,29 @@ class TokenIntrospectionTest {
 
         assertInstanceOf(TokenIntrospection.Inactive.class,
                 introspection("PT1M").introspect(endpoint, "token"));
+    }
+
+    @Test
+    void introspectShouldReturnInactiveWhenTheAnswerIsTooLarge() {
+        answer.set(tooLargeAnswer());
+
+        assertInstanceOf(TokenIntrospection.Inactive.class,
+                introspection("PT1M").introspect(endpoint, "token"));
+    }
+
+    @Test
+    void introspectShouldReturnInactiveWhenAChunkedAnswerIsTooLarge() {
+        chunked.set(true);
+        answer.set(tooLargeAnswer());
+
+        assertInstanceOf(TokenIntrospection.Inactive.class,
+                introspection("PT1M").introspect(endpoint, "token"));
+    }
+
+    /** An active answer padded past the bound, which would be accepted if it were read whole. */
+    private static String tooLargeAnswer() {
+        return "{\"active\":true,\"pad\":\""
+                + "x".repeat(TokenIntrospection.MAX_ANSWER_CHARS) + "\"}";
     }
 
     @Test
@@ -244,7 +269,8 @@ class TokenIntrospectionTest {
         forms.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
         byte[] body = answer.get().getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
-        exchange.sendResponseHeaders(status.get(), body.length);
+        // 0 sends the answer chunked, with no length to check before reading
+        exchange.sendResponseHeaders(status.get(), chunked.get() ? 0 : body.length);
         exchange.getResponseBody().write(body);
         exchange.close();
     }

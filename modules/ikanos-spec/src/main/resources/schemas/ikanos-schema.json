@@ -6139,7 +6139,7 @@
         "endpoint": {
           "type": "string",
           "format": "uri",
-          "description": "Introspection endpoint. When left out, the engine takes the `introspection_endpoint` of the authorization server metadata (RFC 8414), discovered from `authorizationServerUri` as the `jwks_uri` is (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`), and uses a discovered one only over HTTPS, on localhost, or on the authorization server's own origin. The token and the client secret are sent to it, so it must use `https://` (`ikanos-oauth2-introspection-endpoint-https`)."
+          "description": "Introspection endpoint. When left out, the engine takes the `introspection_endpoint` of the authorization server metadata (RFC 8414), discovered from `authorizationServerUri` as the `jwks_uri` is (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`), and uses a discovered one only over HTTPS, on localhost, or on the authorization server's own origin. The token and the client secret are sent to it, so it must use `https://` (`ikanos-oauth2-introspection-endpoint-https`); the engine refuses to start with one that renders to plain `http://` on a host other than localhost or the authorization server's own origin."
         },
         "cacheTtl": {
           "$ref": "#/$defs/IsoDuration",
