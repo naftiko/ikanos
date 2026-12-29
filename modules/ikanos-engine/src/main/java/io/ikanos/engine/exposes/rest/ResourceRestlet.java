@@ -18,6 +18,7 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.MediaType;
+import org.restlet.data.Reference;
 import org.restlet.data.Status;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
@@ -57,6 +58,7 @@ import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.rest.RestPaths;
 import io.ikanos.spec.exposes.rest.RestServerForwardSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
@@ -80,8 +82,6 @@ import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.Representation;
 import io.ikanos.spec.util.IkanosMappers;
@@ -981,7 +981,12 @@ public class ResourceRestlet extends Restlet {
     /**
      * Asks the policy of a forwarded call, if its requirement has one (#1068). A forward reads no
      * declared input, and its body goes upstream unread: the policy reads the variables of the
-     * resource path, as the request matched them, and the caller's claims.
+     * resource path, in either placeholder form, percent-decoded, and the caller's claims.
+     *
+     * <p>The upstream gets the raw path, so a variable that the upstream could read as another
+     * resource than the policy did is refused with {@code 400} before the policy is asked: a
+     * {@code .} or {@code ..} segment, raw or encoded, or an encoded {@code /} or {@code \}.
+     * A variable the request lacks refuses the call (fail closed).</p>
      *
      * @return whether the call may be forwarded; when not, the response is the refusal
      */
@@ -991,12 +996,19 @@ public class ResourceRestlet extends Restlet {
             return true;
         }
         Map<String, Object> inputs = new HashMap<>();
-        Matcher variables = PATH_VARIABLE.matcher(getResourceSpec().getPath());
-        while (variables.find()) {
-            Object value = request.getAttributes().get(variables.group(1));
-            if (value instanceof String text) {
-                inputs.put(variables.group(1), text);
+        for (String name : RestPaths.placeholders(getResourceSpec().getPath())) {
+            if (!(request.getAttributes().get(name) instanceof String raw)) {
+                refuse(response, new AuthorizationPolicies.Decision(false, null));
+                return false;
             }
+            String decoded = forwardedVariable(raw);
+            if (decoded == null) {
+                response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                response.setEntity("Bad Request: the path variable '" + name
+                        + "' holds a dot segment or an encoded separator", MediaType.TEXT_PLAIN);
+                return false;
+            }
+            inputs.put(name, decoded);
         }
         CallerClaims.putInto(inputs, CallerClaims.of(request));
         AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
@@ -1008,9 +1020,25 @@ public class ResourceRestlet extends Restlet {
         return decision.allowed();
     }
 
-    /** A {@code {{name}}} variable of a resource path. */
-    private static final Pattern PATH_VARIABLE =
-            Pattern.compile("\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*}}");
+    /**
+     * The value of a forwarded path variable as the policy reads it, percent-decoded, or
+     * {@code null} when the upstream, which gets it raw, could read it as another resource: it
+     * holds a {@code .} or {@code ..} segment, raw or encoded, or an encoded {@code /} or
+     * {@code \}.
+     */
+    static String forwardedVariable(String raw) {
+        String lower = raw.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("%2f") || lower.contains("%5c") || raw.indexOf('\\') >= 0) {
+            return null;
+        }
+        String decoded = Reference.decode(raw);
+        for (String segment : decoded.split("/", -1)) {
+            if (".".equals(segment) || "..".equals(segment)) {
+                return null;
+            }
+        }
+        return decoded;
+    }
 
     /**
      * Refuses a call its policy did not allow (#1068): a plain {@code 403}, without the

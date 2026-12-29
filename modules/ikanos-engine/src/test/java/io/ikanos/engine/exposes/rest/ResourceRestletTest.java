@@ -1025,4 +1025,20 @@ public class ResourceRestletTest {
   public void sizedShouldReturnNoEntityWhenTheRequestHasNone() {
     assertNull(ResourceRestlet.sized(inbound(null, "5")));
   }
+
+  @Test
+  void forwardedVariableShouldBeDecodedForThePolicy() {
+    assertEquals("report 1.pdf", ResourceRestlet.forwardedVariable("report%201.pdf"));
+    assertEquals("public/report.pdf", ResourceRestlet.forwardedVariable("public/report.pdf"));
+  }
+
+  @Test
+  void forwardedVariableShouldBeRefusedWhenTheUpstreamCouldReadAnotherResource() {
+    // The upstream gets the raw text: a dot segment or an encoded separator would let a
+    // policy decide on one resource while the upstream serves another (#1068)
+    for (String raw : List.of("public/../secret", "public/%2e%2e/secret", "./secret",
+        "public%2F..%2Fsecret", "public%5csecret", "public\\secret", "..")) {
+      assertNull(ResourceRestlet.forwardedVariable(raw), raw);
+    }
+  }
 }

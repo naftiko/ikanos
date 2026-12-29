@@ -160,6 +160,17 @@ public class RestAuthorizationPolicyIntegrationTest {
                               allow: "$.allowed == true"
                           forward:
                             targetNamespace: "up"
+                        docs:
+                          path: "/docs/{doc}"
+                          authorization:
+                            policy:
+                              call: "entitlements.can-use"
+                              with:
+                                user: "{{auth.claims.sub}}"
+                                record: "{{doc}}"
+                              allow: "$.allowed == true"
+                          forward:
+                            targetNamespace: "up"
                         approvals:
                           path: "/approvals"
                           operations:
@@ -321,6 +332,24 @@ public class RestAuthorizationPolicyIntegrationTest {
 
         assertEquals(403, refused.statusCode(), refused.body());
         assertEquals(List.of("decide user=alice&record=payroll.pdf"), upstreamCalls);
+    }
+
+    @Test
+    public void forwardedCallShouldBeAskedWithAVariableInTheUriTemplateForm() throws Exception {
+        HttpResponse<String> response = send("GET", "/docs/report.pdf", reader("alice"));
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("decide user=alice&record=report.pdf", upstreamCalls.get(0));
+    }
+
+    @Test
+    public void forwardedCallWithAnEncodedSeparatorShouldBeRefusedBeforeThePolicy()
+            throws Exception {
+        HttpResponse<String> refused = send("GET", "/files/report.pdf%2F..%2Fpayroll.pdf",
+                reader("alice"));
+
+        assertEquals(400, refused.statusCode(), refused.body());
+        assertEquals(List.of(), upstreamCalls);
     }
 
     @Test
