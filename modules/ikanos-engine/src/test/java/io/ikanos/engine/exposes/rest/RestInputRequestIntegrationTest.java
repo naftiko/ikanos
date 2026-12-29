@@ -875,4 +875,47 @@ public class RestInputRequestIntegrationTest {
                     "The handle still takes a readable answer: " + control);
         }
     }
+    /** An operation that asks, then selects its declared response from the flow's output. */
+    private static final String REFUSABLE = """
+                      refusable:
+                        path: /refusable
+                        operations:
+                          refusable:
+                            method: POST
+                            ref: departure.confirm-departure
+                            responses:
+                              "409":
+                                description: The officer did not confirm
+                                when: "output.confirmed == false"
+                                outputParameters:
+                                  - type: object
+                                    properties:
+                                      refused:
+                                        type: boolean
+                                        mapping: $.confirmed
+                """;
+
+    private static final String REFUSE =
+            "{\"inputResponses\":{\"steps/confirm\":{\"action\":\"accept\","
+                    + "\"content\":{\"confirmed\":false}}}}";
+
+    @Test
+    void aRoundShouldKeepTheSelectedStatusAndBody() throws Exception {
+        for (String control : new String[] {NONE, MEMORY}) {
+            RestServerAdapter adapter = rest(loadYaml(capability(control, REFUSABLE)));
+
+            Response asked = send(adapter, Method.POST, "/refusable", null);
+            assertEquals(Status.SUCCESS_ACCEPTED, asked.getStatus(), control);
+            Response refused = send(adapter, Method.POST, asked.getLocationRef().getPath(),
+                    REFUSE);
+            assertEquals(409, refused.getStatus().getCode(), control);
+            assertEquals("false", body(refused).path("refused").toString(), control);
+
+            Response askedAgain = send(adapter, Method.POST, "/refusable", null);
+            Response confirmed = send(adapter, Method.POST,
+                    askedAgain.getLocationRef().getPath(), ANSWER);
+            assertEquals(Status.SUCCESS_OK, confirmed.getStatus(), control);
+            assertTrue(body(confirmed).path("confirmed").asBoolean(), control);
+        }
+    }
 }
