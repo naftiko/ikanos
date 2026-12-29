@@ -266,6 +266,10 @@ public final class OAuth2TokenManager {
     private volatile ClientState state;
     /** Guarded by {@link #lock}: what the sign-in of {@code authorizationCode} left, once read. */
     private volatile OAuth2Login login;
+    /** Whether tokens are sent: at once, or, when {@code lazy}, since the API answered 401. */
+    private volatile boolean challenged;
+    /** Written under {@link #lock}: the challenge that made a {@code lazy} adapter send tokens. */
+    private volatile Map<String, String> challenge = Map.of();
     /** The digest the stored entries are keyed by, once computed; the same on every call. */
     private volatile String storeScope;
 
@@ -311,6 +315,7 @@ public final class OAuth2TokenManager {
         this.client = client;
         this.clock = clock;
         this.authenticator = new ClientAuthenticator(namespace, spec, this.bindings);
+        this.challenged = !spec.waitsForChallenge();
     }
 
     /** @return the consumed adapter's namespace */
@@ -369,6 +374,27 @@ public final class OAuth2TokenManager {
     }
 
     /**
+     * @return whether calls go without a token: the adapter is {@code lazy} (#1611) and the API
+     *         has answered none with {@code 401} since the capability started
+     */
+    public boolean awaitsChallenge() {
+        return !challenged;
+    }
+
+    /** From now on calls carry a token: the API answered one without with {@code challenge}. */
+    void challenged(Map<String, String> challenge) {
+        lock.lock();
+        try {
+            if (!challenged) {
+                this.challenge = Map.copyOf(challenge);
+                challenged = true;
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
      * Whether this adapter can get a token with more scopes on its own (#1611). Not with a user's
      * refresh token, whose scopes the user granted (RFC 6749 §6): that takes the user again.
      */
@@ -420,7 +446,7 @@ public final class OAuth2TokenManager {
      */
     public void require(CallerKey key, List<String> scopes) {
         requireService(key);
-        if (scopes == null || !stepsUp() || requestedScopes().containsAll(scopes)) {
+        if (scopes == null || awaitsChallenge() || !stepsUp() || requestedScopes().containsAll(scopes)) {
             return;
         }
         lock.lock();
@@ -1435,7 +1461,7 @@ public final class OAuth2TokenManager {
         if (discovered == null) {
             TokenEndpointDiscovery.Discovered found;
             try {
-                found = discovery.discover();
+                found = discovery.discover(challenge);
             } catch (TokenEndpointDiscovery.DiscoveryException e) {
                 throw new TokenRequestFailure(Level.SEVERE,
                         // It may quote an address the API or the server wrote

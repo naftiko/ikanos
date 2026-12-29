@@ -6172,6 +6172,11 @@
           ],
           "default": "service",
           "description": "Whose identity the token carries upstream. `service`, the only value for now: the adapter's own, the same for every caller."
+        },
+        "lazy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Send calls without a credential until the API answers one with `401`, and request the token only then: for a server whose tools are partly open to everyone. That call is sent again with the token, unless its body is streamed from the caller (forward mode), and so are all the later ones, until the capability restarts. For `ConsumesHttp`, `ConsumesMcp` and `ConsumesSmithy`. With `grant: authorizationCode`, the `login` is still needed when the capability loads."
         }
       },
       "required": [

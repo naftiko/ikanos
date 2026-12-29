@@ -254,6 +254,24 @@ class McpOAuth2DiscoveryTest {
     }
 
     @Test
+    void aLazyAdapterShouldSendNothingBeforeTheChallengeAndDiscoverFromIt() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream, """
+                  grant: clientCredentials
+                  clientSecret: billing-secret
+                  lazy: true
+                """);
+        adapter.start();
+
+        assertEquals("POST " + MCP, upstream.requested.getFirst());
+        assertEquals("GET " + PRM, upstream.requested.get(1), "From the challenge: no other probe");
+        assertEquals("crm.read", upstream.tokenRequests.getFirst().getFirstValue("scope"));
+        adapter.prepare("get-invoice", Map.of()).invoke();
+        assertEquals(List.of("tok-1", "tok-1"), upstream.mcpAuthorizations);
+        assertEquals(1, upstream.tokenRequests.size());
+    }
+
+    @Test
     void scopesOfAToolShouldBeRequestedBeforeItsFirstCall() throws Exception {
         Upstream upstream = new Upstream();
         McpClientAdapter adapter = adapter(upstream);

@@ -101,6 +101,7 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
             new AtomicReference<>();
     private final AtomicReference<Integer> refreshBeforeExpiry = new AtomicReference<>();
     private final AtomicReference<String> propagation = new AtomicReference<>();
+    private final AtomicReference<Boolean> lazy = new AtomicReference<>();
 
     public ConsumedOAuth2AuthenticationSpec() {
         super(TYPE);
@@ -375,6 +376,21 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     public void setPropagation(String propagation) {
         this.propagation.set(propagation);
+    }
+
+    /** @return whether the token waits for a {@code 401} (#1611), as declared, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getLazy() {
+        return lazy.get();
+    }
+
+    public void setLazy(Boolean lazy) {
+        this.lazy.set(lazy);
+    }
+
+    /** @return {@code true} only when {@code lazy: true} is declared */
+    public boolean waitsForChallenge() {
+        return Boolean.TRUE.equals(lazy.get());
     }
 
     /** Names the grant and the endpoint, never a secret or a {@code binds} reference to one. */

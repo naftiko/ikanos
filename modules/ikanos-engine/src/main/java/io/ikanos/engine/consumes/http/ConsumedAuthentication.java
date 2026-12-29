@@ -24,6 +24,7 @@ import org.restlet.Request;
 import org.restlet.data.ChallengeResponse;
 import org.restlet.data.ChallengeScheme;
 import io.ikanos.engine.consumes.oauth2.CallerKey;
+import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import org.restlet.ext.crypto.internal.HttpAwsSigV4Helper;
 import io.ikanos.engine.util.Resolver;
@@ -195,6 +196,11 @@ public final class ConsumedAuthentication {
                     // capability refuses both when it loads (#260)
                     throw new IllegalArgumentException(
                             "A consumed oauth2 credential needs the adapter's token manager");
+                }
+                if (tokens.awaitsChallenge()) {
+                    // lazy (#1611): the API has not asked for a credential yet
+                    OAuth2Retry.sendWithoutToken(clientRequest);
+                    break;
                 }
                 challengeResponse = new ChallengeResponse(ChallengeScheme.HTTP_OAUTH_BEARER);
                 challengeResponse.setRawValue(tokens.token(CallerKey.SERVICE));

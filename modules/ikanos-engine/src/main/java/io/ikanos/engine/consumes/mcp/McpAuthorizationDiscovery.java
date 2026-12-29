@@ -109,7 +109,12 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
     @Override
     public Discovered discover() {
-        SignInTarget target = target(false);
+        return discover(Map.of());
+    }
+
+    @Override
+    public Discovered discover(Map<String, String> challenge) {
+        SignInTarget target = target(false, challenge.isEmpty() ? probe() : challenge);
         AuthorizationServer server = target.server();
         // The endpoint's canonical URI is what the adapter sends already
         String resource = McpClientAdapter.canonicalResource(target.resource())
@@ -124,11 +129,10 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
      * user sees where they sign in, and the login is then bound to it.
      */
     SignInTarget signInTarget() {
-        return target(true);
+        return target(true, probe());
     }
 
-    private SignInTarget target(boolean signIn) {
-        Map<String, String> challenge = probe();
+    private SignInTarget target(boolean signIn, Map<String, String> challenge) {
         JsonNode resourceMetadata = protectedResourceMetadata(challenge.get("resource_metadata"));
         if (signIn && resourceMetadata.path("resource").asString().contains("#")) {
             throw new DiscoveryException("the protected resource metadata of " + endpoint

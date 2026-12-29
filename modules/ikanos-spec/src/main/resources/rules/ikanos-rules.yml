@@ -1347,6 +1347,20 @@ rules:
       functionOptions:
         check: tool-scopes
 
+  ikanos-consumed-oauth2-lazy:
+    message: "{{error}}"
+    description: >
+      `lazy: true` sends calls without a credential until the API answers `401`. It is for
+      a consumed HTTP, MCP or Smithy adapter: a gRPC or GraphQL service has no such
+      challenge the engine reads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: lazy
+
   ikanos-consumed-oauth2-loopback-discovery:
     message: "{{error}}"
     description: >

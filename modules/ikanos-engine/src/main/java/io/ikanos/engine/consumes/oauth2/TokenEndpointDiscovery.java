@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.oauth2;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Finds the authorization server of a consumed adapter that declares no {@code tokenEndpoint}
@@ -28,6 +29,16 @@ public interface TokenEndpointDiscovery {
      * @throws DiscoveryException naming the URL tried and the check that failed
      */
     Discovered discover();
+
+    /**
+     * {@link #discover()} from the {@code Bearer} challenge the API already answered a call with,
+     * so it need not be asked for one.
+     *
+     * @param challenge its parameters, or empty when there was none
+     */
+    default Discovered discover(Map<String, String> challenge) {
+        return discover();
+    }
 
     /**
      * What discovery found.

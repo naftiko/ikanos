@@ -30,6 +30,8 @@
  *   `clientSecret`, `privateKey` or `clientAuthentication` to a declared `clientId`.
  * - `tool-scopes`: the `scopes` of a consumed MCP tool (#1611) are requested with an `oauth2`
  *   `authentication`, and never with `grant: refreshToken`, which cannot ask for more.
+ * - `lazy`: `lazy: true` (#1611) is for the adapters whose API answers `401` over HTTP: not gRPC,
+ *   nor GraphQL.
  * - `loopback-discovery`: `allowLoopbackHttpDiscovery` (#1337) is for a consumed MCP adapter that
  *   discovers its token endpoint (no `tokenEndpoint`) and whose `endpoint` is itself on the
  *   loopback interface (`localhost`, `127.0.0.0/8`, `[::1]`); an `http://` `issuer` needs the flag
@@ -111,6 +113,13 @@ function checkAdapter(entry, authentication, path, check, bindings) {
       return checkTokenEndpoint(adapterType, authentication, path);
     case "login":
       return checkLogin(adapterType, authentication, path);
+    case "lazy":
+      return authentication.lazy === true && (adapterType === "grpc" || adapterType === "graphql")
+        ? [{
+          message: "'lazy' is for a consumed HTTP, MCP or Smithy adapter, whose API answers 401 to "
+            + "a call without a credential.",
+          path: [...path, "lazy"],
+        }] : [];
     case "loopback-discovery":
       return checkLoopbackDiscovery(adapterType, entry, authentication, path);
     case "binds-reference":

@@ -33,6 +33,7 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
+import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.exposes.control.DurabilitySpec;
 
 /**
@@ -152,6 +153,11 @@ public final class ConsumedOAuth2Checks {
         }
         if (!mcp && oauth2.getResource() != null) {
             return "resource is for consumes type mcp; send it through tokenRequestParameters";
+        }
+        if (oauth2.waitsForChallenge() && client instanceof ContractClientSpec
+                && !(client instanceof SmithyClientSpec)) {
+            return "lazy is for consumes type http, mcp and smithy, whose API answers 401 to a"
+                    + " call without a credential";
         }
         if (oauth2.getPropagation() != null && !ConsumedOAuth2AuthenticationSpec
                 .PROPAGATION_SERVICE.equals(oauth2.getPropagation())) {

@@ -663,6 +663,18 @@ class ConsumedOAuth2ChecksTest {
     }
 
     @Test
+    void lazyShouldBeForTheAdaptersWhoseApiAnswers401() {
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        spec.setLazy(true);
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, spec));
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), spec));
+        for (ContractClientSpec client : contractClients()) {
+            String problem = ConsumedOAuth2Checks.unsupported(client, spec);
+            assertEquals(client instanceof SmithyClientSpec, problem == null, client.getType());
+        }
+    }
+
+    @Test
     void toolScopesShouldNeedAnOAuth2GrantThatCanAskForThem() {
         McpClientSpec client = mcp();
         McpClientToolSpec tool = new McpClientToolSpec();

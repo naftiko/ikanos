@@ -41,6 +41,12 @@ public class ConsumedAuthenticationDeserializer extends ValueDeserializer<Authen
         if (type != null && ConsumedOAuth2AuthenticationSpec.TYPE.equals(type.asString())) {
             return ctx.readTreeAsValue(node, ConsumedOAuth2AuthenticationSpec.class);
         }
+        if (node.has("lazy")) {
+            // Ignored as an unknown field, it would send the credential it says to hold back
+            return ctx.reportInputMismatch(AuthenticationSpec.class, "lazy is for a consumed"
+                    + " authentication of type oauth2, not " + (type == null ? "this one"
+                            : type.asString()));
+        }
         return ctx.readTreeAsValue(node, AuthenticationSpec.class);
     }
 

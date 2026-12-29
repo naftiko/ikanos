@@ -35,6 +35,9 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
  * ({@code HttpInvocation}), forward mode ({@code ResourceRestlet}), the Smithy adapter and the MCP
  * client ({@code McpAuthorizationFilter}, in front of {@code RestletUpstreamTransport}).
  *
+ * <p>With {@code lazy: true} (#1611), a request goes without a token until the API answers a first
+ * {@code 401}; that request is then sent again with one, as is every later one.</p>
+ *
  * <p>This is the HTTP form of the credential contract the design describes: the token travels as
  * {@code Authorization: Bearer} ({@link #attach}), a {@code 401} means it was refused
  * ({@link #isRejected}), and a request can be sent again unless its body is a stream from the
@@ -44,7 +47,15 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
  */
 public final class OAuth2Retry {
 
+    /** Marks a request of a {@code lazy} adapter sent without a token, for {@link #handle}. */
+    private static final String WITHOUT_TOKEN = "io.ikanos.oauth2.without-token";
+
     private OAuth2Retry() {
+    }
+
+    /** Lets {@code request} go without a token, one being sent only if the API asks for it. */
+    public static void sendWithoutToken(Request request) {
+        request.getAttributes().put(WITHOUT_TOKEN, Boolean.TRUE);
     }
 
     /**
@@ -63,7 +74,10 @@ public final class OAuth2Retry {
     public static Response handle(Restlet client, Request request, Response response,
             OAuth2TokenManager tokens) {
         // Decided before sending: a streamed body reads as unavailable once it was sent
-        boolean replayable = tokens != null && canReplay(request);
+        boolean anonymous = tokens != null
+                && request.getAttributes().remove(WITHOUT_TOKEN) != null;
+        boolean replayable = tokens != null && (canReplay(request)
+                || (anonymous && canRepeat(request.getEntity())));
         // And the body is copied before sending: the client releases what it sent, and an
         // in-memory byte array (a multipart body) can be read only once, so the first send
         // gets a copy too
@@ -77,12 +91,20 @@ public final class OAuth2Retry {
             request.setEntity(copy(original, body));
         }
         client.handle(request, response);
+        if (anonymous && isRejected(response)) {
+            // Even when this request cannot be sent again: the next ones carry a token
+            tokens.challenged(BearerChallenge.parameters(response));
+        }
         Response answer = response;
-        // Each at most once, in either order: never more than two retries
+        // Each at most once, in either order, after the first token of a lazy adapter
         boolean renewed = false;
         boolean steppedUp = false;
         while (replayable) {
             boolean rejected = isRejected(answer);
+            boolean first = request.getChallengeResponse() == null;
+            if (first && !rejected) {
+                break;
+            }
             if (rejected ? renewed : steppedUp || !BearerChallenge.isInsufficientScope(answer)) {
                 break;
             }
@@ -91,11 +113,11 @@ public final class OAuth2Retry {
                 break;
             }
             release(answer);
-            if (rejected) {
+            if (!rejected) {
+                steppedUp = true;
+            } else if (!first) {
                 renewed = true;
                 TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(tokens.getNamespace());
-            } else {
-                steppedUp = true;
             }
             attach(request, next);
             if (body != null) {
@@ -104,7 +126,8 @@ public final class OAuth2Retry {
             answer = new Response(request);
             client.handle(request, answer);
         }
-        if (tokens != null && BearerChallenge.isInsufficientScope(answer)) {
+        if (tokens != null && request.getChallengeResponse() != null
+                && BearerChallenge.isInsufficientScope(answer)) {
             tokens.reportInsufficientScope(asked(answer));
         }
         return answer;
@@ -117,8 +140,11 @@ public final class OAuth2Retry {
      */
     private static String another(Request request, Response answer, OAuth2TokenManager tokens,
             boolean rejected) {
-        String refused = request.getChallengeResponse().getRawValue();
         try {
+            if (request.getChallengeResponse() == null) {
+                return tokens.token(CallerKey.SERVICE);
+            }
+            String refused = request.getChallengeResponse().getRawValue();
             return rejected ? tokens.renew(CallerKey.SERVICE, refused)
                     : tokens.stepUp(CallerKey.SERVICE, refused, asked(answer));
         } catch (RuntimeException e) {
@@ -188,7 +214,10 @@ public final class OAuth2Retry {
                 || sent.getRawValue() == null) {
             return false;
         }
-        Representation entity = request.getEntity();
+        return canRepeat(request.getEntity());
+    }
+
+    private static boolean canRepeat(Representation entity) {
         // A forwarded GET carries the caller's empty, transient entity: nothing to read twice.
         // A byte array is in memory, whatever it says: only a caller's stream is refused.
         return entity == null || !entity.isAvailable() || entity.getSize() == 0
