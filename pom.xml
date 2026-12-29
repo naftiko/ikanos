@@ -196,12 +196,12 @@
         <repository>
             <id>github</id>
             <name>GitHub Releases</name>
-            <url>https://maven.pkg.github.com/naftiko/ikanos</url>
+            <url>https://maven.pkg.github.com/naftiko/ikanos-mcp-framework</url>
         </repository>
         <snapshotRepository>
             <id>github</id>
             <name>GitHub Snapshots</name>
-            <url>https://maven.pkg.github.com/naftiko/ikanos</url>
+            <url>https://maven.pkg.github.com/naftiko/ikanos-mcp-framework</url>
         </snapshotRepository>
     </distributionManagement>
 
