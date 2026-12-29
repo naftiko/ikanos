@@ -258,13 +258,13 @@ class SqlRowCountTest {
     }
 
     @Test
-    void buildShouldRefuseARowCountOnAnOutputIntoWriteOnSqlServer() throws Exception {
+    void buildShouldRefuseARowCountOnAWriteWithoutOutputOnSqlServer() throws Exception {
         SqlClientSpec spec = spec("""
                 close-one:
-                  description: Closes one command and audits it.
+                  description: Closes one command.
                   readOnly: false
                   rows: one
-                  statement: update commands set status = 'closed' output inserted.id into audit (id) where id = {{id}}
+                  statement: update commands set status = 'closed' where id = {{id}}
                   inputParameters:
                     id: { type: string }
                 """);
@@ -276,13 +276,13 @@ class SqlRowCountTest {
     }
 
     @Test
-    void buildShouldAcceptARowCountOnAnOutputWriteOnSqlServer() throws Exception {
+    void buildShouldAcceptARowCountOnAnyOutputWriteOnSqlServer() throws Exception {
         SqlClientSpec spec = spec("""
                 close-one:
                   description: Closes one command and returns it.
                   readOnly: false
                   rows: one
-                  statement: update commands set status = 'closed' output inserted.id where id = {{id}}
+                  statement: update commands set status = 'closed' output case when inserted.kind = 'double' then 'two' else 'one' end as size, inserted.id where id = {{id}}
                   inputParameters:
                     id: { type: string }
                 """);

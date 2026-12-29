@@ -409,8 +409,7 @@ final class SqlStatement {
      *     parentheses, on a database other than SQL Server, which has none), or SQL Server's
      *     {@code OUTPUT} clause: {@code OUTPUT} outside parentheses, followed directly by
      *     {@code inserted.}, {@code deleted.} or {@code $action}. A column named {@code output}
-     *     is not one, nor are columns {@code output, inserted} listed together, nor is an
-     *     {@code OUTPUT ... INTO} clause, which writes its rows to a table and returns none.
+     *     is not one, nor are columns {@code output, inserted} listed together.
      */
     boolean returnsRows() {
         for (int i = 0; i < keywords.size(); i++) {
@@ -420,7 +419,7 @@ final class SqlStatement {
                 return true;
             }
             if ("OUTPUT".equals(keyword) && dialect == Dialect.SQLSERVER && depths.get(i) == 0
-                    && i + 1 < keywords.size() && outputColumn(i) && !outputInto(i)) {
+                    && i + 1 < keywords.size() && outputColumn(i)) {
                 return true;
             }
         }
@@ -428,21 +427,22 @@ final class SqlStatement {
     }
 
     /**
-     * Words that end the column list of an {@code OUTPUT} clause. Not {@code WHEN}: a
-     * {@code MERGE}'s {@code OUTPUT} follows all its {@code WHEN} clauses, so one after it is
-     * a {@code CASE} in the column list.
+     * @return whether the statement may return rows, for a declared row count (#1547):
+     *     {@code RETURNING} outside parentheses on a database other than SQL Server, or any
+     *     {@code OUTPUT} outside parentheses on SQL Server, whatever its columns. Looser than
+     *     {@link #returnsRows()} on purpose, so a correct capability is never refused: a column
+     *     named {@code output} or {@code returning}, or an {@code OUTPUT ... INTO} that writes
+     *     its rows to a table, passes, and such a call then finds no row.
      */
-    private static final Set<String> OUTPUT_LIST_ENDS = Set.of("INTO", "FROM", "WHERE",
-            "VALUES", "SELECT", "DEFAULT", "OUTPUT", "EXEC", "EXECUTE", "OPTION");
-
-    /**
-     * @return whether the column list of the {@code OUTPUT} at {@code i} ends with
-     *     {@code INTO}: its rows go to a table, not to the caller
-     */
-    private boolean outputInto(int i) {
-        for (int j = i + 1; j < keywords.size(); j++) {
-            if (depths.get(j) == 0 && OUTPUT_LIST_ENDS.contains(keywords.get(j))) {
-                return "INTO".equals(keywords.get(j));
+    boolean mayReturnRows() {
+        for (int i = 0; i < keywords.size(); i++) {
+            if (depths.get(i) != 0) {
+                continue;
+            }
+            String keyword = keywords.get(i);
+            if (dialect == Dialect.SQLSERVER ? "OUTPUT".equals(keyword)
+                    : "RETURNING".equals(keyword)) {
+                return true;
             }
         }
         return false;

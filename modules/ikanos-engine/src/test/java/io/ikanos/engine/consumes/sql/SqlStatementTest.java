@@ -638,20 +638,24 @@ class SqlStatementTest {
     }
 
     @Test
-    void returnsRowsShouldNotReadAnOutputIntoClauseAsReturningRows() {
+    void mayReturnRowsShouldReadAnyOutputOnSqlServerAndReturningElsewhere() {
         SqlStatement.Dialect sqlServer = SqlStatement.Dialect.SQLSERVER;
-        assertFalse(SqlStatement.parse("update t set a = 1 output inserted.id into audit (id)"
-                + " where id = {{id}}", sqlServer).returnsRows());
-        assertFalse(SqlStatement.parse("delete from t output deleted.id, deleted.a into audit"
-                + " where id = {{id}}", sqlServer).returnsRows());
-        assertFalse(SqlStatement.parse("update t set a = 1 output inserted.id, case when"
-                + " inserted.a > 0 then 1 else 0 end into audit (id, flag) where id = {{id}}",
-                sqlServer).returnsRows());
-        // A second OUTPUT without INTO still returns its rows
-        assertTrue(SqlStatement.parse("update t set a = 1 output inserted.id into audit (id)"
-                + " output inserted.id where id = {{id}}", sqlServer).returnsRows());
-        assertTrue(SqlStatement.parse("update t set a = 1 output inserted.id, inserted.a"
-                + " where id = {{id}}", sqlServer).returnsRows());
+        assertTrue(SqlStatement.parse("update t set a = 1 output case when inserted.a < 0"
+                + " then 'low' else 'ok' end as state, inserted.id where id = {{id}}",
+                sqlServer).mayReturnRows());
+        assertTrue(SqlStatement.parse("update t set a = 1 output /* audit */ deleted.id"
+                + " where id = {{id}}", sqlServer).mayReturnRows());
+        assertTrue(SqlStatement.parse("insert into t (a) output sysutcdatetime() as at,"
+                + " inserted.id values ({{a}})", sqlServer).mayReturnRows());
+        assertFalse(SqlStatement.parse("update t set a = 1 where id = {{id}}", sqlServer)
+                .mayReturnRows());
+        assertTrue(SqlStatement.parse("update t set a = 1 where id = {{id}} returning id",
+                SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
+        assertFalse(SqlStatement.parse("update t set a = 1 where id = {{id}}",
+                SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
+        // RETURNING is no clause on SQL Server, nor OUTPUT elsewhere
+        assertFalse(SqlStatement.parse("insert into t (a) output inserted.id values (1)",
+                SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
     }
 
     @Test
