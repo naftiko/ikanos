@@ -1398,7 +1398,7 @@ public class ResourceRestlet extends Restlet {
         boolean declared = false;
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
-                declared = true;
+                declared |= OperationStepExecutor.declaresMapping(outputParameter);
                 ObjectMapper mapper = MAPPER;
                 JsonNode mapped;
                 try {

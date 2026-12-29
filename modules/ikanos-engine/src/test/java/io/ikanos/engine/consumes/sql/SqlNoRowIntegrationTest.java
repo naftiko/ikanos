@@ -144,6 +144,22 @@ class SqlNoRowIntegrationTest {
                                 - type: object
                                   mapping: $.rows[*]
                                   select: single
+                        step-command:
+                          path: /step-commands/{id}
+                          description: One command, through a step.
+                          operations:
+                            get-command:
+                              method: GET
+                              inputParameters:
+                                id: { in: path, type: string, description: Command id }
+                              steps:
+                                - name: get
+                                  type: call
+                                  what: rules.get-command
+                                  with:
+                                    id: "{{id}}"
+                              outputParameters:
+                                name: { type: string }
                         flow-command:
                           path: /flow-commands/{id}
                           description: One command, through a flow.
@@ -167,6 +183,18 @@ class SqlNoRowIntegrationTest {
                           outputParameters:
                             - type: object
                               mapping: $.rows[0]
+                        step-command:
+                          description: One command, through a step
+                          inputParameters:
+                            id: { type: string, required: true, description: Command id }
+                          steps:
+                            - name: get
+                              type: call
+                              what: rules.get-command
+                              with:
+                                id: "{{id}}"
+                          outputParameters:
+                            name: { type: string }
                         find-command:
                           description: One command, or an error
                           inputParameters:
@@ -249,6 +277,23 @@ class SqlNoRowIntegrationTest {
 
         assertFalse(Boolean.TRUE.equals(result.isError()), text(result));
         assertEquals("null", text(result));
+    }
+
+    @Test
+    void restStepsWithoutMappingsShouldStillAnswerTheLastResult() throws Exception {
+        HttpResponse<String> response = get("/step-commands/c1");
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("Ship", JSON.readTree(response.body()).path("rows").get(0).path("NAME")
+                .asString(), "a named output without a mapping maps nothing: " + response.body());
+    }
+
+    @Test
+    void toolStepsWithoutMappingsShouldStillAnswerTheLastResult() throws Exception {
+        McpSchema.CallToolResult result = callTool("step-command", "c1");
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), text(result));
+        assertTrue(text(result).contains("Ship"), text(result));
     }
 
     @Test

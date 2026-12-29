@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.ServerSocket;
 import java.util.List;
@@ -218,6 +219,19 @@ public class OperationStepExecutorIntegrationTest {
 
         assertEquals("null", mapped,
                 "A mapping that finds nothing is null, never the raw document (#1547)");
+    }
+
+    @Test
+    public void declaresMappingShouldBeFalseForANamedOutputWithoutMapping() {
+        OutputParameterSpec named = new OutputParameterSpec();
+        named.setName("name");
+        named.setType("string");
+        OutputParameterSpec mapped = new OutputParameterSpec();
+        mapped.setType("object");
+        mapped.setMapping("$.rows[0]");
+
+        assertFalse(OperationStepExecutor.declaresMapping(named));
+        assertTrue(OperationStepExecutor.declaresMapping(mapped));
     }
 
     @Test

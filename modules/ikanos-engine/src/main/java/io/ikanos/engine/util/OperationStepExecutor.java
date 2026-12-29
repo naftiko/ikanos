@@ -1448,7 +1448,9 @@ public class OperationStepExecutor {
         if (root == null || root.isMissingNode()) {
             return null;
         }
+        boolean declared = false;
         for (OutputParameterSpec outputParam : outputParameters) {
+            declared |= declaresMapping(outputParam);
             JsonNode mapped;
             try {
                 // Charged as each value is placed, so it fails before the result grows past
@@ -1464,8 +1466,18 @@ public class OperationStepExecutor {
         }
         // A declared mapping that finds nothing in a JSON document is null, never the raw
         // document it read: a selection that keeps nothing (#1104), and any other mapping, such
-        // as $.rows[0].body on a statement that found no row (#1547)
-        return "null";
+        // as $.rows[0].body on a statement that found no row (#1547). A named output without a
+        // mapping, as a steps-mode unit declares, maps nothing: the caller falls back as before
+        return declared ? "null" : null;
+    }
+
+    /**
+     * Whether an output reads the document through its own {@code mapping}: a steps-mode
+     * unit's named outputs carry none, and their unit answers its last result when it declares
+     * no {@code mappings}.
+     */
+    public static boolean declaresMapping(OutputParameterSpec output) {
+        return output != null && output.getMapping() != null && !output.getMapping().isBlank();
     }
 
     /**
