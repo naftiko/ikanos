@@ -90,7 +90,7 @@ export default function exposesAuthorization(document, options) {
  */
 function checkPolicies(declared, consumes) {
   const results = [];
-  declared.forEach(({ where, path, authorization, names }) => {
+  declared.forEach(({ where, path, authorization, names, namespace }) => {
     const policy = authorization.policy;
     if (!policy || typeof policy !== "object") {
       return;
@@ -108,6 +108,17 @@ function checkPolicies(declared, consumes) {
     if (names && policy.with && typeof policy.with === "object" && !Array.isArray(policy.with)) {
       Object.entries(policy.with).forEach(([key, value]) => {
         if (typeof value !== "string") {
+          return;
+        }
+        // The namespace.param form reads one input whole, as the call resolves it
+        if (namespace && value.startsWith(namespace + ".")) {
+          if (!names.has(value.slice(namespace.length + 1))) {
+            results.push({
+              message: `The 'policy' on ${where} reads '${value}' in 'with', which names no`
+                + " input of the call: the policy would refuse every call.",
+              path: [...policyPath, "with", key],
+            });
+          }
           return;
         }
         for (const match of value.matchAll(PLACEHOLDER)) {
@@ -625,7 +636,7 @@ function trimPath(path) {
 }
 
 /** A `{{name}}` placeholder, its first segment being the input it reads. */
-const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\s*\}\}/g;
+const PLACEHOLDER = /\{\{\{?\s*&?\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\s*\}\}/g;
 
 /** A path variable, `{{name}}` or `{name}`. Twin of `RestPaths.placeholders`. */
 const PATH_VARIABLE = /\{\{([A-Za-z0-9_-]+)\}\}|\{([A-Za-z0-9_-]+)\}/g;
@@ -678,7 +689,8 @@ function collectAuthorization(adapter, adapterPath) {
   const add = (where, owner, path, names) => {
     if (owner && owner.authorization && typeof owner.authorization === "object") {
       declared.push({ where, authorization: owner.authorization,
-        path: [...path, "authorization"], names: names || null });
+        path: [...path, "authorization"], names: names || null,
+        namespace: typeof adapter.namespace === "string" ? adapter.namespace : null });
     }
   };
   add("the adapter", adapter, adapterPath);

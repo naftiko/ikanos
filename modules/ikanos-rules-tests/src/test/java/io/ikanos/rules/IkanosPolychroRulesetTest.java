@@ -968,6 +968,9 @@ public class IkanosPolychroRulesetTest {
             "The 'policy' on tool 'check-record' reads '{{folder}}' in 'with', which names no"
                 + " input"), result.output());
         assertFalse(result.output().contains("reads '{{record}}'"), result.output());
+        assertTrue(result.output().contains("reads 'records-mcp.shelf' in 'with'"),
+            result.output());
+        assertTrue(result.output().contains("reads '{{box}}' in 'with'"), result.output());
     }
 
     @Test

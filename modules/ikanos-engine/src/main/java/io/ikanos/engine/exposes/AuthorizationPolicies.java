@@ -22,9 +22,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
-import java.util.logging.Level;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.logging.Level;
 import org.restlet.Context;
 import org.restlet.Response;
 import org.restlet.data.Status;
@@ -185,12 +185,12 @@ public final class AuthorizationPolicies {
         try {
             PolicyExpression rule = PolicyExpression.parse(policy.getAllow());
             Map<String, Object> parameters = new HashMap<>(inputs);
-            String absent = absentInput(policy, parameters);
+            String absent = absentInput(policy, parameters, executor.getExposeNamespace());
             if (absent != null) {
                 // A 'with' value whose input is absent would be dropped, and the policy asked
                 // without it, as a general check: refuse instead, as for a missing claim
-                return failed(context + " reads input '" + absent + "', which the call does not"
-                        + " carry: call refused", null);
+                return failed(context + " reads, in 'with." + absent + "', an input the call"
+                        + " does not carry: call refused", null);
             }
             int timeout = policy.getTimeoutMs() != null ? policy.getTimeoutMs()
                     : DEFAULT_TIMEOUT_MS;
@@ -275,33 +275,45 @@ public final class AuthorizationPolicies {
         }
     }
 
-    /** A {@code {{name}}} placeholder, its first segment being the input it reads. */
-    private static final Pattern PLACEHOLDER =
-            Pattern.compile("\\{\\{\\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\\s*}}");
-
     /**
-     * The first input a {@code with} value of the policy reads that {@code parameters} do not
-     * carry, or {@code null}. The caller's claims ({@code auth.claims.*}) are not inputs: a
-     * missing claim fails the call on its own.
+     * The first {@code with} key of the policy that comes out absent once {@code with} is merged
+     * over {@code parameters}, exactly as the decision call will merge it, or {@code null}. A
+     * key resolves to nothing when the input it reads, in any form the call accepts
+     * ({@code {{name}}}, {@code {{&name}}}, {@code {{doc.field}}}, {@code namespace.name}),
+     * is missing: the call would drop it and ask the policy without it, as a general check.
+     * A placeholder inside a longer template ({@code rec-{{id}}}) counts too: it would render
+     * as empty text. A claim ({@code auth.*}) refuses the call on its own.
      */
-    static String absentInput(AuthorizationPolicySpec policy, Map<String, Object> parameters) {
-        if (policy.getWith() == null) {
+    static String absentInput(AuthorizationPolicySpec policy, Map<String, Object> parameters,
+            String namespace) {
+        if (policy.getWith() == null || policy.getWith().isEmpty()) {
             return null;
         }
-        for (Object value : policy.getWith().values()) {
-            if (!(value instanceof String text)) {
-                continue;
+        Map<String, Object> merged = new HashMap<>(parameters);
+        OperationStepExecutor.mergeWithParameters(policy.getWith(), merged, namespace);
+        for (Map.Entry<String, Object> entry : policy.getWith().entrySet()) {
+            if (entry.getValue() != null && merged.get(entry.getKey()) == null) {
+                return entry.getKey();
             }
-            Matcher placeholder = PLACEHOLDER.matcher(text);
-            while (placeholder.find()) {
-                String name = placeholder.group(1);
-                if (!Resolver.CALLER_ROOT.equals(name) && parameters.get(name) == null) {
-                    return name;
+            // A placeholder inside a longer template renders as empty text: 'rec-' is no record
+            if (entry.getValue() instanceof String text) {
+                Matcher placeholder = PLACEHOLDER.matcher(text);
+                while (placeholder.find()) {
+                    String path = placeholder.group(1);
+                    boolean claim = path.equals(Resolver.CALLER_ROOT)
+                            || path.startsWith(Resolver.CALLER_ROOT + ".");
+                    if (!claim && Resolver.resolveValue("{{" + path + "}}", parameters) == null) {
+                        return entry.getKey();
+                    }
                 }
             }
         }
         return null;
     }
+
+    /** A {@code {{path}}}, {@code {{{path}}}} or {@code {{&path}}} placeholder. */
+    private static final Pattern PLACEHOLDER =
+            Pattern.compile("\\{\\{\\{?\\s*&?\\s*([A-Za-z0-9_-][A-Za-z0-9_.-]*)\\s*}?}}");
 
     private static Decision failed(String context, Throwable cause) {
         return new Decision(false, ErrorReference.record(Level.WARNING, context, cause));

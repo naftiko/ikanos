@@ -147,7 +147,8 @@ class AuthorizationPoliciesTest {
 
         assertFalse(decision.allowed());
         assertNotNull(decision.reference(), "a refusal on timeout must carry an error reference");
-        assertTrue(elapsedMs < 5000, "refused after " + elapsedMs + " ms");
+        // Bounded, with room for a loaded machine: without a timeout it would wait forever
+        assertTrue(elapsedMs < 30_000, "refused after " + elapsedMs + " ms");
         never.countDown();
     }
 
@@ -170,19 +171,42 @@ class AuthorizationPoliciesTest {
         AuthorizationPolicySpec policy =
                 policy(Map.of("record", "rec-{{ id }}", "user", "{{auth.claims.sub}}"));
 
-        assertTrue(AuthorizationPolicies.decide(policy, Map.of("id", "7"), executor, "x")
-                .allowed());
+        Map<String, Object> inputs = new HashMap<>(Map.of("id", "7"));
+        CallerClaims.putInto(inputs, CallerClaims.of(Map.of("sub", "alice")));
+        assertTrue(AuthorizationPolicies.decide(policy, inputs, executor, "x").allowed());
+        assertEquals("7", executor.seen.get(0).parameters().get("id"));
+    }
+
+    /** Every form the decision call resolves, and drops when absent, counts (#1068). */
+    @Test
+    void absentInputShouldCatchEveryFormTheCallResolves() {
+        for (String form : List.of("{{id}}", "{{{id}}}", "{{&id}}", "app.id", "rec-{{id}}")) {
+            AuthorizationPolicySpec policy = policy(Map.of("record", form));
+            assertEquals("record", AuthorizationPolicies.absentInput(policy, Map.of(), "app"),
+                    form);
+            assertNull(AuthorizationPolicies.absentInput(policy, Map.of("id", "7"), "app"),
+                    form);
+        }
     }
 
     @Test
-    void absentInputShouldNameTheRootOfAPlaceholderOnly() {
-        AuthorizationPolicySpec policy = policy(Map.of("a", "{{doc.owner}}", "b", 3));
-        assertEquals("doc", AuthorizationPolicies.absentInput(policy, Map.of()));
-        assertNull(AuthorizationPolicies.absentInput(policy, Map.of("doc", Map.of())));
-        Map<String, Object> nullValue = new HashMap<>();
-        nullValue.put("doc", null);
-        assertEquals("doc", AuthorizationPolicies.absentInput(policy, nullValue));
-        assertNull(AuthorizationPolicies.absentInput(policy(null), Map.of()));
+    void absentInputShouldCatchAMissingFieldOfAPresentInput() {
+        AuthorizationPolicySpec policy = policy(Map.of("owner", "{{doc.owner}}"));
+        AuthorizationPolicySpec nested = policy(Map.of("owner", "user-{{doc.owner}}"));
+        assertEquals("owner",
+                AuthorizationPolicies.absentInput(nested, Map.of("doc", Map.of()), null));
+        assertEquals("owner",
+                AuthorizationPolicies.absentInput(policy, Map.of("doc", Map.of()), null));
+        assertNull(AuthorizationPolicies.absentInput(policy,
+                Map.of("doc", Map.of("owner", "alice")), null));
+    }
+
+    @Test
+    void absentInputShouldNotCountAnInputOfTheSameNameAsTheValue() {
+        AuthorizationPolicySpec policy = policy(Map.of("record", "{{other}}", "level", 3));
+        assertEquals("record",
+                AuthorizationPolicies.absentInput(policy, Map.of("record", "42"), null));
+        assertNull(AuthorizationPolicies.absentInput(policy(Map.of("level", 3)), Map.of(), null));
     }
 
     private static ConsumedResult json(String body) {

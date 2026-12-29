@@ -122,6 +122,14 @@ public class OperationStepExecutor {
         this(capability, null);
     }
 
+    /**
+     * @return the namespace that resolves {@code namespace.param} references in {@code with:}
+     *         when a caller passes none, or {@code null}
+     */
+    public String getExposeNamespace() {
+        return exposeNamespace;
+    }
+
     public OperationStepExecutor(Capability capability, String exposeNamespace) {
         this.capability = capability;
         this.mapper = IkanosMappers.json();

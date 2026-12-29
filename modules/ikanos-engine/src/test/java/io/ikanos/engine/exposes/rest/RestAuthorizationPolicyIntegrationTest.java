@@ -239,6 +239,45 @@ public class RestAuthorizationPolicyIntegrationTest {
                               call: "up.get-record"
                               with:
                                 id: "{{record}}"
+                        lookup-forms:
+                          path: "/lookup-forms"
+                          operations:
+                            find-unescaped:
+                              method: "GET"
+                              inputParameters:
+                                - name: "record"
+                                  in: "query"
+                                  type: "string"
+                                  required: false
+                              authorization:
+                                scopes: ["records.read"]
+                                policy:
+                                  call: "entitlements.can-use"
+                                  with:
+                                    user: "{{auth.claims.sub}}"
+                                    record: "{{&record}}"
+                                  allow: "$.allowed == true"
+                              call: "up.get-record"
+                              with:
+                                id: "{{record}}"
+                            find-namespaced:
+                              method: "POST"
+                              inputParameters:
+                                - name: "record"
+                                  in: "query"
+                                  type: "string"
+                                  required: false
+                              authorization:
+                                scopes: ["records.read"]
+                                policy:
+                                  call: "entitlements.can-use"
+                                  with:
+                                    user: "{{auth.claims.sub}}"
+                                    record: "records-api.record"
+                                  allow: "$.allowed == true"
+                              call: "up.get-record"
+                              with:
+                                id: "{{record}}"
                         slow:
                           path: "/slow/{{id}}"
                           inputParameters:
@@ -468,6 +507,10 @@ public class RestAuthorizationPolicyIntegrationTest {
         assertEquals(403, response.statusCode(), response.body());
         assertTrue(response.body().startsWith("Forbidden (reference: "), response.body());
         assertTrue(elapsedMs < 10_000, "refused after " + elapsedMs + " ms");
+        // The accept thread may record the connection after the refusal on a loaded machine
+        for (int i = 0; i < 100 && stalledConnections.isEmpty(); i++) {
+            Thread.sleep(100);
+        }
         assertFalse(stalledConnections.isEmpty(), "the policy server was called");
         assertEquals(List.of(), upstreamCalls, "a call without a decision must not run");
     }
@@ -506,6 +549,23 @@ public class RestAuthorizationPolicyIntegrationTest {
 
         HttpResponse<String> allowed = send("GET", "/lookup?record=42", reader("alice"));
         assertEquals(200, allowed.statusCode(), allowed.body());
+    }
+
+    /** The unescaped and namespace.param forms of an absent input refuse the call too. */
+    @Test
+    public void operationShouldBeRefusedWhenAnyFormOfAWithValueReadsAnAbsentInput()
+            throws Exception {
+        for (String method : List.of("GET", "POST")) {
+            HttpResponse<String> refused = send(method, "/lookup-forms", reader("alice"));
+
+            assertEquals(403, refused.statusCode(), method + " " + refused.body());
+            assertTrue(refused.body().startsWith("Forbidden (reference: "), refused.body());
+        }
+        assertEquals(List.of(), upstreamCalls, "the policy must not be asked without its input");
+
+        HttpResponse<String> allowed = send("GET", "/lookup-forms?record=42", reader("alice"));
+        assertEquals(200, allowed.statusCode(), allowed.body());
+        assertEquals("decide user=alice&record=42", upstreamCalls.get(0));
     }
 
     private String reader(String subject) throws Exception {

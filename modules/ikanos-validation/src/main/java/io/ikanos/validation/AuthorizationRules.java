@@ -249,7 +249,7 @@ public class AuthorizationRules {
 
     /** A {@code {{name}}} placeholder, its first segment being the input it reads. */
     private static final Pattern PLACEHOLDER =
-            Pattern.compile("\\{\\{\\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\\s*}}");
+            Pattern.compile("\\{\\{\\{?\\s*&?\\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\\s*}}");
 
     /** The root of the caller's claims ({@code auth.claims.*}), which is not an input. */
     private static final String CALLER_ROOT = "auth";
@@ -280,11 +280,12 @@ public class AuthorizationRules {
                     }
                 }
                 checkPolicyInputs("resource '" + resourceName + "'",
-                        resource.getAuthorization(), resourceNames, errors);
+                        resource.getAuthorization(), resourceNames, rest.getNamespace(), errors);
                 resource.getOperations().forEach((operationName, operation) ->
                         checkPolicyInputs("operation '" + resourceName + "." + operationName + "'",
                                 operation.getAuthorization(),
-                                restNames(rest, resource, operation), errors));
+                                restNames(rest, resource, operation), rest.getNamespace(),
+                                errors));
             });
         } else if (adapter instanceof McpServerSpec mcp) {
             mcp.getTools().forEach((toolName, tool) -> {
@@ -295,7 +296,7 @@ public class AuthorizationRules {
                     addNames(names, tool.getInputParameters());
                 }
                 checkPolicyInputs("tool '" + toolName + "'", tool.getAuthorization(), names,
-                        errors);
+                        mcp.getNamespace(), errors);
             });
         }
         return errors;
@@ -324,13 +325,23 @@ public class AuthorizationRules {
     }
 
     private static void checkPolicyInputs(String location, AuthorizationSpec requirement,
-            Set<String> names, List<String> errors) {
+            Set<String> names, String namespace, List<String> errors) {
         if (names == null || requirement == null || !requirement.hasPolicy()
                 || requirement.getPolicy().getWith() == null) {
             return;
         }
         for (Object value : requirement.getPolicy().getWith().values()) {
             if (!(value instanceof String text)) {
+                continue;
+            }
+            // The namespace.param form reads one input whole, as the call resolves it
+            if (namespace != null && text.startsWith(namespace + ".")) {
+                String name = text.substring(namespace.length() + 1);
+                if (!names.contains(name)) {
+                    errors.add(location + " declares a 'policy' whose 'with' reads '" + text
+                            + "', which names no input of the call: the policy would refuse"
+                            + " every call");
+                }
                 continue;
             }
             Matcher placeholder = PLACEHOLDER.matcher(text);

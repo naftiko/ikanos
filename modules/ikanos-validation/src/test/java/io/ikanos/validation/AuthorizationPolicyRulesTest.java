@@ -141,6 +141,21 @@ class AuthorizationPolicyRulesTest {
         assertEquals(List.of(), errors(declared));
     }
 
+    /** The unescaped and the namespace.param forms read an input too (#1068). */
+    @Test
+    void findErrorsShouldRefuseTheUnescapedAndNamespaceFormsOfAnUndeclaredInput()
+            throws Exception {
+        assertSingleError(errors(rest("", reading("&folder"))),
+                "operation 'records.get-record' declares a 'policy' whose 'with' reads"
+                        + " '{{folder}}'");
+        String namespaced = rest("", reading("id")).replace("record: \"{{id}}\"",
+                "record: \"records-rest.folder\"");
+        assertSingleError(errors(namespaced), "whose 'with' reads 'records-rest.folder'");
+        String declared = rest("", reading("id")).replace("record: \"{{id}}\"",
+                "record: \"records-rest.id\"");
+        assertEquals(List.of(), errors(declared));
+    }
+
     /** A tool whose inputs come from its flow is left to the run-time refusal. */
     @Test
     void findErrorsShouldLeaveAToolWithARefToTheRunTime() throws Exception {
