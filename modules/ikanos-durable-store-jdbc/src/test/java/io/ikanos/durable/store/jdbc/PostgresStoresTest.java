@@ -636,6 +636,21 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void clientStateShouldReachTheDatabaseWithoutThePool() throws Exception {
+        JdbcDatabase database = JdbcDatabase.openPostgres(url, null, null, 2);
+        try (Connection c = database.connect(); Statement s = c.createStatement();
+                java.sql.ResultSet rs = s.executeQuery("SELECT current_schema(), "
+                        + "(SELECT COUNT(*) FROM client_state)")) {
+            // The same user, database and URL parameters as the pool's connections
+            assertTrue(rs.next());
+            assertTrue(url.endsWith("=" + rs.getString(1)), rs.getString(1));
+            assertTrue(!c.getAutoCommit());
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
     void unleasedListingShouldJudgeLeasesByTheDatabaseTimeWhenNoClockIsGiven() {
         Stores a = replicaOnDatabaseTime();
         a.index().create(record(ID, NOW));

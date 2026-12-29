@@ -387,6 +387,10 @@ final class JdbcDatabase implements AutoCloseable {
      * {@link #call} for client state, which a caller waits on: on PostgreSQL it gives up when no
      * connection comes within {@link #CLIENT_STATE_WAIT}, or no answer within
      * {@link #CLIENT_STATE_READ_TIMEOUT}. The pool keeps its own, longer timeout for the journal.
+     *
+     * <p>While the pool has no connection at all, as in an outage, it tries one itself: the pool
+     * then waits between its attempts and allows each its own timeout, so it may connect again
+     * well after the database is back, when a refresh token must be written at once.</p>
      */
     <T> T callSoon(Work<T> work) {
         if (pool == null) {
@@ -395,15 +399,33 @@ final class JdbcDatabase implements AutoCloseable {
         if (closed) {
             throw new IllegalStateException("The " + description + " is closed");
         }
-        try (Connection pooled = within(CLIENT_STATE_WAIT, pool::getConnection)) {
+        boolean connected = pool.getHikariPoolMXBean().getTotalConnections() > 0;
+        try (Connection c = within(CLIENT_STATE_WAIT, connected ? pool::getConnection
+                : this::connect)) {
             // For this use only: the pool puts its own back when the connection returns
-            pooled.setNetworkTimeout(Runnable::run, (int) CLIENT_STATE_READ_TIMEOUT.toMillis());
-            return inTransaction(pooled, work);
+            c.setNetworkTimeout(Runnable::run, (int) CLIENT_STATE_READ_TIMEOUT.toMillis());
+            return inTransaction(c, work);
         } catch (SQLException e) {
             throw failure(e);
         } catch (ConcurrentAppendException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
+    }
+
+    /** A connection of its own, outside the pool, opened as the pool opens its connections. */
+    Connection connect() throws SQLException {
+        Properties properties = new Properties();
+        properties.putAll(pool.getDataSourceProperties());
+        if (pool.getUsername() != null) {
+            properties.setProperty("user", pool.getUsername());
+        }
+        if (pool.getPassword() != null) {
+            properties.setProperty("password", pool.getPassword());
+        }
+        properties.setProperty("loginTimeout", Long.toString(CLIENT_STATE_WAIT.toSeconds()));
+        Connection connection = new org.postgresql.Driver().connect(pool.getJdbcUrl(), properties);
+        connection.setAutoCommit(false);
+        return connection;
     }
 
     /** Where a connection comes from. */

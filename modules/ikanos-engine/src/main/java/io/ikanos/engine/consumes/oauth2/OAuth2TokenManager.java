@@ -31,9 +31,14 @@ import java.util.HexFormat;
 import java.util.UUID;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.Context;
@@ -160,10 +165,17 @@ public final class OAuth2TokenManager {
     /**
      * How long a replica that took the lease over waits for the one that was sending the refresh
      * token to say what came of it, before it sends that token too: enough for a replica cut off
-     * from the store to reach it again once it is back (its connection pool tries at least every
-     * 5 s) and write the token it got.
+     * from the store to reach it again once it is back (it tries every {@link #SAVE_RETRY}, 3 s at
+     * most each time) and write the token it got. It starts again each time that replica says it
+     * is still sending ({@link #SENDING_RENEWAL}).
      */
     static final Duration OUTCOME_WAIT = Duration.ofSeconds(7);
+
+    /**
+     * How often a replica waiting for the token endpoint says it is still sending the refresh
+     * token, for one that took the lease over meanwhile, as after an outage of the store.
+     */
+    static final Duration SENDING_RENEWAL = Duration.ofSeconds(2);
 
     /** How often a rotated refresh token the store could not take is written again. */
     static final Duration SAVE_RETRY = Duration.ofMillis(500);
@@ -173,9 +185,6 @@ public final class OAuth2TokenManager {
      * the store sees, so the one it still holds is always among them.
      */
     private static final int MAX_SPENT = 512;
-
-    /** {@link #reserved} when nothing is. */
-    private static final long NOTHING_RESERVED = -1;
 
     /** How often a waiting replica looks for that token. */
     static final Duration SHARED_POLL = Duration.ofMillis(100);
@@ -219,10 +228,12 @@ public final class OAuth2TokenManager {
     /** Whether a thread is writing {@link #unsaved}. */
     private final AtomicBoolean saving = new AtomicBoolean();
     /**
-     * Guarded by {@link #lock}: the version of the entry that says this replica is sending the
-     * refresh token, or {@link #NOTHING_RESERVED}.
+     * Guarded by {@link #lock}: whether the store's entry says this replica is sending the refresh
+     * token.
      */
-    private long reserved = NOTHING_RESERVED;
+    private boolean reserved;
+    /** Whether the call that waits for the token was interrupted, so waiting for one is vain. */
+    private volatile boolean callerGone;
     /** Guarded by {@link #lock}: the lease that must still be held when the request is sent. */
     private ClientState.Lease refreshLease;
     /** Guarded by {@link #lock}: no waiting for another replica again before this instant. */
@@ -450,6 +461,51 @@ public final class OAuth2TokenManager {
         if (state == null) {
             return fetch(now);
         }
+        return uninterrupted(() -> obtainShared(now, refused));
+    }
+
+    /**
+     * Runs {@code work} on a thread of its own and waits for it, whatever interrupts the caller,
+     * such as a cancelled task: an interrupt would drop the answer that carries the next refresh
+     * token, or the write that keeps it, after the server spent the old one. Only the waits for
+     * another replica end once the caller is gone ({@link #callerGone}). Called with {@link #lock} held, which {@code work} runs under.
+     */
+    private String uninterrupted(Supplier<String> work) {
+        callerGone = false;
+        Context restlet = Context.getCurrent();
+        CompletableFuture<String> result = new CompletableFuture<>();
+        Thread.ofVirtual().name("ikanos-token-refresh")
+                .start(io.opentelemetry.context.Context.current().wrap(() -> {
+                    Context.setCurrent(restlet);
+                    try {
+                        result.complete(work.get());
+                    } catch (Throwable e) {
+                        result.completeExceptionally(e);
+                    }
+                }));
+        try {
+            while (true) {
+                try {
+                    return result.get();
+                } catch (InterruptedException e) {
+                    callerGone = true;
+                }
+            }
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error error) {
+                throw error;
+            }
+            // Only unchecked exceptions: the work declares none
+            throw (RuntimeException) e.getCause();
+        } finally {
+            if (callerGone) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** {@link #obtain} under a durability mode. */
+    private String obtainShared(Instant now, String refused) {
         Token shared = stored(true);
         if (usable(shared, refused, now)) {
             current = shared;
@@ -521,27 +577,34 @@ public final class OAuth2TokenManager {
                 return shared.value();
             }
         }
-        if (!found.answered() || !reserve(found)) {
+        if (!found.answered() || !reserve(lease, found)) {
             return withoutStore(at, refused);
         }
         refreshLease = lease;
+        CountDownLatch answered = new CountDownLatch(1);
+        if (reserved) {
+            Thread.ofVirtual().name("ikanos-refresh-token-sending")
+                    .start(() -> keepReservation(answered));
+        }
         try {
             return fetch(at);
         } finally {
+            answered.countDown();
             refreshLease = null;
             clearReservation();
         }
     }
 
     /**
-     * What a call gets when the refresh needs the store and it does not answer: the current token
+     * What a call gets when the refresh needs the store and it does not answer, or another
+     * replica is still sending the refresh token: the current token
      * while it is valid and the API did not refuse it. Called with {@link #lock} held.
      */
     private String withoutStore(Instant now, String refused) {
         if (stillValid(now) && !current.value().equals(refused)) {
             return current.value();
         }
-        if (!storeMissed) {
+        if (!storeMissed && state.isFailing()) {
             storeMissed = true;
             logger().log(Level.WARNING, "consumes '" + namespace + "': the access token expired "
                     + "or was refused, and it is not refreshed while the durability store does "
@@ -555,31 +618,52 @@ public final class OAuth2TokenManager {
 
     /** Whether the entry says another process is sending the refresh token. */
     private boolean sentByAnother(ClientState.Lookup found) {
-        String sender = found.value() == null ? null
-                : found.value().path("sending").asString(null);
+        String sender = sender(found);
         return sender != null && !sender.equals(state.owner());
+    }
+
+    private static String sender(ClientState.Lookup found) {
+        return found.value() == null ? null : found.value().path("sending").asString(null);
     }
 
     /**
      * Waits for the replica that was sending the refresh token when it lost the lease to write
      * what it got: it may have been cut off from the store, or stopped, rather than dead. After
-     * {@link #OUTCOME_WAIT} it is taken for dead.
+     * {@link #OUTCOME_WAIT} without a sign of it, it is taken for dead.
      *
-     * @return the entry as last read, or an unanswered one when the store stopped answering
+     * @return the entry as last read, or an unanswered one when nothing may be sent: the store
+     *         stopped answering, that replica is still at it after twice that wait, or the caller
+     *         is gone
      */
     private ClientState.Lookup awaitOutcome(ClientState.Lookup found) {
         ClientState.Lookup last = found;
-        long polls = outcomeWait.toMillis() / SHARED_POLL.toMillis();
-        for (long poll = 0; poll < polls && last.answered() && sentByAnother(last); poll++) {
-            try {
-                Thread.sleep(SHARED_POLL.toMillis());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return new ClientState.Lookup(false, null, 0);
+        long silent = outcomeWait.toMillis() / SHARED_POLL.toMillis();
+        long left = silent;
+        for (long poll = 0; poll < 2 * silent; poll++) {
+            if (left-- == 0 || !last.answered() || !sentByAnother(last)) {
+                return last;
             }
-            last = state.lookUp(refreshTokenKey(), false);
+            if (callerGone || !pause()) {
+                break;
+            }
+            ClientState.Lookup next = state.lookUp(refreshTokenKey(), false);
+            if (next.version() != last.version()) {
+                left = silent;
+            }
+            last = next;
         }
-        return last;
+        return new ClientState.Lookup(false, null, 0);
+    }
+
+    /** Waits {@link #SHARED_POLL}; returns whether it was not interrupted. */
+    private static boolean pause() {
+        try {
+            Thread.sleep(SHARED_POLL.toMillis());
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**
@@ -589,10 +673,14 @@ public final class OAuth2TokenManager {
      *
      * @return whether the store has it; if not, nothing may be sent
      */
-    private boolean reserve(ClientState.Lookup found) {
+    private boolean reserve(ClientState.Lease lease, ClientState.Lookup found) {
         ClientState.Lookup last = found;
-        // Only a replica that lost the lease can write in between, once, what it got
+        // A replica that lost the lease can write in between, what it got
         for (int attempt = 0; attempt < 3; attempt++) {
+            if (!lease.held() || attempt > 0 && sentByAnother(last)) {
+                // The one that has the lease now, or that is still at it: its mark must stay
+                return false;
+            }
             adopt(last);
             if (last.unreadable()) {
                 // Sealed under another key: left as it is until there is a rotated one to write
@@ -604,7 +692,7 @@ public final class OAuth2TokenManager {
                 return false;
             }
             if (swap.version().isPresent()) {
-                reserved = swap.version().getAsLong();
+                reserved = true;
                 unsaved.set(null);
                 storeMissed = false;
                 return true;
@@ -618,15 +706,44 @@ public final class OAuth2TokenManager {
     }
 
     /**
+     * Writes again, until {@code answered}, that this replica is sending the refresh token: the
+     * entry gets a new version, which a replica waiting for the outcome takes for a sign of life.
+     * Waits on a failing store: nothing else waits for this thread.
+     */
+    private void keepReservation(CountDownLatch answered) {
+        try {
+            while (!answered.await(SENDING_RENEWAL.toMillis(), TimeUnit.MILLISECONDS)) {
+                ClientState.Lookup found = state.lookUp(refreshTokenKey(), true);
+                if (found.answered() && !state.owner().equals(sender(found))) {
+                    return;
+                }
+                if (found.answered()) {
+                    state.swap(refreshTokenKey(), found.version(), found.value(), null, true);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
      * Writes that the refresh token is not being sent any more, when the request did not rotate
      * it. Not written when the store fails: another replica then waits a moment for nothing.
      */
     private void clearReservation() {
-        if (reserved != NOTHING_RESERVED) {
-            state.swap(refreshTokenKey(), reserved, refreshTokenEntry(rotatedRefreshToken, null),
-                    null, false);
-            reserved = NOTHING_RESERVED;
+        // Again when keepReservation wrote in between
+        for (int attempt = 0; reserved && attempt < 3; attempt++) {
+            ClientState.Lookup found = state.lookUp(refreshTokenKey(), false);
+            if (!state.owner().equals(sender(found))) {
+                break;
+            }
+            ClientState.Swap swap = state.swap(refreshTokenKey(), found.version(),
+                    refreshTokenEntry(rotatedRefreshToken, null), null, false);
+            if (!swap.answered() || swap.version().isPresent()) {
+                break;
+            }
         }
+        reserved = false;
     }
 
     /**
@@ -644,11 +761,9 @@ public final class OAuth2TokenManager {
         }
         long polls = sharedWait.toMillis() / SHARED_POLL.toMillis();
         for (long poll = 0; poll < polls; poll++) {
-            try {
-                Thread.sleep(SHARED_POLL.toMillis());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+            if (callerGone || !pause()) {
+                // The calls behind this one wait for themselves
+                throw sharedTokenMissing();
             }
             Instant at = clock.instant();
             Token shared = stored(true);
@@ -1299,7 +1414,7 @@ public final class OAuth2TokenManager {
         spent.add(sha256(sent));
         TelemetryBootstrap.get().getMetrics().recordOAuth2RefreshTokenRotation(namespace);
         if (state != null) {
-            reserved = NOTHING_RESERVED;
+            reserved = false;
             Unsaved token = new Unsaved(issued, Set.copyOf(spent));
             unsaved.set(token);
             boolean saved = save(token, false);

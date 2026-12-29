@@ -122,6 +122,8 @@ public final class ClientState {
     private final String owner;
     private final Clock clock;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    /** The last lease taken under each name: the only one of this process that may take it back. */
+    private final Map<String, Lease> leases = new ConcurrentHashMap<>();
     /** Whether the last store operation failed, so a failing store warns once. */
     private final AtomicBoolean failing = new AtomicBoolean();
     /** While {@link #failing}: when the store may be tested again ({@link System#nanoTime()}). */
@@ -219,6 +221,11 @@ public final class ClientState {
     /** Who this process is to the store: unique to it, and held by its leases. */
     public String owner() {
         return owner;
+    }
+
+    /** Whether the last operation found the store failing. */
+    public boolean isFailing() {
+        return failing.get();
     }
 
     /** How long to wait before trying what a failing store prevented, in seconds, at least 1. */
@@ -368,7 +375,13 @@ public final class ClientState {
         try {
             Optional<ClientLease> lease = store.lease(namespace, name, owner, leaseFor);
             succeeded();
-            return lease.map(held -> new Lease(held, leaseFor, asked)).orElse(null);
+            if (lease.isEmpty()) {
+                return null;
+            }
+            Lease taken = new Lease(lease.get(), leaseFor, asked);
+            leases.put(name, taken);
+            taken.start();
+            return taken;
         } catch (RuntimeException e) {
             failed("lease", e);
             return new Lease(null, leaseFor, 0);
@@ -395,7 +408,12 @@ public final class ClientState {
             this.lease = lease;
             this.heldUntil = asked + leaseFor.toNanos();
             this.renewer = lease == null ? null
-                    : Thread.ofVirtual().name("ikanos-client-lease").start(() -> renew(leaseFor));
+                    : Thread.ofVirtual().name("ikanos-client-lease")
+                            .unstarted(() -> renew(leaseFor));
+        }
+
+        private void start() {
+            renewer.start();
         }
 
         /** Whether the store granted it, rather than this replica alone while the store fails. */
@@ -404,17 +422,20 @@ public final class ClientState {
         }
 
         /**
-         * Whether the store still grants it to this replica alone: false once it expired without
-         * a renewal, as when the store went away or this process was stopped for that long.
+         * Whether the store granted it to this replica alone ever since it was taken: false once
+         * it expired without a renewal, as when the store went away or this process was stopped
+         * for that long, even if it was taken back since.
          */
         public boolean held() {
             return confirmed() && !lost && System.nanoTime() - heldUntil < 0;
         }
 
         /**
-         * Extends the lease every third of {@code leaseFor} until lost or closed, and releases it
-         * once closed: one thread both renews and releases, so a renewal still in flight when the
-         * lease is closed is never left holding it.
+         * Extends the lease every third of {@code leaseFor} until closed, and releases it once
+         * closed. One that expired meanwhile, as in an outage of the store, is taken back unless
+         * another replica has it: the work it covers is still going on. One thread
+         * both renews and releases, so a renewal still in flight when the lease is closed is never
+         * left holding it.
          */
         private void renew(Duration leaseFor) {
             long every = Math.max(1, leaseFor.toMillis() / 3);
@@ -434,7 +455,12 @@ public final class ClientState {
                     Optional<ClientLease> renewed = store.renew(lease, leaseFor);
                     if (renewed.isEmpty()) {
                         lost = true;
-                        return;
+                        renewed = leases.get(lease.name()) == this
+                                ? store.lease(namespace, lease.name(), owner, leaseFor)
+                                : Optional.empty();
+                        if (renewed.isEmpty()) {
+                            return;
+                        }
                     }
                     lease = renewed.get();
                     heldUntil = asked + leaseFor.toNanos();
@@ -551,6 +577,10 @@ public final class ClientState {
      *        renewal and release of a lease, after which the next operation tests the store
      */
     private void failed(String operation, RuntimeException e, boolean pause) {
+        if (Thread.currentThread().isInterrupted()) {
+            // The caller was cancelled: that says nothing of the store
+            return;
+        }
         // The class only: a driver message may quote a value or the store's URL.
         if (pause) {
             pausedUntil = System.nanoTime() + this.pause.toNanos();

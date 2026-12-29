@@ -221,9 +221,14 @@ class ClientStateTest {
         failing.readFresh("token");
         store.up = stores.clients();
         crm.write("token", json("{\"v\":1}"), null);
-        Thread.sleep(150);
 
-        assertTrue(failing.readFresh("token").isPresent());
+        // The test of the store may take longer than a call waits for it, on a slow machine
+        boolean found = false;
+        for (int i = 0; i < 200 && !found; i++) {
+            Thread.sleep(50);
+            found = failing.readFresh("token").isPresent();
+        }
+        assertTrue(found);
         assertTrue(failing.tryLease("refresh", Duration.ofSeconds(10)).confirmed());
     }
 
@@ -249,6 +254,40 @@ class ClientStateTest {
         assertTrue(lease.confirmed());
         assertFalse(lease.held());
         lease.close();
+    }
+
+    @Test
+    void leaseThatExpiredShouldBeTakenBackButNoLongerCountAsHeld() throws Exception {
+        FailingStore store = new FailingStore();
+        store.up = stores.clients();
+        ClientState.Lease lease = ClientState.over(store, "crm", key, "pod-a")
+                .tryLease("refresh", Duration.ofSeconds(3));
+        store.up = null;
+        Thread.sleep(3_500);
+        ClientState other = ClientState.over(stores.clients(), "crm", key, "pod-b");
+        store.up = stores.clients();
+        boolean takenBack = false;
+        for (int i = 0; i < 200 && !takenBack; i++) {
+            Thread.sleep(50);
+            takenBack = stores.clients().get("crm", "lease:refresh").isPresent();
+        }
+
+        assertTrue(takenBack);
+        assertNull(other.tryLease("refresh", Duration.ofSeconds(3)));
+        assertFalse(lease.held(), "another replica may have had it in between");
+        lease.close();
+        assertNotNull(other.tryLease("refresh", Duration.ofSeconds(3)));
+    }
+
+    @Test
+    void interruptedCallerShouldNotMakeTheStoreCountAsFailing() {
+        FailingStore store = new FailingStore();
+        ClientState failing = ClientState.over(store, "crm", key, "pod-a");
+        Thread.currentThread().interrupt();
+        failing.readFresh("token");
+        assertTrue(Thread.interrupted());
+
+        assertFalse(failing.isFailing());
     }
 
     /** A store whose every operation fails, as a database that cannot be reached. */

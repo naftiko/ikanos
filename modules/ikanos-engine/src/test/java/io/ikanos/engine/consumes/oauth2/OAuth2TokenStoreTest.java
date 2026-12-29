@@ -456,6 +456,74 @@ class OAuth2TokenStoreTest {
     }
 
     @Test
+    void replicaTakingOverShouldNotSendWhileTheOtherSaysItIsStillSending() throws Exception {
+        OAuth2TokenManager podB = pod("pod-b").waiting(Duration.ofSeconds(1),
+                Duration.ofSeconds(2));
+        ClientState podA = ClientState.over(stores.clients(), "crm", key, "pod-a");
+        String entry = podB.storeKey("oauth2/refresh-token/");
+        podA.write(entry, sending("pod-a", null), null);
+        java.util.concurrent.atomic.AtomicBoolean sent =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        Thread alive = Thread.ofVirtual().start(() -> {
+            while (!sent.get()) {
+                podA.write(entry, sending("pod-a", null), null);
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        });
+
+        assertUnavailable(podB);
+        assertEquals(0, server.requests);
+        sent.set(true);
+        alive.join();
+    }
+
+    @Test
+    void replicaShouldSayItIsStillSendingWhileTheTokenEndpointIsSlow() {
+        OAuth2TokenManager podA = pod("pod-a");
+        String entry = podA.storeKey("oauth2/refresh-token/");
+        java.util.Set<Long> versions = new java.util.TreeSet<>();
+        server.meanwhile = () -> {
+            for (int i = 0; i < 200 && versions.size() < 2; i++) {
+                versions.add(stores.clients().get("crm", entry).orElseThrow().version());
+                sleep(100);
+            }
+        };
+
+        assertEquals("tok-1", send(podA));
+        assertEquals(2, versions.size());
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void cancelledCallShouldNotLoseTheRotatedRefreshToken() throws Exception {
+        OAuth2TokenManager podA = pod("pod-a");
+        Thread caller = Thread.currentThread();
+        server.meanwhile = () -> {
+            caller.interrupt();
+            // As an HTTP client does: an interrupt of the thread that waits drops the answer
+            sleep(300);
+        };
+
+        assertEquals("tok-1", send(podA));
+        assertTrue(Thread.interrupted(), "the caller still learns it was cancelled");
+        server.meanwhile = () -> { };
+        clock.advance(Duration.ofSeconds(60));
+        assertEquals("tok-2", send(podA));
+        assertEquals(0, server.reuses);
+    }
+
+    @Test
     void replicaTakingOverFromADeadOneShouldGoOnAfterAWhile() {
         OAuth2TokenManager podB = pod("pod-b").waiting(Duration.ofSeconds(1),
                 Duration.ofMillis(300));
