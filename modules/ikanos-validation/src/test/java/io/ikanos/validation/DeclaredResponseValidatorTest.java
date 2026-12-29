@@ -430,4 +430,103 @@ public class DeclaredResponseValidatorTest {
                 "Wed, 21 Oct 2026 07:28:00 GMT"));
         assertTrue(DeclaredResponseValidator.retryAfterError("tomorrow") != null);
     }
+    /** A capability whose REST operations reach a binary consumed operation in each way. */
+    private static IkanosSpec binaryTargets(String responses) {
+        String indented = responses.indent(16).stripTrailing();
+        return IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: http
+                      namespace: files
+                      baseUri: "http://localhost:1"
+                      resources:
+                        file:
+                          path: /file
+                          operations:
+                            download:
+                              method: GET
+                              outputRawFormat: binary
+                            describe:
+                              method: GET
+                  aggregates:
+                    - namespace: docs
+                      flows:
+                        fetch:
+                          description: Fetches the file.
+                          call: files.download
+                        nested:
+                          description: Fetches the file through a step.
+                          steps:
+                            - name: inner
+                              type: call
+                              what: docs.fetch
+                  exposes:
+                    - type: rest
+                      port: 0
+                      namespace: files-api
+                      resources:
+                        direct:
+                          path: /direct
+                          operations:
+                            get:
+                              method: GET
+                              call: files.download
+                              responses:
+                %s
+                        flow:
+                          path: /flow
+                          operations:
+                            get:
+                              method: GET
+                              ref: docs.nested
+                              responses:
+                %s
+                        steps:
+                          path: /steps
+                          operations:
+                            get:
+                              method: GET
+                              steps:
+                                - name: route
+                                  type: choice
+                                  if: "true"
+                                  then:
+                                    type: call
+                                    what: files.download
+                              responses:
+                %s
+                        text:
+                          path: /text
+                          operations:
+                            get:
+                              method: GET
+                              call: files.describe
+                              responses:
+                %s
+                """.formatted(IKANOS, indented, indented, indented, indented), IkanosSpec.class);
+    }
+
+    @Test
+    void findErrorsShouldReportSelectionOnAnOperationThatCanAnswerBinaryOutput() {
+        List<String> errors = DeclaredResponseValidator.findErrors(binaryTargets("""
+                "404":
+                  when: "output == null"
+                """));
+
+        assertEquals(3, errors.size(), errors.toString());
+        for (String path : new String[] {"/direct", "/flow", "/steps"}) {
+            assertTrue(errors.stream().anyMatch(error -> error.contains("GET " + path + "'")
+                    && error.contains("binary output of consumed operation 'files.download'")),
+                    path + ": " + errors);
+        }
+    }
+
+    @Test
+    void findErrorsShouldAcceptDocumentationResponsesOnABinaryOperation() {
+        assertEquals(List.of(), DeclaredResponseValidator.findErrors(binaryTargets("""
+                "200":
+                  description: The file
+                """)));
+    }
 }

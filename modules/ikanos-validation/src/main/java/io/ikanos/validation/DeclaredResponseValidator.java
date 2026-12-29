@@ -14,13 +14,25 @@
 package io.ikanos.validation;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiConsumer;
 
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.aggregates.AggregateFlowSpec;
+import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.util.NestedSteps;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.rest.RestResponseHeaderSpec;
 import io.ikanos.spec.exposes.rest.RestResponseSpec;
@@ -42,7 +54,9 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
  * has no {@code when}: the default. A {@code 4xx} or {@code 5xx} response without {@code when}
  * is never selected, so it can carry neither a body nor headers.</li>
  * <li>An operation that answers binary content, or declares {@code download} (which already
- * picks its own answer), cannot select its answer.</li>
+ * picks its own answer), cannot select its answer, nor one that can reach a consumed operation
+ * declaring {@code outputRawFormat: binary}, directly, through its steps or through the flow it
+ * references.</li>
  * <li>A response's body takes the operation's form: a list of mapped output parameters in
  * {@code call} and {@code ref} mode, {@code mappings} (shaped by a map of orchestrated output
  * parameters) in {@code steps} mode. A mock operation, a {@code 204} and a {@code 304} have
@@ -84,8 +98,128 @@ public final class DeclaredResponseValidator {
     /** The declared responses that cannot be selected, each with where it is. */
     public static List<String> findErrors(IkanosSpec spec) {
         List<String> errors = new ArrayList<>();
-        forEachOperation(spec, (where, operation) -> check(where, operation, errors));
+        BinaryTargets binary = new BinaryTargets(spec);
+        forEachOperation(spec, (where, operation) -> {
+            check(where, operation, errors);
+            checkBinaryTarget(where, operation, binary, errors);
+        });
         return errors;
+    }
+
+    /**
+     * Refuses an operation that selects its answer when a consumed operation it can reach
+     * declares {@code outputRawFormat: binary}: the REST port streams such an answer as it comes,
+     * so it has no output for a {@code when} to read, nor a body to replace. Conservative: any
+     * call target reached, through its steps or the flow it references, counts, whether or not
+     * it is the one that answers.
+     */
+    static void checkBinaryTarget(String where, RestServerOperationSpec operation,
+            BinaryTargets binary, List<String> errors) {
+        if (!selectsAnswer(operation) || operation.hasBinaryResponse()) {
+            return;
+        }
+        Set<String> targets = new LinkedHashSet<>();
+        if (operation.getCall() != null && operation.getCall().getOperation() != null) {
+            targets.add(operation.getCall().getOperation());
+        }
+        if (operation.getRef() != null) {
+            targets.add(operation.getRef());
+        }
+        binary.addCalls(operation.getSteps(), targets);
+        String found = binary.firstBinary(targets);
+        if (found != null) {
+            errors.add(where + " can answer the binary output of consumed operation '" + found
+                    + "', so it cannot select its answer: remove 'when', the response body and"
+                    + " the headers from its responses.");
+        }
+    }
+
+    /** The consumed operations that declare {@code outputRawFormat: binary}, and the flows. */
+    static final class BinaryTargets {
+
+        private final Set<String> binary = new HashSet<>();
+        private final Map<String, AggregateFlowSpec> flows = new HashMap<>();
+
+        BinaryTargets(IkanosSpec spec) {
+            if (spec == null) {
+                return;
+            }
+            List<ClientSpec> consumes = new ArrayList<>();
+            List<AggregateSpec> aggregates = new ArrayList<>();
+            if (spec.getCapability() != null) {
+                if (spec.getCapability().getConsumes() != null) {
+                    consumes.addAll(spec.getCapability().getConsumes());
+                }
+                if (spec.getCapability().getAggregates() != null) {
+                    aggregates.addAll(spec.getCapability().getAggregates().values());
+                }
+            }
+            if (spec.getConsumes() != null) {
+                consumes.addAll(spec.getConsumes());
+            }
+            if (spec.getAggregates() != null) {
+                aggregates.addAll(spec.getAggregates());
+            }
+            for (ClientSpec client : consumes) {
+                if (client instanceof HttpClientSpec http && http.getResources() != null) {
+                    for (HttpClientResourceSpec resource : http.getResources().values()) {
+                        if (resource == null || resource.getOperations() == null) {
+                            continue;
+                        }
+                        resource.getOperations().forEach((name, op) -> {
+                            if (op != null && "binary".equalsIgnoreCase(op.getOutputRawFormat())) {
+                                binary.add(http.getNamespace() + "." + (op.getName() != null
+                                        ? op.getName() : name));
+                            }
+                        });
+                    }
+                }
+            }
+            for (AggregateSpec aggregate : aggregates) {
+                if (aggregate == null || aggregate.getFlows() == null) {
+                    continue;
+                }
+                aggregate.getFlows().forEach((name, flow) -> {
+                    if (flow != null) {
+                        flows.put(aggregate.getNamespace() + "." + (flow.getName() != null
+                                ? flow.getName() : name), flow);
+                    }
+                });
+            }
+        }
+
+        void addCalls(Map<String, OperationStepSpec> steps, Set<String> targets) {
+            for (OperationStepSpec step : NestedSteps.all(steps)) {
+                if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
+                    targets.add(call.getCall());
+                }
+            }
+        }
+
+        /** @return the first binary consumed operation the targets reach, through flows */
+        String firstBinary(Set<String> targets) {
+            Set<String> visited = new HashSet<>();
+            List<String> pending = new ArrayList<>(targets);
+            while (!pending.isEmpty()) {
+                String target = pending.remove(0);
+                if (!visited.add(target)) {
+                    continue;
+                }
+                if (binary.contains(target)) {
+                    return target;
+                }
+                AggregateFlowSpec flow = flows.get(target);
+                if (flow != null) {
+                    Set<String> reached = new LinkedHashSet<>();
+                    if (flow.getCall() != null && flow.getCall().getOperation() != null) {
+                        reached.add(flow.getCall().getOperation());
+                    }
+                    addCalls(flow.getSteps(), reached);
+                    pending.addAll(reached);
+                }
+            }
+            return null;
+        }
     }
 
     /**
