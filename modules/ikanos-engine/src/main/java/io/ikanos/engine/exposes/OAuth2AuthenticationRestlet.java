@@ -87,7 +87,8 @@ public class OAuth2AuthenticationRestlet extends Restlet {
 
     private final OAuth2AuthenticationSpec spec;
     private final Restlet next;
-    private final Client httpClient;
+    /** Fetches the metadata and the JWKS; built again when the adapter restarts. */
+    private volatile Client httpClient;
 
     private volatile JWKSet cachedJwkSet;
     private volatile long jwkSetTimestamp;
@@ -137,12 +138,7 @@ public class OAuth2AuthenticationRestlet extends Restlet {
             Map<String, Object> bindings, JWKSet jwkSet, TokenIntrospection introspection) {
         this.spec = spec;
         this.next = next;
-        this.httpClient = new Client(Protocol.HTTP, Protocol.HTTPS);
-        try {
-            this.httpClient.start();
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to start HTTP client", e);
-        }
+        this.httpClient = newHttpClient();
 
         if(jwkSet != null) {
             this.cachedJwkSet = jwkSet;
@@ -162,15 +158,52 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         }
     }
 
+    /**
+     * The client that fetches the metadata and the JWKS. With introspection, a request waits on
+     * the metadata discovery that finds the endpoint, holding the lock every other request
+     * waits on, so it gets the introspection client's timeouts (#1444).
+     */
+    private Client newHttpClient() {
+        Client client = spec.usesIntrospection()
+                ? new Client(TokenIntrospection.boundedContext(),
+                        List.of(Protocol.HTTP, Protocol.HTTPS))
+                : new Client(Protocol.HTTP, Protocol.HTTPS);
+        try {
+            client.start();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to start HTTP client", e);
+        }
+        return client;
+    }
+
+    /**
+     * Starts the clients again after {@link #stop()}: the adapter stops and starts this restlet
+     * with its listener, so a restarted adapter validates tokens as before.
+     */
     @Override
-    public void stop() throws Exception {
-        if (httpClient != null) {
-            httpClient.stop();
+    public synchronized void start() throws Exception {
+        if (httpClient == null || httpClient.isStopped()) {
+            httpClient = newHttpClient();
         }
         if (introspection != null) {
-            introspection.stop();
+            introspection.start();
         }
-        super.stop();
+        super.start();
+    }
+
+    /** Stops the clients, with their connections and threads, when the adapter stops. */
+    @Override
+    public synchronized void stop() throws Exception {
+        try {
+            if (httpClient != null) {
+                httpClient.stop();
+            }
+        } finally {
+            if (introspection != null) {
+                introspection.stop();
+            }
+            super.stop();
+        }
     }
 
     @Override

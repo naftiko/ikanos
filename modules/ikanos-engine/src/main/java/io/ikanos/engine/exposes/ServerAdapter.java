@@ -51,6 +51,8 @@ public abstract class ServerAdapter extends Adapter {
     private final ServerSpec spec;
     private Server server;
     private Restlet handler;
+    /** The oauth2 restlet of the chain, which holds HTTP clients; {@code null} without one. */
+    private Restlet oauth2Restlet;
     /** The requests in progress {@link #limitRequestsInProgress} allows, or 0 without a limit. */
     private int requestsInProgressLimit;
     private boolean sharedServer;
@@ -191,6 +193,9 @@ public abstract class ServerAdapter extends Adapter {
 
     @Override
     public void start() throws Exception {
+        if (oauth2Restlet != null) {
+            oauth2Restlet.start();
+        }
         if (server != null && !sharedServer) {
             server.start();
         }
@@ -198,8 +203,15 @@ public abstract class ServerAdapter extends Adapter {
 
     @Override
     public void stop() throws Exception {
-        if (server != null && !sharedServer) {
-            server.stop();
+        try {
+            if (server != null && !sharedServer) {
+                server.stop();
+            }
+        } finally {
+            // Its introspection and metadata clients would outlive the adapter (#1444)
+            if (oauth2Restlet != null) {
+                oauth2Restlet.stop();
+            }
         }
     }
 
@@ -225,6 +237,11 @@ public abstract class ServerAdapter extends Adapter {
     protected Restlet limitSideRequestsInProgress(int limit, String endpoint, Restlet next) {
         return new RequestsInProgressFilter(limit, getSpec().getType() + "/" + endpoint,
                 getSpec().getNamespace(), next);
+    }
+
+    /** The oauth2 restlet of the chain, or {@code null} without oauth2 authentication. */
+    Restlet getOAuth2Restlet() {
+        return oauth2Restlet;
     }
 
     /** The requests in progress this adapter allows, or 0 when it has no limit (the control port). */
@@ -259,7 +276,8 @@ public abstract class ServerAdapter extends Adapter {
             ServerAuthenticationRestlet.requireCredentials(authentication,
                     getCapability().getBindings(), describe());
             // Handles authentication.required: false itself, as it also serves metadata (#1291)
-            return createOAuth2Restlet(oauth2, next);
+            oauth2Restlet = createOAuth2Restlet(oauth2, next);
+            return oauth2Restlet;
         }
 
         ServerAuthenticationRestlet.requireCredentials(authentication,

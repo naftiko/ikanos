@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
@@ -757,6 +758,55 @@ class OAuth2AuthenticationRestletTest {
 
         // One discovery: both well-known documents, once
         assertEquals(2, fetched.size(), fetched.toString());
+    }
+
+    @Test
+    void handleShouldAnswer503WithinTheTimeoutWhenTheIntrospectionEndpointNeverAnswers()
+            throws Exception {
+        try (TokenIntrospectionTest.SilentServer silent =
+                new TokenIntrospectionTest.SilentServer()) {
+            TrackingRestlet tracker = new TrackingRestlet();
+            OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                    introspectionSpec(silent.endpoint()), tracker,
+                    Map.of("CLIENT_SECRET", "s3cret"));
+            try {
+                Request request = bearerRequest("opaque-token");
+                Response response = new Response(request);
+                long started = System.nanoTime();
+                restlet.handle(request, response);
+                long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+                assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+                assertNotNull(response.getRetryAfter());
+                assertFalse(tracker.wasCalled());
+                // Within the 10 s idle timeout, with room for a loaded machine, and well before
+                // the connector's 30 s default
+                assertTrue(elapsedMs < 25_000, "waited " + elapsedMs + " ms");
+            } finally {
+                restlet.stop();
+            }
+        }
+    }
+
+    @Test
+    void stopAndStartShouldReleaseAndRebuildTheClients() throws Exception {
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(INTROSPECTION_ENDPOINT), new TrackingRestlet(),
+                Map.of("CLIENT_SECRET", "s3cret"));
+        restlet.start();
+        Client before = restlet.getHttpClient();
+        // Discovery runs under the lock other requests wait on: bounded like introspection
+        assertEquals(Long.toString(TokenIntrospection.IDLE_TIMEOUT_MS),
+                before.getContext().getParameters().getFirstValue("idleTimeout"));
+        assertEquals(Long.toString(TokenIntrospection.CONNECT_TIMEOUT_MS),
+                before.getContext().getParameters().getFirstValue("connectTimeout"));
+
+        restlet.stop();
+        assertTrue(before.isStopped());
+
+        restlet.start();
+        assertTrue(restlet.getHttpClient().isStarted());
+        restlet.stop();
     }
 
     @Test

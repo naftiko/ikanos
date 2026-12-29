@@ -303,6 +303,36 @@ class ServerAdapterAuthenticationTest {
     }
 
     @Test
+    void adapterStopShouldReleaseTheOAuth2ClientsAndRestartShouldRebuildThem() throws Exception {
+        ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "https://auth.example.com"
+                        resource: "https://api.example.com"
+                        tokenValidation: "introspection"
+                        introspection:
+                          clientId: "ikanos-rs"
+                          clientSecret: "{{API_KEY}}"
+                """);
+        OAuth2AuthenticationRestlet restlet =
+                assertInstanceOf(OAuth2AuthenticationRestlet.class, adapter.getOAuth2Restlet());
+
+        adapter.start();
+        try {
+            org.restlet.Client before = restlet.getHttpClient();
+            adapter.stop();
+            assertTrue(restlet.isStopped());
+            assertTrue(before.isStopped());
+
+            adapter.start();
+            assertTrue(restlet.isStarted());
+            assertTrue(restlet.getHttpClient().isStarted());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
     void oauth2IntrospectionWithBoundCredentialsShouldStart() throws Exception {
         ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
                       authentication:

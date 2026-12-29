@@ -241,6 +241,103 @@ class TokenIntrospectionTest {
     }
 
     @Test
+    void introspectShouldBeUnavailableWithinItsTimeoutWhenTheEndpointNeverAnswers()
+            throws Exception {
+        try (SilentServer silent = new SilentServer()) {
+            TokenIntrospection introspection = boundedIntrospection();
+            try {
+                long started = System.nanoTime();
+                TokenIntrospection.Answer result =
+                        introspection.introspect(silent.endpoint(), "token");
+                long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+                assertInstanceOf(TokenIntrospection.Unavailable.class, result);
+                // Within the 10 s idle timeout, with room for a loaded machine, and well before
+                // the connector's 30 s default
+                assertTrue(elapsedMs < 25_000, "waited " + elapsedMs + " ms");
+            } finally {
+                introspection.stop();
+            }
+        }
+    }
+
+    @Test
+    void startShouldBuildTheClientAgainAfterStop() throws Exception {
+        answer.set("{\"active\":true}");
+        TokenIntrospection introspection = boundedIntrospection();
+        try {
+            assertInstanceOf(TokenIntrospection.Active.class,
+                    introspection.introspect(endpoint, "first"));
+
+            introspection.stop();
+            introspection.start();
+
+            assertInstanceOf(TokenIntrospection.Active.class,
+                    introspection.introspect(endpoint, "second"));
+        } finally {
+            introspection.stop();
+        }
+    }
+
+    @Test
+    void newClientShouldCarryTheTimeouts() {
+        Client bounded = TokenIntrospection.newClient();
+        try {
+            assertEquals(Long.toString(TokenIntrospection.CONNECT_TIMEOUT_MS),
+                    bounded.getContext().getParameters().getFirstValue("connectTimeout"));
+            assertEquals(Long.toString(TokenIntrospection.IDLE_TIMEOUT_MS),
+                    bounded.getContext().getParameters().getFirstValue("idleTimeout"));
+        } finally {
+            try {
+                bounded.stop();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    /** With the client the engine builds, its timeouts included. */
+    private static TokenIntrospection boundedIntrospection() {
+        OAuth2IntrospectionSpec spec = new OAuth2IntrospectionSpec();
+        spec.setClientId("resource-server");
+        spec.setClientSecret("{{CLIENT_SECRET}}");
+        return new TokenIntrospection(spec, Map.of("CLIENT_SECRET", "s3cret"));
+    }
+
+    /** Accepts connections and reads them, but never answers. */
+    static final class SilentServer implements AutoCloseable {
+
+        private final java.net.ServerSocket socket;
+        private final List<java.net.Socket> accepted = new CopyOnWriteArrayList<>();
+
+        SilentServer() throws IOException {
+            socket = new java.net.ServerSocket(0, 50,
+                    java.net.InetAddress.getLoopbackAddress());
+            Thread.ofVirtual().start(() -> {
+                while (!socket.isClosed()) {
+                    try {
+                        accepted.add(socket.accept());
+                    } catch (IOException e) {
+                        return;
+                    }
+                }
+            });
+        }
+
+        String endpoint() {
+            return "http://127.0.0.1:" + socket.getLocalPort() + "/introspect";
+        }
+
+        @Override
+        public void close() throws IOException {
+            socket.close();
+            for (java.net.Socket each : accepted) {
+                each.close();
+            }
+        }
+    }
+
+    @Test
     void cacheKeyShouldNotHoldTheToken() {
         String key = TokenIntrospection.cacheKey("secret-token");
 

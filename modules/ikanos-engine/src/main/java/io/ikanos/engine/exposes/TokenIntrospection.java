@@ -71,6 +71,19 @@ class TokenIntrospection {
     /** Longest introspection answer read, far above any real one; a longer one is unreadable. */
     static final int MAX_ANSWER_CHARS = 64 * 1024;
 
+    /**
+     * How long the client waits for a connection to the introspection endpoint, in
+     * milliseconds. A request waits for the answer, so this is well below the connector's 15 s.
+     */
+    static final long CONNECT_TIMEOUT_MS = 5_000L;
+
+    /**
+     * How long the client waits on a silent connection, such as one where the authorization
+     * server never answers, in milliseconds, before the request gets a 503. Below the
+     * connector's 30 s default.
+     */
+    static final long IDLE_TIMEOUT_MS = 10_000L;
+
     /** How often a failing introspection endpoint is logged at most, in milliseconds. */
     static final long WARNING_INTERVAL_MS = 30_000L;
 
@@ -96,7 +109,9 @@ class TokenIntrospection {
     private final String clientId;
     private final String clientSecret;
     private final long cacheTtlMillis;
-    private final Client client;
+    /** Builds the client again when the adapter restarts; {@code null} for an injected one. */
+    private final java.util.function.Supplier<Client> clients;
+    private volatile Client client;
     private final LongSupplier clock;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     private final AtomicLong lastWarning = new AtomicLong(Long.MIN_VALUE);
@@ -107,23 +122,32 @@ class TokenIntrospection {
      *        render from
      */
     TokenIntrospection(OAuth2IntrospectionSpec spec, Map<String, Object> bindings) {
-        this(spec, bindings, newClient(), System::currentTimeMillis);
+        this(spec, bindings, TokenIntrospection::newClient, newClient(), System::currentTimeMillis);
     }
 
     TokenIntrospection(OAuth2IntrospectionSpec spec, Map<String, Object> bindings, Client client,
             LongSupplier clock) {
+        this(spec, bindings, null, client, clock);
+    }
+
+    private TokenIntrospection(OAuth2IntrospectionSpec spec, Map<String, Object> bindings,
+            java.util.function.Supplier<Client> clients, Client client, LongSupplier clock) {
         Map<String, Object> values = bindings != null ? bindings : Map.of();
         this.clientId = Secrets.resolve(spec.getClientId(), values);
         this.clientSecret = Secrets.resolve(spec.getClientSecret(), values);
         this.cacheTtlMillis = Duration.parse(spec.cacheTtlOrDefault()).toMillis();
+        this.clients = clients;
         this.client = client;
         this.clock = clock;
     }
 
-    /** A client of its own, built as a consumed adapter's, so that it never follows a redirect. */
-    private static Client newClient() {
+    /**
+     * A client of its own, built as a consumed adapter's, so that it never follows a redirect,
+     * with timeouts of its own: a request waits on the answer.
+     */
+    static Client newClient() {
         IkanosHttpClientHelper.ensureRegistered();
-        Client client = new Client(new Context(), List.of(Protocol.HTTP, Protocol.HTTPS),
+        Client client = new Client(boundedContext(), List.of(Protocol.HTTP, Protocol.HTTPS),
                 HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
         try {
             client.start();
@@ -133,7 +157,30 @@ class TokenIntrospection {
         return client;
     }
 
-    void stop() throws Exception {
+    /**
+     * A client context with {@link #CONNECT_TIMEOUT_MS} and {@link #IDLE_TIMEOUT_MS}, for the
+     * calls a request waits on: introspection, and the metadata discovery that finds its endpoint.
+     */
+    static Context boundedContext() {
+        Context context = new Context();
+        context.getParameters().add("connectTimeout", Long.toString(CONNECT_TIMEOUT_MS));
+        context.getParameters().add("idleTimeout", Long.toString(IDLE_TIMEOUT_MS));
+        return context;
+    }
+
+    /** Starts the client again after {@link #stop()}, when the adapter restarts. */
+    synchronized void start() throws Exception {
+        if (client.isStopped()) {
+            if (clients != null) {
+                client = clients.get();
+            } else {
+                client.start();
+            }
+        }
+    }
+
+    /** Stops the client, with its connections and threads, when the adapter stops. */
+    synchronized void stop() throws Exception {
         client.stop();
     }
 
