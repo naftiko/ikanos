@@ -189,7 +189,7 @@ public class SchedulesCommandTest {
     }
 
     @Test
-    void resumeShouldSayThatMissedTimesAreSkippedWhenTheScheduleCatchesNothingUp() {
+    void resumeShouldSayThatTimesMissedDuringAPauseAreSkippedWhenTheScheduleCatchesNothingUp() {
         answer("/events/schedules/" + FLOW + "/resume", 200,
                 "{\"flow\":\"" + FLOW + "\",\"paused\":false,\"catchUp\":\"none\","
                         + "\"next\":\"2020-01-01T02:00:00Z\"}");
@@ -197,8 +197,8 @@ public class SchedulesCommandTest {
         int exitCode = schedules("resume", FLOW);
 
         assertEquals(0, exitCode);
-        assertEquals("Schedule of " + FLOW + ": ACTIVE, the scheduled times missed meanwhile"
-                + " are skipped (catchUp: none)", outCapture.toString().strip());
+        assertEquals("Schedule of " + FLOW + ": ACTIVE, a scheduled time has come; those missed"
+                + " during a pause are skipped (catchUp: none)", outCapture.toString().strip());
     }
 
     @Test

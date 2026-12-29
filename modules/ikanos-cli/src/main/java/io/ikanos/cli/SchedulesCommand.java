@@ -101,10 +101,11 @@ public class SchedulesCommand implements Runnable {
         boolean paused = schedule.path("paused").asBoolean();
         String next = schedule.path("next").asString("");
         // Right after a resume, the next time may be one missed during the pause, which the
-        // schedule's catchUp handles at its next read: not a time to come
+        // schedule's catchUp handles at its next read: not a time to come. Whether it was
+        // missed is the engine's to say, so under catchUp none nothing is promised either way
         String upcoming = next.isEmpty() ? "" : !isDue(next) ? ", next at " + next
-                : "none".equals(schedule.path("catchUp").asString("")) ? ", the scheduled times"
-                        + " missed meanwhile are skipped (catchUp: none)"
+                : "none".equals(schedule.path("catchUp").asString("")) ? ", a scheduled time"
+                        + " has come; those missed during a pause are skipped (catchUp: none)"
                         : ", a scheduled time is due";
         System.out.println("Schedule of " + schedule.path("flow").asString(flow) + ": "
                 + (paused ? "PAUSED" : "ACTIVE") + upcoming);
