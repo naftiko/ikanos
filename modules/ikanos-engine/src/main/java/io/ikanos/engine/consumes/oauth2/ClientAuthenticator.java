@@ -171,19 +171,20 @@ final class ClientAuthenticator {
             } else {
                 throw new IllegalArgumentException("authorization server " + issuer
                         + " accepts none of the client authentication methods "
-                        + "this adapter has credentials for (it lists " + listed + ")");
+                        + "this adapter has credentials for (it lists " + ServerText.list(listed)
+                        + ")");
             }
         } else if (!listed.contains(OAuth2TokenManager.wireName(declared))) {
             throw new IllegalArgumentException("authorization server " + issuer
                     + " does not accept clientAuthentication " + declared + " (it lists "
-                    + listed + ")");
+                    + ServerText.list(listed) + ")");
         }
         if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)
                 && !signingAlgorithms.isEmpty()
                 && !signingAlgorithms.contains(spec.getSigningAlgorithm())) {
             throw new IllegalArgumentException("authorization server " + issuer
                     + " does not accept signingAlgorithm " + spec.getSigningAlgorithm()
-                    + " (it lists " + signingAlgorithms + ")");
+                    + " (it lists " + ServerText.list(signingAlgorithms) + ")");
         }
         return method;
     }

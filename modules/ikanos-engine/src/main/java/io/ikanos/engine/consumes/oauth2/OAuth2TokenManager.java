@@ -1438,7 +1438,8 @@ public final class OAuth2TokenManager {
                 found = discovery.discover();
             } catch (TokenEndpointDiscovery.DiscoveryException e) {
                 throw new TokenRequestFailure(Level.SEVERE,
-                        "authorization server discovery failed: " + e.getMessage()
+                        // It may quote an address the API or the server wrote
+                        "authorization server discovery failed: " + ServerText.line(e.getMessage())
                                 + (spec.usesLogin() ? ". The login belongs to " + login().issuer()
                                         + ": if the API moved to another authorization server, "
                                         + "sign in again with " + OAuth2Login.command(namespace)

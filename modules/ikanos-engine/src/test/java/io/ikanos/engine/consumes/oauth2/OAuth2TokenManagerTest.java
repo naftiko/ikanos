@@ -944,6 +944,41 @@ class OAuth2TokenManagerTest {
     }
 
     @Test
+    void whatTheServerListsShouldNotForgeALogLine() {
+        List<String> listed = new ArrayList<>(List.of("a\nWARN forged\u001b[2J", "b".repeat(500)));
+        for (int i = 0; i < 500; i++) {
+            listed.add("m" + i);
+        }
+        try (LogCapture logs = new LogCapture()) {
+            OAuth2TokenManager manager = discovered(spec(null), new AtomicInteger(),
+                    found(List.of(), listed, List.of()));
+            assertThrows(TokenUnavailableException.class, () -> manager.token(CallerKey.SERVICE));
+            String log = String.join("", logs.messages());
+            assertTrue(log.contains("it lists [a?WARN forged?[2J, "), log);
+            assertFalse(log.contains("\n") || log.contains("m400"), log);
+            assertTrue(log.length() < 1000, "Not a flood either: " + log.length());
+        }
+    }
+
+    @Test
+    void aDiscoveryMessageShouldNotForgeALogLineEither() {
+        try (LogCapture logs = new LogCapture()) {
+            OAuth2TokenManager manager = new OAuth2TokenManager("crm", noEndpoint(spec(null)),
+                    BINDINGS, null, endpoint, clock, () -> {
+                        throw new TokenEndpointDiscovery.DiscoveryException("http://x\nforged");
+                    });
+            assertThrows(TokenUnavailableException.class, () -> manager.token(CallerKey.SERVICE));
+            assertTrue(String.join("", logs.messages()).contains("http://x?forged"));
+        }
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec noEndpoint(
+            ConsumedOAuth2AuthenticationSpec spec) {
+        spec.setTokenEndpoint(null);
+        return spec;
+    }
+
+    @Test
     void aFailedDiscoveryShouldFailTheCallNamingTheCheckAndBackOff() {
         ConsumedOAuth2AuthenticationSpec spec = spec(null);
         spec.setTokenEndpoint(null);

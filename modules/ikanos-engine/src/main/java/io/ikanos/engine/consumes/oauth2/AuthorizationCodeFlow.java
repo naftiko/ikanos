@@ -196,8 +196,9 @@ public final class AuthorizationCodeFlow {
         if (!errors.isEmpty()) {
             List<String> descriptions = answer.getOrDefault("error_description", List.of());
             throw new SignInException("authorization server " + issuer + " did not sign the user in"
-                    + ": " + printable(errors.getFirst())
-                    + (descriptions.isEmpty() ? "" : " (" + printable(descriptions.getFirst())
+                    + ": " + ServerText.printable(errors.getFirst(), MAX_DESCRIPTION)
+                    + (descriptions.isEmpty() ? "" : " ("
+                            + ServerText.printable(descriptions.getFirst(), MAX_DESCRIPTION)
                             + ")"));
         }
         List<String> codes = answer.getOrDefault("code", List.of());
@@ -280,13 +281,6 @@ public final class AuthorizationCodeFlow {
                     .add(parameter.getValue() == null ? "" : parameter.getValue()));
         }
         return parameters;
-    }
-
-    /** A text of the server for a terminal: printable ASCII only, and not long. */
-    private static String printable(String text) {
-        String clean = text.replaceAll("[^\\x20-\\x7E]", "?");
-        return clean.length() <= MAX_DESCRIPTION ? clean
-                : clean.substring(0, MAX_DESCRIPTION) + "...";
     }
 
     private static String text(JsonNode node, String name) {
