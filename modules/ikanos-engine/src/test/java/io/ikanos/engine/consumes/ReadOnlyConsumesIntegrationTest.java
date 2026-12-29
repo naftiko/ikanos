@@ -49,8 +49,17 @@ class ReadOnlyConsumesIntegrationTest {
     @TempDir
     Path dir;
 
+    /** A capability must expose something; the snippets without {@code exposes} get this. */
+    private static final String CONTROL = """
+            exposes:
+              - type: control
+                address: localhost
+                port: 9099
+            """;
+
     private Capability load(String capability) throws Exception {
         String yaml = "ikanos: \"" + VersionHelper.getSchemaVersion() + "\"\ncapability:\n"
+                + (capability.contains("exposes:") ? "" : CONTROL.indent(2))
                 + capability.indent(2);
         return new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class),
                 dir.toString());

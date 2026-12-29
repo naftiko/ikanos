@@ -4010,7 +4010,7 @@
         "readOnly": {
           "type": "boolean",
           "default": false,
-          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, only `GET`, `HEAD` and `OPTIONS` operations are accepted, no header input may override the method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`), and a REST `forward` to this adapter answers `405` to any other method."
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, only `GET` and `HEAD` operations are accepted, no header input or API key header may override the method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`), and a REST `forward` to this adapter answers `405` to a method other than `GET`, `HEAD` or `OPTIONS`."
         },
         "baseUri": {
           "type": "string",

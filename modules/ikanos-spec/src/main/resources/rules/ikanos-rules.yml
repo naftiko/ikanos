@@ -1427,7 +1427,7 @@ rules:
     message: "{{error}}"
     description: >
       A `consumes` entry with `readOnly: true` must declare reads only: HTTP
-      operations that use GET, HEAD or OPTIONS, MCP tools with
+      operations that use GET or HEAD, MCP tools with
       `hints.readOnly: true`, and no SQL procedure or gRPC, GraphQL or Smithy
       operation with `readOnly: false`. Neither the entry nor a REST `forward`
       to it may send a header that overrides the HTTP method. The engine and

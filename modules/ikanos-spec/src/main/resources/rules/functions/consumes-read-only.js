@@ -8,7 +8,7 @@
  * - `mcp`: each tool declares `hints.readOnly: true`;
  * - `sql`, `grpc`, `graphql`, `smithy`: no procedure or operation declares
  *   `readOnly: false`;
- * - no header input of the entry, and no `trustedHeaders` or `identityHeaders`
+ * - no header input or API key header of the entry, and no `trustedHeaders` or `identityHeaders`
  *   entry of a REST `forward` to it, overrides the HTTP method.
  *
  * An `oas` entry shows no method, and a contract-described operation may leave
@@ -45,7 +45,21 @@ function checkConsumes(consumes, basePath, readOnly, results) {
     const namespace = typeof entry.from === "string" ? entry.as || entry.import : entry.namespace;
     readOnly.add(namespace);
     const where = "consumes '" + namespace + "' is readOnly: true, but ";
-    checkInputs(entry.inputParameters, where + "the adapter", [...path, "inputParameters"], results);
+    // Only these send HTTP requests of their own shape: the other types fix the method
+    const http = entry.type === "http" || entry.type === "oas";
+    if (http) {
+      checkInputs(entry.inputParameters, where + "the adapter", [...path, "inputParameters"], results);
+    }
+    const authentication = isObject(entry.authentication) ? entry.authentication : {};
+    if (http && authentication.type === "apikey"
+        && String(authentication.placement).toLowerCase() !== "query"
+        && overridesMethod(authentication.key)) {
+      results.push({
+        message: where + "its authentication sends the header '" + authentication.key
+          + "', which can turn a read into a write.",
+        path: [...path, "authentication", "key"],
+      });
+    }
     if (entry.type === "mcp") {
       eachEntry(entry.tools, (name, tool) => {
         if (!isObject(tool) || !isObject(tool.hints) || tool.hints.readOnly !== true) {

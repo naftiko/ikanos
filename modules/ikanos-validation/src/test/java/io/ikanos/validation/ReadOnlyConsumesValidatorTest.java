@@ -110,6 +110,17 @@ class ReadOnlyConsumesValidatorTest {
     }
 
     @Test
+    void findErrorsShouldRefuseAnApiKeySentAsAMethodOverrideHeader() throws Exception {
+        String apiKey = "authentication: { type: apikey, key: X-HTTP-Method-Override,"
+                + " value: DELETE%s }\n  readOnly: true";
+
+        assertEquals(List.of("consumes 'crm' is readOnly: true, but its authentication sends the"
+                + " header 'X-HTTP-Method-Override', which can turn a read into a write"),
+                errors(http(apiKey.formatted(""), "GET")));
+        assertEquals(List.of(), errors(http(apiKey.formatted(", placement: query"), "GET")));
+    }
+
+    @Test
     void findErrorsShouldRefuseAForwardOfAMethodOverrideHeader() throws Exception {
         String exposes = """
                 exposes:
@@ -134,6 +145,12 @@ class ReadOnlyConsumesValidatorTest {
                         + " which can turn a read into a write, but consumes 'crm' is readOnly:"
                         + " true"), findErrors(document(http("readOnly: true", "GET")) + exposes));
         assertEquals(List.of(), findErrors(document(http("", "GET")) + exposes));
+        assertEquals(2, findErrors(document("""
+                - from: ./shared.yml
+                  import: shared
+                  as: crm
+                  readOnly: true
+                """) + exposes).size(), "a limited import, not resolved yet");
     }
 
     @Test

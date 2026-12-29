@@ -283,6 +283,11 @@ public class HttpClientAdapter extends ClientAdapter {
         return getOperationSpec(operationName) != null;
     }
 
+    @Override
+    protected List<String> findWrites() {
+        return ReadOnlyConsumesValidator.findErrors(getSpec());
+    }
+
     /**
      * Build a Restlet request for one consumed operation: URI templating, client-, resource- and
      * operation-level input parameters, body, authentication and default headers.
@@ -290,11 +295,6 @@ public class HttpClientAdapter extends ClientAdapter {
      * @return the prepared invocation, or {@code null} when the operation is not declared
      * @throws IllegalArgumentException when URI or body templates cannot be resolved
      */
-    @Override
-    protected List<String> findWrites() {
-        return ReadOnlyConsumesValidator.findErrors(getSpec());
-    }
-
     @Override
     public HttpInvocation prepare(String operationName, Map<String, Object> parameters) {
         HttpClientOperationSpec clientOp = getOperationSpec(operationName);

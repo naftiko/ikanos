@@ -24,6 +24,7 @@ import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.ContractOperationSpec;
+import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -155,6 +156,11 @@ public final class ReadOnlyConsumesValidator {
 
     private static void checkHttp(HttpClientSpec http, String where, List<String> errors) {
         checkInputs(http.getInputParameters(), where + "the adapter", errors);
+        if (http.getAuthentication() instanceof ApiKeyAuthenticationSpec apiKey
+                && !apiKey.isQueryPlacement() && overridesMethod(apiKey.getKey())) {
+            errors.add(where + "its authentication sends the header '" + apiKey.getKey()
+                    + "', which can turn a read into a write");
+        }
         if (http.getResources() == null) {
             return;
         }
