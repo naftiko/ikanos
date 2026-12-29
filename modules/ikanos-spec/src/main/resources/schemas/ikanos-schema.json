@@ -40,7 +40,7 @@
             "$ref": "#/$defs/ConsumesOas"
           },
           {
-            "$ref": "#/$defs/ImportEntry"
+            "$ref": "#/$defs/ImportConsumesEntry"
           }
         ]
       },
@@ -183,7 +183,7 @@
   "$defs": {
     "ImportEntry": {
       "type": "object",
-      "description": "Unified import directive shared by `consumes`, `exposes`, `aggregates`, and `binds`. Imports a single namespaced entry from another file by its `namespace`, optionally aliasing it locally via `as`. The `from` path is resolved relative to the importing file. Transitive imports are not supported \u2014 each source file must be a self-contained leaf.\n\n**Example**:\n```yaml\nconsumes:\n  - from: ./shared/notion-api.yml\n    import: notion\n    as: notion-shared\n```",
+      "description": "Unified import directive shared by `exposes`, `aggregates`, and `binds`, and extended by `consumes` (`ImportConsumesEntry`). Imports a single namespaced entry from another file by its `namespace`, optionally aliasing it locally via `as`. The `from` path is resolved relative to the importing file. Transitive imports are not supported \u2014 each source file must be a self-contained leaf.\n\n**Example**:\n```yaml\nconsumes:\n  - from: ./shared/notion-api.yml\n    import: notion\n    as: notion-shared\n```",
       "properties": {
         "from": {
           "type": "string",
@@ -200,6 +200,38 @@
         "description": {
           "type": "string",
           "description": "Human- and agent-readable description of this import. Helps agents reason about the imported entry."
+        }
+      },
+      "required": [
+        "from",
+        "import"
+      ],
+      "additionalProperties": false
+    },
+    "ImportConsumesEntry": {
+      "type": "object",
+      "description": "Import directive of a `consumes` entry: an `ImportEntry` that can also limit the imported adapter to reads.\n\n**Example**:\n```yaml\nconsumes:\n  - from: ./shared/notion-api.yml\n    import: notion\n    readOnly: true\n```",
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Path or URI to the file that contains the entry to import (e.g. `./shared/notion.yml` or `file:///shared/notion.yml`). Relative paths resolve against the directory of the importing file."
+        },
+        "import": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "Namespace of the entry to import from the referenced file."
+        },
+        "as": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "Optional local alias. When set, the imported entry's namespace becomes `as` in the importing document; this enables disambiguation when two sources expose the same name."
+        },
+        "description": {
+          "type": "string",
+          "description": "Human- and agent-readable description of this import. Helps agents reason about the imported entry."
+        },
+        "readOnly": {
+          "type": "boolean",
+          "const": true,
+          "description": "Limits the imported adapter to reads, as `readOnly: true` on the entry itself does: the capability fails to load when the entry declares a write. An import can add this limit, never lift the one its source declares."
         }
       },
       "required": [
@@ -1314,7 +1346,7 @@
                 "$ref": "#/$defs/ConsumesOas"
               },
               {
-                "$ref": "#/$defs/ImportEntry"
+                "$ref": "#/$defs/ImportConsumesEntry"
               }
             ]
           },
@@ -3975,6 +4007,11 @@
           "type": "string",
           "description": "Human- and agent-readable description of this upstream API. Explain what the API does, its domain (e.g. project management, code hosting), and any important constraints. Agents use this to decide which adapter to call."
         },
+        "readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, only `GET`, `HEAD` and `OPTIONS` operations are accepted, no header input may override the method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`), and a REST `forward` to this adapter answers `405` to any other method."
+        },
         "baseUri": {
           "type": "string",
           "description": "Root URL of the upstream API (scheme + host + optional base path). No path parameters allowed here \u2014 use `ConsumedHttpResource.path` for per-resource segments. Example: `https://api.notion.com/v1`. Placeholders (`https://{{HOST}}/v1`, a whole value such as `{{API_URL}}`, or a server root followed by a literal path such as `{{GITLAB_URL}}/api/v4`) are resolved once at load time from `binds`, never from call parameters; an unbound placeholder fails the capability at startup. A leading placeholder must resolve to an absolute http(s) URI with a host, and without a query or a fragment when a path follows it; a trailing `/` in its value is dropped before the path.",
@@ -4236,6 +4273,11 @@
           "type": "string",
           "description": "Human- and agent-readable description of this upstream MCP server."
         },
+        "readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, every tool must declare `hints.readOnly: true`. When the upstream's annotations say that a tool writes (`readOnlyHint` other than `true`, or `destructiveHint: true` alone), start-up fails; with `discovery: off`, the call is refused before it is sent."
+        },
         "endpoint": {
           "type": "string",
           "description": "Streamable HTTP endpoint of the upstream MCP server. No path composition is applied. Example: `https://billing.example.com/mcp`. Placeholders (`https://{{HOST}}/mcp`, or a whole value such as `{{MCP_URL}}`) are resolved once at load time from `binds`, never from call parameters; an unbound placeholder, or a resolved value that is not `https://` outside localhost, fails the capability at startup.",
@@ -4357,6 +4399,11 @@
         "description": {
           "type": "string",
           "description": "Human- and agent-readable description of this database."
+        },
+        "readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, a procedure with `readOnly: false` is refused."
         },
         "connection": {
           "$ref": "#/$defs/SqlConnection"
@@ -6617,6 +6664,11 @@
           "type": "string",
           "description": "Description of this upstream service."
         },
+        "readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, every procedure must be known to only read, by its own `readOnly: true` or by `idempotency_level = NO_SIDE_EFFECTS` in the contract."
+        },
         "endpoint": {
           "type": "string",
           "pattern": "^(https?://[^/]+/?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
@@ -6774,6 +6826,11 @@
         "description": {
           "type": "string",
           "description": "Description of this upstream API."
+        },
+        "readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, every operation must be a `query`; one with `readOnly: false` is refused."
         },
         "endpoint": {
           "type": "string",
@@ -6975,6 +7032,11 @@
           "type": "string",
           "description": "Description of this upstream service."
         },
+        "readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, every operation must have `@readonly` in the model; one with `readOnly: false` is refused."
+        },
         "baseUri": {
           "type": "string",
           "pattern": "^(https?://[^/]+(/[^{]*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
@@ -7148,6 +7210,11 @@
         "description": {
           "type": "string",
           "description": "Description of this upstream API."
+        },
+        "readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Limits this adapter to reads: with `true`, a capability whose adapter declares a write fails to load. Here, every listed operation must use `GET`, `HEAD` or `OPTIONS` in the OpenAPI document, with the other limits of an `http` adapter."
         },
         "baseUri": {
           "type": "string",

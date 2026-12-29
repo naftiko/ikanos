@@ -68,6 +68,17 @@ public class ConsumesImportStrategy implements ImportStrategy<ClientSpec> {
         entry.setNamespace(namespace);
     }
 
+    /**
+     * An import with {@code readOnly: true} limits the imported entry to reads (#1601). It never
+     * lifts the limit of the source, which the copy keeps.
+     */
+    @Override
+    public void applyImport(ClientSpec entry, ClientSpec imported) {
+        if (entry.readsOnly()) {
+            imported.setReadOnly(true);
+        }
+    }
+
     @Override
     public ClientSpec deepCopy(ClientSpec inline, SourceFileLoader loader) throws IOException {
         // Copy into the entry's own class so non-HTTP consumes types survive import resolution.

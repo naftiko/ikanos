@@ -45,6 +45,7 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.validation.CallerRoot;
+import io.ikanos.validation.ReadOnlyConsumesValidator;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
 import io.ikanos.spec.consumes.sql.SqlConnectionSpec;
@@ -403,6 +404,11 @@ public class SqlClientAdapter extends ClientAdapter {
     public boolean isWriteOperation(String operationName) {
         Procedure procedure = procedures.get(operationName);
         return procedure != null && !procedure.readOnly();
+    }
+
+    @Override
+    protected List<String> findWrites() {
+        return ReadOnlyConsumesValidator.findErrors(getSpec());
     }
 
     @Override

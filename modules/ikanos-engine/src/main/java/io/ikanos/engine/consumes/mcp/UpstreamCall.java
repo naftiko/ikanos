@@ -321,6 +321,7 @@ final class UpstreamCall {
         if (journaled) {
             capabilities.putObject("extensions").putObject(TASKS);
         }
+        adapter.checkOnlyReads(toolName, templates);
         return transport.call("tools/call", toolName, params, templates);
     }
 

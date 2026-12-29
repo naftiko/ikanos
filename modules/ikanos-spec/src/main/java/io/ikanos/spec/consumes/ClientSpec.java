@@ -27,6 +27,8 @@ public abstract class ClientSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String namespace;
 
+    private volatile Boolean readOnly;
+
     public ClientSpec() {
         this(null, null);
     }
@@ -49,6 +51,25 @@ public abstract class ClientSpec {
 
     public void setNamespace(String namespace) {
         this.namespace = namespace;
+    }
+
+    /**
+     * @return the {@code readOnly} limit as declared: with {@code true}, the adapter refuses at
+     *         load every operation that is not known to only read (#1601); {@code null} when left
+     *         out, as {@code false}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getReadOnly() {
+        return readOnly;
+    }
+
+    public void setReadOnly(Boolean readOnly) {
+        this.readOnly = readOnly;
+    }
+
+    /** @return whether the entry declares {@code readOnly: true} */
+    public boolean readsOnly() {
+        return Boolean.TRUE.equals(readOnly);
     }
 
     /** Value of an {@code off} switch such as {@code discovery: off}. */

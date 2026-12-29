@@ -80,6 +80,17 @@ public interface ImportStrategy<T> {
     void setNamespace(T entry, String namespace);
 
     /**
+     * Carry what the import directive declares, beyond its alias, to the entry it resolved to.
+     * Nothing by default.
+     *
+     * @param entry    the import directive
+     * @param imported the resolved copy, changed in place
+     */
+    default void applyImport(T entry, T imported) {
+        // most sections import an entry as it is
+    }
+
+    /**
      * Deep-copy an inline entry so that mutations in one capability do not affect another
      * capability that imported the same source entry.
      *

@@ -1,0 +1,68 @@
+# Polychro fixture: ikanos-consumes-read-only MUST FIRE nine times
+#   - crm: an adapter, a resource and an operation header input that override the
+#       method, and an operation that uses POST
+#   - billing: a tool without hints.readOnly: true
+#   - erp: a procedure with readOnly: false
+#   - tracker: an operation with readOnly: false
+#   - gateway: a trusted header and an identity header that override the method,
+#       forwarded to crm
+ikanos: "1.0.0-beta12"
+info:
+  title: "Read-only consumed adapters: violations"
+  description: "Fixture whose read-only adapters declare writes."
+capability:
+  consumes:
+    - type: http
+      namespace: crm
+      description: "CRM."
+      baseUri: "https://crm.internal"
+      readOnly: true
+      inputParameters:
+        X-HTTP-Method-Override: { in: header, value: DELETE }
+      resources:
+        contacts:
+          path: /contacts
+          inputParameters:
+            verb: { in: header, wireName: X-HTTP-Method }
+          operations:
+            list-contacts:
+              method: GET
+              inputParameters:
+                X-Method-Override: { in: header }
+            add-contact: { method: POST }
+    - type: mcp
+      namespace: billing
+      description: "Billing."
+      endpoint: "https://billing.internal/mcp"
+      readOnly: true
+      tools:
+        get-invoice: { description: "One invoice.", hints: { readOnly: true } }
+        pay-invoice: { description: "Pay an invoice.", hints: { destructive: true } }
+    - type: sql
+      namespace: erp
+      description: "ERP."
+      connection: { url: "{{JDBC_URL}}" }
+      readOnly: true
+      procedures:
+        count-orders: { description: "Orders.", statement: "select count(*) from orders" }
+        empty-orders: { description: "Empty.", statement: "delete from orders", readOnly: false }
+    - type: graphql
+      namespace: tracker
+      description: "Tracker."
+      endpoint: "https://tracker.internal/graphql"
+      readOnly: true
+      operations:
+        save-issue: { description: "Save.", document: "mutation { save { id } }", readOnly: false }
+  exposes:
+    - type: rest
+      namespace: gateway
+      address: localhost
+      port: 8080
+      resources:
+        crm:
+          path: "/crm/{{path}}"
+          forward:
+            targetNamespace: crm
+            trustedHeaders: [Accept, x-http-method-override]
+            identityHeaders:
+              X-HTTP-Method: { claim: verb }

@@ -34,6 +34,8 @@ capability:
     - type: "mcp"
       namespace: "billing"
       description: "Vendor billing capability, published over MCP Streamable HTTP."
+      # Only reads: a tool without hints.readOnly, or one the upstream says writes, is refused
+      readOnly: true
       endpoint: "https://billing.vendor.example/mcp"
       authentication:
         type: "bearer"
@@ -77,6 +79,7 @@ capability:
     - type: "http"
       namespace: "crm"
       description: "Customer Relationship Management API."
+      readOnly: true
       baseUri: "https://crm.internal.example/api"
       authentication:
         type: "bearer"

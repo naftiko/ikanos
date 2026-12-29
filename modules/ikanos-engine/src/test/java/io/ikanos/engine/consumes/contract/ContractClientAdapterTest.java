@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.restlet.Context;
 import org.restlet.data.Protocol;
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.spec.consumes.ContractClientSpec;
@@ -421,6 +423,21 @@ class ContractClientAdapterTest {
         assertTrue(adapter.isWriteOperation("peek-order"));
         assertFalse(adapter.isWriteOperation("get-order"));
         assertFalse(adapter.isWriteOperation("unknown"), "not declared");
+    }
+
+    @Test
+    void anAdapterLimitedToReadsShouldRefuseWhatNeitherItsSpecNorItsContractSaysReads() {
+        TestAdapter adapter = adapter(null);
+        ClientAdapter.refuseWritesOfReadOnly(List.of(adapter));
+        adapter.getSpec().setReadOnly(true);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ClientAdapter.refuseWritesOfReadOnly(List.of(adapter)));
+
+        assertTrue(e.getMessage().contains("its operation 'cancel-order'"), e.getMessage());
+        assertTrue(e.getMessage().contains("its operation 'peek-order'"), e.getMessage());
+        assertFalse(e.getMessage().contains("get-order"), e.getMessage());
+        assertFalse(e.getMessage().contains("list-orders"), e.getMessage());
     }
 
     @Test

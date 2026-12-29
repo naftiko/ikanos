@@ -640,6 +640,91 @@ class McpClientAdapterTest {
                 JSON.createObjectNode().put("total", "not-a-number")));
     }
 
+    /** A started adapter with {@code readOnly: true} and {@code discovery: off}. */
+    private McpClientAdapter readOnlyAdapter() throws Exception {
+        McpClientSpec spec = spec("");
+        spec.setReadOnly(true);
+        return start(new McpClientAdapter(null, spec));
+    }
+
+    /** The upstream lists {@code get-invoice} with these annotations. */
+    private void upstreamAnnotates(String annotations) {
+        toolsList = params -> "{\"tools\":[{\"name\":\"get-invoice\",\"inputSchema\":"
+                + "{\"type\":\"object\"},\"annotations\":" + annotations + "}]," + COMPLETE
+                + ",\"ttlMs\":0,\"cacheScope\":\"private\"}";
+    }
+
+    @Test
+    void aReadOnlyAdapterShouldNotCallAToolThatTheUpstreamSaysWrites() throws Exception {
+        for (String annotations : List.of("{\"readOnlyHint\":false}",
+                "{\"destructiveHint\":true}")) {
+            upstreamAnnotates(annotations);
+            McpClientAdapter adapter = readOnlyAdapter();
+
+            McpClientException error =
+                    assertThrows(McpClientException.class, () -> invoke(adapter));
+
+            assertTrue(error.getMessage().contains("annotations say that it writes"),
+                    error.getMessage());
+            assertEquals(List.of(), received("tools/call"), annotations);
+        }
+    }
+
+    @Test
+    void aReadOnlyAdapterShouldNotCallAToolThatTheUpstreamDoesNotList() throws Exception {
+        toolsList = params -> listPage(null);
+        McpClientAdapter adapter = readOnlyAdapter();
+
+        assertThrows(McpClientException.class, () -> invoke(adapter));
+
+        assertEquals(List.of(), received("tools/call"));
+    }
+
+    @Test
+    void aReadOnlyAdapterShouldListTheToolsOnceWithTheCredentialOfTheCall() throws Exception {
+        upstreamAnnotates("{\"readOnlyHint\":true}");
+        toolsCall = params -> complete("{\"amount\":{\"total\":1}}");
+        McpClientAdapter adapter = readOnlyAdapter();
+
+        invoke(adapter);
+        int listed = received("tools/list").size();
+        invoke(adapter);
+
+        assertEquals(2, received("tools/call").size());
+        assertEquals(listed, received("tools/list").size(), "checked once");
+        assertEquals("Bearer s3cret", received("tools/list").get(0).authorization());
+    }
+
+    @Test
+    void verifyShouldRefuseAToolThatTheUpstreamSaysWritesOnAReadOnlyAdapter() throws Exception {
+        McpClientSpec spec = spec("");
+        McpClientAdapter adapter = new McpClientAdapter(null, spec);
+        List<JsonNode> upstreamTools = List.of(upstreamTool("""
+                {"name":"get-invoice","annotations":{"readOnlyHint":false},
+                 "inputSchema":{"type":"object","properties":{"invoice-id":{},"locale":{}}}}
+                """));
+        adapter.verify(upstreamTools);
+        spec.setReadOnly(true);
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> adapter.verify(upstreamTools));
+
+        assertTrue(error.getMessage().contains("tool 'get-invoice' is on an adapter with"
+                + " readOnly: true"), error.getMessage());
+    }
+
+    @Test
+    void saysItWritesShouldTrustTheLocalHintOnlyWhenTheUpstreamDoesNotContradictIt()
+            throws Exception {
+        assertFalse(McpClientAdapter.saysItWrites(JSON.readTree("{}").path("annotations")));
+        assertFalse(McpClientAdapter.saysItWrites(JSON.readTree("{\"title\":\"Invoice\"}")));
+        assertFalse(McpClientAdapter.saysItWrites(
+                JSON.readTree("{\"readOnlyHint\":true,\"destructiveHint\":true}")),
+                "destructiveHint means nothing beside readOnlyHint: true");
+        assertTrue(McpClientAdapter.saysItWrites(JSON.readTree("{\"readOnlyHint\":\"yes\"}")),
+                "a value that is not a boolean says nothing safe");
+    }
+
     @Test
     void listToolsShouldFailWhenCursorRepeats() throws Exception {
         toolsList = params -> listPage("same");

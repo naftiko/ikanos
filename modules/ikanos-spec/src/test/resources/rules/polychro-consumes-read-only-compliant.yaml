@@ -1,0 +1,57 @@
+# Polychro fixture: ikanos-consumes-read-only must NOT fire
+#   - crm: read methods only, a query input named after an override header
+#   - billing: every tool declares hints.readOnly: true
+#   - shared: an import limited to reads, checked by the engine
+#   - open: a writing adapter without the limit, forwarded an override header
+ikanos: "1.0.0-beta12"
+info:
+  title: "Read-only consumed adapters: compliant"
+  description: "Fixture whose read-only adapters only read."
+capability:
+  consumes:
+    - type: http
+      namespace: crm
+      description: "CRM."
+      baseUri: "https://crm.internal"
+      readOnly: true
+      resources:
+        contacts:
+          path: /contacts
+          operations:
+            list-contacts:
+              method: GET
+              inputParameters:
+                X-HTTP-Method: { in: query }
+            check-contacts: { method: HEAD }
+    - type: mcp
+      namespace: billing
+      description: "Billing."
+      endpoint: "https://billing.internal/mcp"
+      readOnly: true
+      tools:
+        get-invoice: { description: "One invoice.", hints: { readOnly: true } }
+    - from: ./shared.yml
+      import: shared
+      readOnly: true
+    - type: http
+      namespace: open
+      description: "No limit."
+      baseUri: "https://open.internal"
+      readOnly: false
+      resources:
+        items:
+          path: /items
+          operations:
+            add-item: { method: POST }
+  exposes:
+    - type: rest
+      namespace: gateway
+      address: localhost
+      port: 8080
+      resources:
+        crm:
+          path: "/crm/{{path}}"
+          forward: { targetNamespace: crm, trustedHeaders: [Accept] }
+        open:
+          path: "/open/{{path}}"
+          forward: { targetNamespace: open, trustedHeaders: [X-HTTP-Method-Override] }

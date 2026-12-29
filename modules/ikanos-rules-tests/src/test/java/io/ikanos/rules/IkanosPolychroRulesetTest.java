@@ -1877,6 +1877,22 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void consumesReadOnlyRuleShouldFireForEveryDeclaredWrite() {
+        LintResult result = lintFixture("rules/polychro-consumes-read-only-violations.yaml");
+        assertEquals(9, findings(result, "error  ikanos-consumes-read-only"),
+            "Expected ikanos-consumes-read-only on the method, the three header inputs, the MCP"
+                + " tool, the SQL procedure, the GraphQL operation and the two forwards."
+                + System.lineSeparator() + result.output());
+    }
+
+    @Test
+    public void consumesReadOnlyRuleShouldNotFireForReads() {
+        LintResult result = lintFixture("rules/polychro-consumes-read-only-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-consumes-read-only"),
+            "Expected no ikanos-consumes-read-only." + System.lineSeparator() + result.output());
+    }
+
+    @Test
     public void sqlWriteStatementRuleShouldFireForATruncate() {
         LintResult result = lintFixture("rules/polychro-sql-consumes-violations.yaml");
         assertEquals(1, findings(result, "ikanos-sql-write-statement"),

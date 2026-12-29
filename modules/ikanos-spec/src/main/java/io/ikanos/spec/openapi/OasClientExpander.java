@@ -218,6 +218,7 @@ public final class OasClientExpander {
             return null;
         }
         http.setTunnel(oas.getTunnel());
+        http.setReadOnly(oas.getReadOnly());
         Map<String, InputParameterSpec> adapterInputs = new LinkedHashMap<>();
         for (InputParameterSpec input : oas.getInputParameters()) {
             adapterInputs.put(input.getName(), input);

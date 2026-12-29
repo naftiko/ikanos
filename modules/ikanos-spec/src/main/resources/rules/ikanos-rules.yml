@@ -56,6 +56,7 @@ functions:
   - mcp-tool-search
   - mcp-tool-description
   - sql-procedures
+  - consumes-read-only
   - elicit-url
   - sample-steps
   - consumed-oauth2
@@ -1421,6 +1422,24 @@ rules:
     then:
       field: "hints"
       function: truthy
+
+  ikanos-consumes-read-only:
+    message: "{{error}}"
+    description: >
+      A `consumes` entry with `readOnly: true` must declare reads only: HTTP
+      operations that use GET, HEAD or OPTIONS, MCP tools with
+      `hints.readOnly: true`, and no SQL procedure or gRPC, GraphQL or Smithy
+      operation with `readOnly: false`. Neither the entry nor a REST `forward`
+      to it may send a header that overrides the HTTP method. The engine and
+      `ikanos validate` refuse the same. What the document does not show is
+      checked by the engine only: the methods of an OpenAPI document (which
+      `ikanos validate` reads too), an operation whose `readOnly` comes from its
+      contract, the upstream annotations of an MCP tool, and an imported entry.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumes-read-only
 
   # Consumed gRPC services (consumes type grpc)
 
