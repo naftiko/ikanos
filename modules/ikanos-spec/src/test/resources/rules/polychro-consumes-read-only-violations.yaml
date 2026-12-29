@@ -53,7 +53,7 @@ capability:
       endpoint: "https://tracker.internal/graphql"
       readOnly: true
       inputParameters:
-        X-HTTP-Method-Override: { value: DELETE }
+        X-HTTP-Method-Override: { in: header, value: DELETE }
       operations:
         save-issue: { description: "Save.", document: "mutation { save { id } }", readOnly: false }
   exposes:
