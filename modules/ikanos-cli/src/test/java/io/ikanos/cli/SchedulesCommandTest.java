@@ -189,6 +189,19 @@ public class SchedulesCommandTest {
     }
 
     @Test
+    void resumeShouldSayThatMissedTimesAreSkippedWhenTheScheduleCatchesNothingUp() {
+        answer("/events/schedules/" + FLOW + "/resume", 200,
+                "{\"flow\":\"" + FLOW + "\",\"paused\":false,\"catchUp\":\"none\","
+                        + "\"next\":\"2020-01-01T02:00:00Z\"}");
+
+        int exitCode = schedules("resume", FLOW);
+
+        assertEquals(0, exitCode);
+        assertEquals("Schedule of " + FLOW + ": ACTIVE, the scheduled times missed meanwhile"
+                + " are skipped (catchUp: none)", outCapture.toString().strip());
+    }
+
+    @Test
     void listShouldShowAsDueANextTimeThatHasCome() throws Exception {
         List<String> lines = SchedulesListCommand.table(IkanosMappers.json().readTree("""
                 [{"flow":"sales.nightly-reconcile","form":"every 3600000 ms","paused":false,

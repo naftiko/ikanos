@@ -102,8 +102,10 @@ public class SchedulesCommand implements Runnable {
         String next = schedule.path("next").asString("");
         // Right after a resume, the next time may be one missed during the pause, which the
         // schedule's catchUp handles at its next read: not a time to come
-        String upcoming = next.isEmpty() ? "" : isDue(next) ? ", a scheduled time is due"
-                : ", next at " + next;
+        String upcoming = next.isEmpty() ? "" : !isDue(next) ? ", next at " + next
+                : "none".equals(schedule.path("catchUp").asString("")) ? ", the scheduled times"
+                        + " missed meanwhile are skipped (catchUp: none)"
+                        : ", a scheduled time is due";
         System.out.println("Schedule of " + schedule.path("flow").asString(flow) + ": "
                 + (paused ? "PAUSED" : "ACTIVE") + upcoming);
         return 0;
