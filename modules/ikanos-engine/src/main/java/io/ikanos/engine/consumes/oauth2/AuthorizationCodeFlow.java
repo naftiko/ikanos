@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -113,11 +114,14 @@ public final class AuthorizationCodeFlow {
      * The scopes to ask for: the declared ones, else the ones the server asks for; with
      * {@code offline_access} when the authorization server lists it, since some issue a refresh
      * token only then. None at all when nothing says which.
+     *
+     * @param more scopes to ask for beside those, such as the ones a tool declares (#1611)
      */
     public static List<String> scopes(ConsumedOAuth2AuthenticationSpec spec,
-            SignInTarget target) {
+            SignInTarget target, Collection<String> more) {
         List<String> scopes = new ArrayList<>(spec.getScopes() != null && !spec.getScopes()
                 .isEmpty() ? spec.getScopes() : target.scopes());
+        more.stream().filter(scope -> !scopes.contains(scope)).forEach(scopes::add);
         if (!scopes.isEmpty() && !scopes.contains("offline_access")
                 && target.server().scopesSupported().contains("offline_access")) {
             scopes.add("offline_access");
@@ -263,7 +267,8 @@ public final class AuthorizationCodeFlow {
                 // Kept only when it cannot be renewed: one secret less at rest
                 refreshToken == null ? accessToken : null,
                 refreshToken == null && expiresIn != null ? now.getEpochSecond() + expiresIn
-                        : null);
+                        : null,
+                scopes);
     }
 
     /** The parameters of a redirect's query, decoded, each with its values in order. */

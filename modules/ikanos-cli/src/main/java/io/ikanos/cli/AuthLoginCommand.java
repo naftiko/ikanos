@@ -21,8 +21,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import org.restlet.Client;
 import org.slf4j.Logger;
@@ -31,6 +33,7 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.consumes.oauth2.AuthorizationCodeFlow;
+import io.ikanos.engine.consumes.oauth2.BearerChallenge;
 import io.ikanos.engine.consumes.oauth2.ClientMetadataDocument;
 import io.ikanos.engine.consumes.oauth2.OAuth2Login;
 import io.ikanos.engine.consumes.oauth2.OAuth2Login.Registration;
@@ -114,6 +117,11 @@ public class AuthLoginCommand implements Callable<Integer> {
         description = "Register or enter a client again rather than use the earlier login's.")
     private boolean newClient;
 
+    @Option(names = "--scope", paramLabel = "<scope>",
+        description = "Ask for this scope too, beside those of the adapter, of its tools and of "
+            + "the earlier login. Repeatable. The engine names the ones a call lacked.")
+    private List<String> moreScopes = new ArrayList<>();
+
     @Option(names = "--timeout", paramLabel = "<seconds>", defaultValue = "300",
         description = "How long to wait for the user. Default: ${DEFAULT-VALUE}")
     private int timeoutSeconds;
@@ -173,6 +181,12 @@ public class AuthLoginCommand implements Callable<Integer> {
 
     private int run() throws Exception {
         URI redirect = redirect(redirectUri);
+        for (String scope : moreScopes) {
+            if (!BearerChallenge.isScope(scope)) {
+                throw new IllegalArgumentException("--scope takes one scope, without spaces, double"
+                        + " quotes or backslashes: repeat it for another");
+            }
+        }
         IkanosSpec spec = load(Path.of(filePath));
         ClientSpec adapter = adapter(spec);
         String name = adapter.getNamespace();
@@ -205,8 +219,10 @@ public class AuthLoginCommand implements Callable<Integer> {
                     : SignInTarget.declared(name, oauth2, bindings, null);
             // Before a client is registered for nothing
             AuthorizationCodeFlow.requirePkce(target.server());
-            List<String> scopes = AuthorizationCodeFlow.scopes(oauth2, target);
-            OAuth2Login earlier = newClient ? null : previous(oauth2, bindings);
+            OAuth2Login previous = previous(oauth2, bindings);
+            List<String> scopes = AuthorizationCodeFlow.scopes(oauth2, target,
+                    moreScopes(adapter, target, previous));
+            OAuth2Login earlier = newClient ? null : previous;
             SignInClient client = new SignInClients(name, oauth2, bindings, http).choose(
                     target.server(), listener.redirectUri(), scopes, clientName,
                     earlier, prompt, note -> System.out.println(safe(note)));
@@ -225,6 +241,24 @@ public class AuthLoginCommand implements Callable<Integer> {
         } finally {
             http.stop();
         }
+    }
+
+    /**
+     * The scopes to ask for beside the adapter's: those its tools declare and, when {@code --scope}
+     * adds some, those of the earlier login at the same server, so that none is lost (#1611).
+     */
+    private Set<String> moreScopes(ClientSpec adapter, SignInTarget target, OAuth2Login previous) {
+        Set<String> more = new LinkedHashSet<>();
+        if (adapter instanceof McpClientSpec mcp) {
+            mcp.getTools().values().stream().filter(tool -> tool != null
+                    && tool.getScopes() != null).forEach(tool -> more.addAll(tool.getScopes()));
+        }
+        if (!moreScopes.isEmpty() && previous != null
+                && previous.issuer().equals(target.server().issuer())) {
+            more.addAll(previous.scopes());
+        }
+        more.addAll(moreScopes);
+        return more;
     }
 
     /** The binds that have a value: the login itself may have none yet. */

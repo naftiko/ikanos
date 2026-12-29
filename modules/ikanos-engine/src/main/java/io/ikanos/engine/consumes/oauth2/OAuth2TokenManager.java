@@ -16,6 +16,7 @@ package io.ikanos.engine.consumes.oauth2;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.List;
@@ -172,6 +173,15 @@ public final class OAuth2TokenManager {
      */
     private static final int MAX_SPENT = 512;
 
+    /** How long scopes the authorization server refused are not asked for again (#1611). */
+    static final Duration REFUSED_SCOPES_WAIT = Duration.ofMinutes(5);
+
+    /** The most scopes learnt beyond the configured ones: the challenges come from the API. */
+    static final int MAX_LEARNT_SCOPES = 64;
+
+    /** The most refused scope sets remembered; past that, no other is tried until one ends. */
+    static final int MAX_REFUSED_SCOPE_SETS = 8;
+
     /** How often a waiting replica looks for that token. */
     static final Duration SHARED_POLL = Duration.ofMillis(100);
 
@@ -239,6 +249,15 @@ public final class OAuth2TokenManager {
     private volatile TokenEndpointDiscovery.Discovered discovered;
     /** Guarded by {@link #lock}: the client authentication method chosen with discovery. */
     private String discoveredMethod;
+    /**
+     * The scopes requested beyond the configured ones: those a challenge or a tool asked for
+     * (#1611). Written under {@link #lock}; immutable.
+     */
+    private volatile List<String> learntScopes = List.of();
+    /** Guarded by {@link #lock}: what the server said it granted when no scope was requested. */
+    private List<String> defaultScopes = List.of();
+    /** Guarded by {@link #lock}: learnt scope sets the server refused, and until when. */
+    private final Map<Set<String>, Instant> refusedScopes = new LinkedHashMap<>();
     private final TokenEndpointDiscovery discovery;
     /**
      * Where the tokens are kept for every replica, under a durability mode; {@code null} under
@@ -319,17 +338,179 @@ public final class OAuth2TokenManager {
         return this;
     }
 
-    /** @return the scopes this adapter requests: declared, or found by discovery; never null */
+    /**
+     * @return the scopes this adapter requests: declared, of the login, or found by discovery, then
+     *         those learnt from a challenge or a tool; never null
+     */
     public List<String> requestedScopes() {
+        return withLearnt(learntScopes);
+    }
+
+    private List<String> withLearnt(List<String> learnt) {
+        List<String> configured = configuredScopes();
+        if (learnt.isEmpty()) {
+            return configured;
+        }
+        Set<String> scopes = new LinkedHashSet<>(configured);
+        scopes.addAll(learnt);
+        return List.copyOf(scopes);
+    }
+
+    private List<String> configuredScopes() {
         if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
             return spec.getScopes();
         }
-        OAuth2Login signedIn = login;
+        OAuth2Login signedIn = spec.usesLogin() ? login : null;
         if (signedIn != null && !signedIn.scopes().isEmpty()) {
             return signedIn.scopes();
         }
         TokenEndpointDiscovery.Discovered found = discovered;
         return found != null ? found.scopes() : List.of();
+    }
+
+    /**
+     * Whether this adapter can get a token with more scopes on its own (#1611). Not with a user's
+     * refresh token, whose scopes the user granted (RFC 6749 §6): that takes the user again.
+     */
+    private boolean stepsUp() {
+        return ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(spec.getGrant());
+    }
+
+    /**
+     * A token with the scopes the API asked for in a {@code 403} with {@code insufficient_scope},
+     * beside those requested so far (MCP authorization, "Step-Up Authorization Flow", #1611). The
+     * token is shared, so the next calls send it too. The caller retries once with it.
+     *
+     * <p>One token request per scope set: a set whose token the API still refuses is not requested
+     * again while that token holds, nor is one the authorization server refused, for
+     * {@link #REFUSED_SCOPES_WAIT}. A refused step-up leaves the current token in use.</p>
+     *
+     * @param key   whose token; only {@link CallerKey#SERVICE} today
+     * @param sent  the token the API found insufficient
+     * @param asked the scopes of its challenge
+     * @return the token to retry with, or {@code null} when there is none to be had, so the refusal
+     *         is the caller's to answer
+     * @throws TokenUnavailableException when the call was cancelled meanwhile
+     */
+    public String stepUp(CallerKey key, String sent, List<String> asked) {
+        requireService(key);
+        if (asked.isEmpty() || !stepsUp()) {
+            return null;
+        }
+        lock.lock();
+        try {
+            Token held = current;
+            if (held != null && withLearnt(held.learnt()).containsAll(asked)
+                    && clock.instant().isBefore(held.expiresAt())) {
+                // Requested with them already: by another call since, or in vain
+                return held.value().equals(sent) ? null : unlessCancelled(held.value());
+            }
+            return widen(asked);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Has the token carry {@code scopes}, which a tool declares, before it is called (#1611). When
+     * the authorization server refuses them, the call goes on with the current token: the API
+     * decides.
+     *
+     * @throws TokenUnavailableException when the call was cancelled meanwhile
+     */
+    public void require(CallerKey key, List<String> scopes) {
+        requireService(key);
+        if (scopes == null || !stepsUp() || requestedScopes().containsAll(scopes)) {
+            return;
+        }
+        lock.lock();
+        try {
+            if (!requestedScopes().containsAll(scopes)) {
+                widen(scopes);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Requests a token with {@code scopes} beside the ones requested so far, and keeps the current
+     * one when that fails. Called with {@link #lock} held.
+     *
+     * @return the new token, or {@code null}
+     */
+    private String widen(List<String> scopes) {
+        Instant now = clock.instant();
+        Set<String> learnt = new LinkedHashSet<>(learntScopes);
+        List<String> configured = configuredScopes();
+        if (configured.isEmpty()) {
+            // Requested none so far: naming some would drop the ones the server gives by default
+            learnt.addAll(defaultScopes);
+        }
+        scopes.stream().filter(scope -> !configured.contains(scope)).forEach(learnt::add);
+        refusedScopes.values().removeIf(until -> !now.isBefore(until));
+        if (learnt.size() > MAX_LEARNT_SCOPES || refusedScopes.containsKey(learnt)
+                || refusedScopes.size() >= MAX_REFUSED_SCOPE_SETS || now.isBefore(retryAt)) {
+            return null;
+        }
+        List<String> before = learntScopes;
+        Token held = current;
+        int failuresBefore = failures;
+        learntScopes = List.copyOf(learnt);
+        // Not served meanwhile, or a failure would answer it as the new one
+        current = null;
+        try {
+            return obtain(now, held == null ? refusedToken : held.value());
+        } catch (TokenUnavailableException e) {
+            if (current == null) {
+                learntScopes = before;
+                current = held;
+                if (e.getCause() instanceof TokenRequestFailure failure && failure.refusesScopes) {
+                    refusedScopes.put(learnt, now.plus(REFUSED_SCOPES_WAIT));
+                    // The endpoint works: only these scopes are refused
+                    failures = failuresBefore;
+                    retryAt = Instant.MIN;
+                }
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Logs that the API refused the token for want of {@code asked}, and what can be done about
+     * it: only the operator can, when this is called (#1611).
+     */
+    void reportInsufficientScope(List<String> asked) {
+        logger().log(Level.WARNING, "consumes '" + namespace + "': the API refused the access token"
+                + " with insufficient_scope; it asks for scopes " + asked + ", the adapter requests "
+                + requestedScopes() + ". " + scopeAdvice(asked));
+    }
+
+    private String scopeAdvice(List<String> asked) {
+        if (asked.isEmpty()) {
+            return "The API does not say which: see its documentation";
+        }
+        if (spec.usesLogin()) {
+            OAuth2Login signedIn = login;
+            if (signedIn == null) {
+                return "The user's login lacks them";
+            }
+            List<String> missing = asked.stream()
+                    .filter(scope -> !signedIn.requestedScopes().contains(scope)
+                            && !signedIn.scopes().contains(scope)).toList();
+            // Asked for at the sign-in already: another one would change nothing
+            return missing.isEmpty() ? "The user's sign-in at " + signedIn.issuer() + " asked for"
+                    + " them already: the user, or the client, may not be given them"
+                    : "Only the user can grant them: sign in again with "
+                            + OAuth2Login.command(namespace, missing);
+        }
+        return stepsUp() ? "The authorization server gave no token with them that the API accepts:"
+                + " have them granted to the client"
+                : "A refresh token carries only the scopes the user granted: bind one obtained with"
+                        + " them, and declare them in scopes";
     }
 
     /**
@@ -387,7 +568,7 @@ public final class OAuth2TokenManager {
         }
         try {
             if (current == before && !shared.value().equals(refusedToken)) {
-                current = shared;
+                take(shared);
             }
         } finally {
             lock.unlock();
@@ -422,7 +603,7 @@ public final class OAuth2TokenManager {
             Token shared = state == null ? null : stored(true);
             if (shared != null && !shared.value().equals(failedToken)
                     && now.isBefore(shared.expiresAt())) {
-                current = shared;
+                take(shared);
                 return unlessCancelled(shared.value());
             }
             if (now.isBefore(lastRenewal.plus(MIN_RENEWAL_INTERVAL))) {
@@ -522,7 +703,7 @@ public final class OAuth2TokenManager {
     private String obtainShared(Instant now, String refused) {
         Token shared = stored(true);
         if (usable(shared, refused, now)) {
-            current = shared;
+            take(shared);
             return shared.value();
         }
         ClientState.Lease lease = state.tryLease(storeKey("oauth2/refresh/"), REFRESH_LEASE);
@@ -540,7 +721,7 @@ public final class OAuth2TokenManager {
         try {
             Token shared = stored(true);
             if (usable(shared, refused, now)) {
-                current = shared;
+                take(shared);
                 return shared.value();
             }
             if (!isRefreshGrant() || now.isBefore(retryAt)) {
@@ -587,7 +768,7 @@ public final class OAuth2TokenManager {
             at = clock.instant();
             Token shared = found.answered() ? stored(true) : null;
             if (usable(shared, refused, at)) {
-                current = shared;
+                take(shared);
                 return shared.value();
             }
         }
@@ -783,7 +964,7 @@ public final class OAuth2TokenManager {
             Token shared = stored(true);
             if (shared != null && !shared.value().equals(refused)
                     && at.isBefore(shared.expiresAt())) {
-                current = shared;
+                take(shared);
                 return shared.value();
             }
             ClientState.Lease lease = state.tryLease(storeKey("oauth2/refresh/"), REFRESH_LEASE);
@@ -806,7 +987,17 @@ public final class OAuth2TokenManager {
     }
 
     /**
-     * The access token kept in the store, or {@code null}.
+     * Makes a token read from the store the current one, with the scopes another replica learnt.
+     * Called with {@link #lock} held.
+     */
+    private void take(Token shared) {
+        current = shared;
+        learntScopes = shared.learnt();
+    }
+
+    /**
+     * The access token kept in the store, or {@code null}: also when it was requested without a
+     * scope this replica has learnt since.
      *
      * @param fresh whether to read the store rather than the client state's short cache
      */
@@ -822,7 +1013,13 @@ public final class OAuth2TokenManager {
         if (value == null || value.isBlank()) {
             return null;
         }
-        return new Token(value, instant(node.get("renewAt")), instant(node.get("expiresAt")));
+        List<String> learnt = BearerChallenge.scopes(node.path("learntScopes").asString(null),
+                MAX_LEARNT_SCOPES);
+        if (!learnt.containsAll(learntScopes)) {
+            return null;
+        }
+        return new Token(value, instant(node.get("renewAt")), instant(node.get("expiresAt")),
+                List.copyOf(learnt));
     }
 
     private static Instant instant(JsonNode millis) {
@@ -837,6 +1034,9 @@ public final class OAuth2TokenManager {
         }
         ObjectNode node = IkanosMappers.json().createObjectNode();
         node.put("accessToken", token.value());
+        if (!token.learnt().isEmpty()) {
+            node.put("learntScopes", String.join(" ", token.learnt()));
+        }
         Duration ttl = null;
         if (!Instant.MAX.equals(token.expiresAt())) {
             node.put("renewAt", token.renewAt().toEpochMilli());
@@ -1131,11 +1331,9 @@ public final class OAuth2TokenManager {
         // Left out after a sign-in: the refresh then keeps the scopes the user granted (RFC 6749
         // §6), which may be fewer than the ones requested, and naming others would fail it
         boolean asksScopes = !spec.usesLogin();
-        if (asksScopes && spec.getScopes() != null && !spec.getScopes().isEmpty()) {
-            form.add("scope", String.join(" ", spec.getScopes()));
-        } else if (asksScopes && discovered != null && !discovered.scopes().isEmpty()) {
-            // Left out: what the server's challenge asked for, then its scopes_supported
-            form.add("scope", String.join(" ", discovered.scopes()));
+        List<String> scopes = requestedScopes();
+        if (asksScopes && !scopes.isEmpty()) {
+            form.add("scope", String.join(" ", scopes));
         }
         String target = resource();
         if (target != null) {
@@ -1211,7 +1409,7 @@ public final class OAuth2TokenManager {
                     + " authorization server issued no refresh token: sign in again with "
                     + OAuth2Login.command(namespace));
         }
-        return new Token(kept.accessToken(), expiresAt, expiresAt);
+        return new Token(kept.accessToken(), expiresAt, expiresAt, List.of());
     }
 
     private String render(String template, String what) {
@@ -1333,7 +1531,8 @@ public final class OAuth2TokenManager {
         }
         String error = errorCode(body);
         return new TokenRequestFailure(Level.SEVERE, "the token endpoint refused the request (HTTP "
-                + status + (error != null ? ", error " + error : "") + ")");
+                + status + (error != null ? ", error " + error : "") + ")",
+                error == null || !CLIENT_REFUSED.contains(error));
     }
 
     /** The {@code error} member of an RFC 6749 error answer, when it is a plain code. */
@@ -1385,7 +1584,10 @@ public final class OAuth2TokenManager {
             renewAt = now.plusSeconds(expiresIn - margin);
             expiresAt = now.plusSeconds(expiresIn);
         }
-        return new Token(accessToken, renewAt, expiresAt);
+        if (requestedScopes().isEmpty()) {
+            defaultScopes = BearerChallenge.scopes(node.path("scope").asString(null));
+        }
+        return new Token(accessToken, renewAt, expiresAt, learntScopes);
     }
 
     /**
@@ -1466,8 +1668,11 @@ public final class OAuth2TokenManager {
         return Context.getCurrentLogger();
     }
 
-    /** An access token and the instant from which it is renewed. */
-    private record Token(String value, Instant renewAt, Instant expiresAt) {
+    /**
+     * An access token, the instant from which it is renewed, and the scopes it was requested with
+     * beyond the configured ones.
+     */
+    private record Token(String value, Instant renewAt, Instant expiresAt, List<String> learnt) {
 
         @Override
         public String toString() {
@@ -1493,10 +1698,17 @@ public final class OAuth2TokenManager {
         private static final long serialVersionUID = 1L;
 
         private final transient Level level;
+        /** Whether the server answered and does not refuse the client: maybe the scopes, then. */
+        private final boolean refusesScopes;
 
         TokenRequestFailure(Level level, String message) {
+            this(level, message, false);
+        }
+
+        TokenRequestFailure(Level level, String message, boolean refusesScopes) {
             super(message, null, false, false);
             this.level = level;
+            this.refusesScopes = refusesScopes;
         }
     }
 }

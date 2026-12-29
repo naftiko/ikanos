@@ -228,7 +228,7 @@ class McpOAuth2DiscoveryTest {
     }
 
     @Test
-    void insufficientScopeShouldEndTheCallNamingTheScopesWithoutARetry()
+    void insufficientScopeShouldStepUpOnceThenEndTheCallNamingTheScopes()
             throws Exception {
         Upstream upstream = new Upstream();
         McpClientAdapter adapter = adapter(upstream);
@@ -242,8 +242,31 @@ class McpOAuth2DiscoveryTest {
         assertNotNull(refused, e.toString());
         assertTrue(refused.getMessage().contains("crm.read crm.admin"), refused.getMessage());
         assertTrue(refused.getMessage().contains("'billing'"), refused.getMessage());
-        assertEquals(1, upstream.tokenRequests.size(), "A 403 is not retried with a renewed token");
-        assertEquals(2, upstream.mcpAuthorizations.size(), "tools/list, then the refused call");
+        assertEquals(2, upstream.tokenRequests.size(), "One step-up (#1611)");
+        assertEquals("crm.read crm.admin",
+                upstream.tokenRequests.get(1).getFirstValue("scope"));
+        assertEquals(List.of("tok-1", "tok-1", "tok-2"), upstream.mcpAuthorizations,
+                "tools/list, then the refused call and its one retry");
+
+        assertThrows(Exception.class, () -> adapter.prepare("get-invoice", Map.of()).invoke());
+        assertEquals(2, upstream.tokenRequests.size(), "Not asked for the same scopes again");
+        assertEquals(4, upstream.mcpAuthorizations.size());
+    }
+
+    @Test
+    void scopesOfAToolShouldBeRequestedBeforeItsFirstCall() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream);
+        adapter.getMcpClientSpec().getTools().get("get-invoice").setScopes(List.of("crm.admin"));
+        adapter.start();
+
+        adapter.prepare("get-invoice", Map.of()).invoke();
+        adapter.prepare("get-invoice", Map.of()).invoke();
+
+        assertEquals(2, upstream.tokenRequests.size());
+        assertEquals("crm.read crm.admin",
+                upstream.tokenRequests.get(1).getFirstValue("scope"));
+        assertEquals(List.of("tok-1", "tok-2", "tok-2"), upstream.mcpAuthorizations);
     }
 
     @Test

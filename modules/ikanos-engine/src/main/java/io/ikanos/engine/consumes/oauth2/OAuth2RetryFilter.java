@@ -20,7 +20,8 @@ import org.restlet.Restlet;
 /**
  * A client-side filter in front of the connector of a consumed {@code oauth2} MCP adapter
  * (#1218): it sends the request through the adapter's client and, when the upstream refuses the
- * token with {@code 401}, renews it and sends the request once more ({@link OAuth2Retry}).
+ * token with {@code 401}, or for want of a scope, gets another and sends the request once more
+ * ({@link OAuth2Retry}).
  *
  * <p>Whatever sends the request is behind the filter, so the retry survives a change of
  * transport: a Restlet {@code Client}, as the MCP client's

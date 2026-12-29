@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.mcp;
 
 import java.lang.ref.WeakReference;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -26,6 +27,7 @@ import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.CallerKey;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.StepOutcomes;
@@ -790,8 +792,8 @@ public final class RestletUpstreamTransport {
 
     /**
      * What the Restlet client sends through: the adapter's connector, behind the client-side
-     * filter of an {@code oauth2} adapter (#1218, #1220), which renews a refused token and sends
-     * the request once more, and ends the call on {@code insufficient_scope}. Restlet's MCP client
+     * filter of an {@code oauth2} adapter (#1218, #1220, #1611), which gets another token when the
+     * upstream refuses the one sent, and sends the request once more. Restlet's MCP client
      * takes a {@code Client}, not a {@code Restlet}, so the filter sits in a {@code Client} with
      * no connector of its own; each Restlet client of the transport gets one, over the same
      * connector and token manager.
@@ -933,6 +935,13 @@ public final class RestletUpstreamTransport {
         return "Upstream MCP server at " + endpoint + " speaks the legacy revision "
                 + negotiatedVersion() + ", which " + what + " (MCP " + McpProtocol.MODERN_VERSION
                 + " only)";
+    }
+
+    /** Has the token of an {@code oauth2} adapter carry the scopes a tool declares (#1611). */
+    void requireScopes(List<String> scopes) {
+        if (tokens != null) {
+            tokens.require(CallerKey.SERVICE, scopes);
+        }
     }
 
     /** {@link #call(String, String, ObjectNode, Map, boolean)} with the credential. */

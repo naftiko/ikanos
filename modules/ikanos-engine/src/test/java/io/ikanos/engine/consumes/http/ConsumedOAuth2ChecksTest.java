@@ -30,6 +30,7 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -659,5 +660,25 @@ class ConsumedOAuth2ChecksTest {
                 "https://a.example.com/c.json#x", "not a url")) {
             assertTrue(ConsumedOAuth2Checks.invalidClientMetadataUrl(url) != null, url);
         }
+    }
+
+    @Test
+    void toolScopesShouldNeedAnOAuth2GrantThatCanAskForThem() {
+        McpClientSpec client = mcp();
+        McpClientToolSpec tool = new McpClientToolSpec();
+        tool.setScopes(List.of("crm.write"));
+        client.getTools().put("update", tool);
+        assertTrue(ConsumedOAuth2Checks.unsupportedToolScopes(client).contains("oauth2"));
+
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        client.setAuthentication(spec);
+        assertNull(ConsumedOAuth2Checks.unsupportedToolScopes(client));
+        tool.setScopes(List.of("two scopes"));
+        assertTrue(ConsumedOAuth2Checks.unsupportedToolScopes(client).contains("scope tokens"));
+
+        tool.setScopes(List.of("crm.write"));
+        spec.setGrant("refreshToken");
+        assertTrue(ConsumedOAuth2Checks.unsupportedToolScopes(client).contains("'update'"));
+        assertNull(ConsumedOAuth2Checks.unsupportedToolScopes(HTTP));
     }
 }

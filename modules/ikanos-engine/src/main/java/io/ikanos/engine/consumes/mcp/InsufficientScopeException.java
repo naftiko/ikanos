@@ -18,10 +18,9 @@ import io.ikanos.engine.consumes.oauth2.BearerChallenge;
 
 /**
  * An upstream MCP server answered {@code 403} with {@code error="insufficient_scope"} (#1220): the
- * adapter's token is valid but lacks a scope this call needs. A client-credentials client may step
- * up or abort; the engine aborts, and names the scopes the server asked for, so an operator can
- * grant them to the client or declare them in {@code scopes}. The call is never retried: a new
- * token of the same client would carry the same scopes.
+ * adapter's token is valid but lacks a scope this call needs, and the engine could not get one that
+ * has it (#1611): the authorization server refuses it, or only a user can grant it. It names the
+ * scopes the server asked for, so an operator can grant them.
  *
  * <p>The exposed adapters find it in the cause chain ({@link #find}) to say so, rather than
  * report a generic upstream failure. A journaled action records it under

@@ -338,6 +338,10 @@ public final class ConsumedAuthentication {
         List<String> errors = new ArrayList<>();
         for (ClientSpec client : consumedClients(spec)) {
             AuthenticationSpec authentication = authenticationOf(client);
+            String scopes = ConsumedOAuth2Checks.unsupportedToolScopes(client);
+            if (scopes != null) {
+                errors.add("consumes '" + client.getNamespace() + "': " + scopes);
+            }
             if (authentication == null) {
                 continue;
             }

@@ -4584,6 +4584,16 @@
           "type": "boolean",
           "default": false,
           "description": "If true, the upstream may ask for input during a call to this tool, and its questions pass through to the caller of the flow or operation that calls it, keyed under the calling step's path. A flow that calls such a tool asks for input, as one with an `elicit` step does. An upstream that asks without this declaration fails the step."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[!#-\\[\\]-~]{1,128}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Scopes this tool needs beside those of `authentication`, which must be `oauth2`. With `grant: clientCredentials`, the token is requested with them before the tool's first call, and keeps them for the adapter's next calls; if the authorization server refuses them, the call is sent with the current token. With `grant: authorizationCode`, `ikanos auth login` asks the user for the scopes of every tool. Refused with `grant: refreshToken`, whose token carries only the scopes the user granted. Leaving them out is fine when the server answers `403` with `insufficient_scope`: the token is then requested with the scopes it names."
         }
       },
       "required": [

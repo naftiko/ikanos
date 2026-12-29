@@ -378,15 +378,19 @@ def start(path, env, log_path):
     return None
 
 
-def login(path, env, log_path):
+def login(path, env, log_path, scopes=()):
     """Signs in with ikanos auth login, being the user's browser; returns whether it did.
+
+    scopes are the ones the engine's log says to ask for too. They go in an argument list, never
+    through a shell.
 
     The command prints the address to open. A browser follows the redirects of the suite's
     authorization server, which grants without asking, back to the address the command listens on.
     """
     command = ["java", *JAVA_OPTS, "-jar", JAR, "auth", "login", path, "--namespace", "upstream",
                "--no-browser", "--redirect-uri", "http://127.0.0.1:0/callback",
-               "--timeout", str(LOGIN_SECONDS)]
+               "--timeout", str(LOGIN_SECONDS),
+               *(f"--scope={scope}" for scope in scopes)]
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, env={**os.environ, **env},
                                encoding="utf-8", errors="replace", start_new_session=True)
@@ -439,6 +443,8 @@ BIND_FAILURE = re.compile(r"BindException|Address already in use")
 CAUSE = re.compile(r"\b(ERROR|WARN)\b|^\s*Caused by:|^Error:")
 # What the engine logs when only its operator can go on
 SIGN_IN_AGAIN = "sign in again with"
+# The scopes in the command it names (OAuth2Login.command), each quoted as '--scope=...'
+NAMED_SCOPE = re.compile(r" '--scope=([^' ]+)'")
 
 
 def read_text(path):
@@ -630,7 +636,10 @@ def main():
                     # What the engine asks of its operator, done once: the login is read at start
                     log("Ikanos asks to sign in again")
                     stop(process)
-                    if not login(stem + ".yml", env, stem + "-login.log"):
+                    # The command the engine names, with the scopes it says the login lacks
+                    asked = read_text(stem + ".log").rpartition(SIGN_IN_AGAIN)[2].split("\n")[0]
+                    if not login(stem + ".yml", env, stem + "-login.log",
+                                 NAMED_SCOPE.findall(asked)):
                         return 1
                     process, port = serve()
                     if process is None:

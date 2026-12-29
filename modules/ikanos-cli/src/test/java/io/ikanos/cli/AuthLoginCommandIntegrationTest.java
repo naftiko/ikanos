@@ -247,6 +247,30 @@ class AuthLoginCommandIntegrationTest {
     }
 
     @Test
+    void loginShouldAskForTheScopesOfTheToolsAndTheOnesTheEngineNames() throws Exception {
+        Path file = capability(adapter("crm", idp, "allowLoopbackHttpDiscovery: true"));
+        Files.writeString(file, Files.readString(file).replace(
+                "get-item: { description: Retrieve one item }",
+                "get-item: { description: Retrieve one item, scopes: [crm.items] }"));
+        assertEquals(0, run(file), text());
+        assertEquals(List.of("crm.read crm.items"), idp.authorizations.get(0).get("scope"));
+
+        assertEquals(0, run(file, "--scope=crm.write", "--scope=--evil"), text());
+        assertEquals(List.of("crm.read crm.items crm.write --evil"),
+                idp.authorizations.get(1).get("scope"));
+        assertEquals(List.of("crm.read", "crm.items", "crm.write", "--evil"),
+                login("crm-login").requestedScopes());
+
+        assertEquals(0, run(file, "--scope", "crm.admin"), text());
+        assertEquals(List.of("crm.read crm.items crm.write --evil crm.admin"),
+                idp.authorizations.get(2).get("scope"), "The earlier ones are not lost");
+        assertEquals(1, run(file, "--scope", "two scopes"));
+        // A scope named as an option is refused, never taken for that option
+        assertEquals(2, run(file, "--scope=--new-client"));
+        assertEquals(3, idp.authorizations.size());
+    }
+
+    @Test
     void loginShouldRefuseAnAnswerWithoutTheAdvertisedIssuer() throws Exception {
         idp.answeredIssuer = null;
         assertRefused("has no iss");

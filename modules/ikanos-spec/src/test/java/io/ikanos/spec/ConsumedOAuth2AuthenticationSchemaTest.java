@@ -215,6 +215,23 @@ class ConsumedOAuth2AuthenticationSchemaTest {
     }
 
     @Test
+    void schemaShouldAcceptScopeTokensOnAConsumedMcpTool() throws Exception {
+        String capability = mcp(MCP_DISCOVERED);
+        assertValid(withToolScopes(capability, "[crm.read, 'https://crm.example/write', '~[]!']"));
+        for (String scopes : List.of("[]", "[a, a]", "['two scopes']", "['a\"b']", "['a\\b']",
+                "crm.read")) {
+            assertInvalid(withToolScopes(capability, scopes));
+        }
+    }
+
+    /** The first tool description is the consumed tool's. */
+    private static String withToolScopes(String capability, String scopes) {
+        return capability.replaceFirst("(?m)^( *)description: Retrieve one account$",
+                "$1description: Retrieve one account\n$1scopes: "
+                        + java.util.regex.Matcher.quoteReplacement(scopes));
+    }
+
+    @Test
     void schemaShouldAcceptOnlyServicePropagationForNow() throws Exception {
         assertValid(http(SECRET_POST + "propagation: service\n"));
         assertInvalid(http(SECRET_POST + "propagation: exchange\n"));

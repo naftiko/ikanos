@@ -41,11 +41,12 @@ import tools.jackson.databind.node.ObjectNode;
  * @param refreshToken          the refresh token, or {@code null} when the server issued none
  * @param accessToken           the access token, only when there is no refresh token
  * @param accessTokenExpiresAt  when that access token expires, in epoch seconds, or {@code null}
+ * @param requestedScopes       the scopes the sign-in asked for, whatever was granted (#1611)
  */
 public record OAuth2Login(String issuer, Registration registration, String clientId,
         String clientSecret, Long clientSecretExpiresAt, String clientAuthentication,
         List<String> clientScopes, String redirectUri, String resource, List<String> scopes, String refreshToken,
-        String accessToken, Long accessTokenExpiresAt) {
+        String accessToken, Long accessTokenExpiresAt, List<String> requestedScopes) {
 
     /** How the client of a login was chosen, in the order the MCP specification sets. */
     public enum Registration {
@@ -62,11 +63,22 @@ public record OAuth2Login(String issuer, Registration registration, String clien
     public OAuth2Login {
         scopes = scopes == null ? List.of() : List.copyOf(scopes);
         clientScopes = clientScopes == null ? List.of() : List.copyOf(clientScopes);
+        requestedScopes = requestedScopes == null ? List.of() : List.copyOf(requestedScopes);
         if (isBlank(issuer) || registration == null || isBlank(clientId)
                 || isBlank(clientAuthentication)
                 || (isBlank(refreshToken) && isBlank(accessToken))) {
             throw new IllegalArgumentException("not a login ikanos auth login wrote");
         }
+    }
+
+    /** A login whose sign-in asked for the scopes it was granted. */
+    public OAuth2Login(String issuer, Registration registration, String clientId,
+            String clientSecret, Long clientSecretExpiresAt, String clientAuthentication,
+            List<String> clientScopes, String redirectUri, String resource, List<String> scopes,
+            String refreshToken, String accessToken, Long accessTokenExpiresAt) {
+        this(issuer, registration, clientId, clientSecret, clientSecretExpiresAt,
+                clientAuthentication, clientScopes, redirectUri, resource, scopes, refreshToken,
+                accessToken, accessTokenExpiresAt, scopes);
     }
 
     /**
@@ -95,7 +107,8 @@ public record OAuth2Login(String issuer, Registration registration, String clien
                 text(node, "clientSecret"), number(node, "clientSecretExpiresAt"),
                 text(node, "clientAuthentication"), texts(node, "clientScopes"),
                 text(node, "redirectUri"), text(node, "resource"), texts(node, "scopes"), text(node, "refreshToken"),
-                text(node, "accessToken"), number(node, "accessTokenExpiresAt"));
+                text(node, "accessToken"), number(node, "accessTokenExpiresAt"),
+                texts(node, "requestedScopes"));
     }
 
     /** @return the text to store, which holds the secrets: never print or log it */
@@ -120,6 +133,7 @@ public record OAuth2Login(String issuer, Registration registration, String clien
         if (accessTokenExpiresAt != null) {
             node.put("accessTokenExpiresAt", accessTokenExpiresAt);
         }
+        requestedScopes.forEach(node.putArray("requestedScopes")::add);
         return node.toString();
     }
 
@@ -131,6 +145,22 @@ public record OAuth2Login(String issuer, Registration registration, String clien
     /** @return the command that signs a user in for the consumed adapter {@code namespace} */
     public static String command(String namespace) {
         return "ikanos auth login <capability file> --namespace " + namespace;
+    }
+
+    /**
+     * The command that signs a user in again with more scopes. They come from the API, so each is
+     * quoted for a paste in a POSIX shell or in PowerShell: between single quotes, both take every
+     * character of a scope token as it is, but the single quote. A scope that holds one, or is no
+     * scope token, is left out: the message lists them all beside the command.
+     */
+    static String command(String namespace, List<String> scopes) {
+        StringBuilder command = new StringBuilder(command(namespace));
+        for (String scope : scopes) {
+            if (BearerChallenge.isScope(scope) && scope.indexOf('\'') < 0) {
+                command.append(" '--scope=").append(scope).append('\'');
+            }
+        }
+        return command.toString();
     }
 
     /** The message of an adapter nobody signed in for, naming the issuer when it is declared. */

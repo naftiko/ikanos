@@ -33,6 +33,7 @@ import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.Executions;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
+import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -341,6 +342,10 @@ final class UpstreamCall {
         }
         if (journaled) {
             capabilities.putObject("extensions").putObject(TASKS);
+        }
+        McpClientToolSpec tool = adapter.getMcpClientSpec().getTools().get(toolName);
+        if (tool != null) {
+            transport.requireScopes(tool.getScopes());
         }
         return transport.call("tools/call", toolName, params, templates);
     }

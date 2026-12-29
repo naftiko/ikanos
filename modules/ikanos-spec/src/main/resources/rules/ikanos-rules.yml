@@ -1332,6 +1332,21 @@ rules:
       functionOptions:
         check: login
 
+  ikanos-consumed-mcp-tool-scopes:
+    message: "{{error}}"
+    description: >
+      The `scopes` of a consumed MCP tool are requested with the access token of the
+      adapter, so its `authentication` must be `oauth2`. With `grant: refreshToken` they
+      cannot be: a refreshed token carries only the scopes the user granted. List them in
+      `authentication.scopes` then.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: tool-scopes
+
   ikanos-consumed-oauth2-loopback-discovery:
     message: "{{error}}"
     description: >

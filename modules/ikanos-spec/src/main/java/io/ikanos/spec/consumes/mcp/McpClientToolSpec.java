@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.consumes.mcp;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -46,6 +47,8 @@ public class McpClientToolSpec extends OperationSpec {
     private final AtomicReference<String> validateOutput = new AtomicReference<>(VALIDATE_FAIL);
 
     private final AtomicReference<Boolean> mayElicit = new AtomicReference<>();
+
+    private final AtomicReference<List<String>> scopes = new AtomicReference<>();
 
     public McpClientToolSpec() {
         super();
@@ -87,6 +90,19 @@ public class McpClientToolSpec extends OperationSpec {
     @JsonIgnore
     public boolean mayElicit() {
         return Boolean.TRUE.equals(mayElicit.get());
+    }
+
+    /**
+     * @return the scopes the access token needs for this tool, beside those of the adapter's
+     *         {@code oauth2} authentication (#1611), or {@code null}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public List<String> getScopes() {
+        return scopes.get();
+    }
+
+    public void setScopes(List<String> scopes) {
+        this.scopes.set(scopes != null ? List.copyOf(scopes) : null);
     }
 
     /**

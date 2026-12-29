@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import io.ikanos.engine.consumes.oauth2.BearerChallenge;
 import io.ikanos.engine.consumes.oauth2.ClientAssertionKeys;
 import io.ikanos.engine.consumes.oauth2.OAuth2Login;
 import io.ikanos.engine.util.Resolver;
@@ -31,6 +32,7 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.exposes.control.DurabilitySpec;
 
 /**
@@ -163,6 +165,36 @@ public final class ConsumedOAuth2Checks {
                     return "tokenRequestParameters cannot set '" + name
                             + "', which the engine sends itself";
                 }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Why the {@code scopes} of a consumed MCP tool (#1611) cannot be requested, or {@code null}:
+     * they are for the token of an {@code oauth2} authentication that can ask for more.
+     */
+    static String unsupportedToolScopes(ClientSpec client) {
+        if (!(client instanceof McpClientSpec mcp)) {
+            return null;
+        }
+        for (Map.Entry<String, McpClientToolSpec> tool : mcp.getTools().entrySet()) {
+            List<String> scopes = tool.getValue() == null ? null : tool.getValue().getScopes();
+            if (scopes == null) {
+                continue;
+            }
+            if (!(mcp.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
+                return "the scopes of tool '" + tool.getKey()
+                        + "' need an oauth2 authentication to request them";
+            }
+            if (ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(oauth2.getGrant())) {
+                return "the scopes of tool '" + tool.getKey() + "' cannot be requested with the"
+                        + " refreshToken grant, whose token carries only the scopes the user"
+                        + " granted: list them in the scopes of authentication";
+            }
+            if (scopes.stream().anyMatch(scope -> !BearerChallenge.isScope(scope))) {
+                return "the scopes of tool '" + tool.getKey() + "' must be scope tokens: printable"
+                        + " ASCII without spaces, double quotes or backslashes";
             }
         }
         return null;

@@ -28,6 +28,8 @@
  *   consumed MCP adapter may leave them out, and may then leave out the `clientId` too, which
  *   `clientMetadataUrl` and `registration` are for. A `clientId` belongs to one `issuer`, and a
  *   `clientSecret`, `privateKey` or `clientAuthentication` to a declared `clientId`.
+ * - `tool-scopes`: the `scopes` of a consumed MCP tool (#1611) are requested with an `oauth2`
+ *   `authentication`, and never with `grant: refreshToken`, which cannot ask for more.
  * - `loopback-discovery`: `allowLoopbackHttpDiscovery` (#1337) is for a consumed MCP adapter that
  *   discovers its token endpoint (no `tokenEndpoint`) and whose `endpoint` is itself on the
  *   loopback interface (`localhost`, `127.0.0.0/8`, `[::1]`); an `http://` `issuer` needs the flag
@@ -80,6 +82,9 @@ export default function consumedOAuth2(document, options) {
         return;
       }
       const authentication = entry.authentication;
+      if (check === "tool-scopes" && entry.type === "mcp") {
+        results.push(...checkToolScopes(entry, [...basePath, index]));
+      }
       if (authentication && typeof authentication === "object" && authentication.type === "oauth2") {
         results.push(...checkAdapter(entry, authentication,
           [...basePath, index, "authentication"], check, bindings));
@@ -113,6 +118,23 @@ function checkAdapter(entry, authentication, path, check, bindings) {
     default:
       return [];
   }
+}
+
+function checkToolScopes(entry, path) {
+  const tools = entry.tools && typeof entry.tools === "object" ? entry.tools : {};
+  const authentication = entry.authentication || {};
+  const reason = authentication.type !== "oauth2"
+    ? "need an 'oauth2' 'authentication' to request them."
+    : authentication.grant === "refreshToken"
+      ? "cannot be requested with 'grant: refreshToken', whose token carries only the scopes the "
+        + "user granted: list them in 'authentication.scopes'."
+      : null;
+  return reason === null ? [] : Object.keys(tools)
+    .filter((name) => tools[name] && typeof tools[name] === "object" && has(tools[name], "scopes"))
+    .map((name) => ({
+      message: "The 'scopes' of tool '" + name + "' " + reason,
+      path: [...path, "tools", name, "scopes"],
+    }));
 }
 
 function checkClientAuthentication(authentication, path) {
