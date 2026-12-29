@@ -24,12 +24,17 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -65,6 +70,15 @@ final class JdbcDatabase implements AutoCloseable {
     static final int DEFAULT_POOL_SIZE = 10;
 
     private static final Logger LOGGER = Logger.getLogger(JdbcDatabase.class.getName());
+
+    /**
+     * How long client state waits for a pooled connection. The journal waits the pool's own
+     * timeout, since a task can: a call that reads a token would rather go without the store.
+     */
+    static final Duration CLIENT_STATE_WAIT = Duration.ofSeconds(3);
+
+    /** How long client state waits for each answer of the database, once connected. */
+    static final Duration CLIENT_STATE_READ_TIMEOUT = Duration.ofSeconds(5);
 
     private static final String SCHEMA_KEY = "schema_version";
     private static final String H2_KEY = "h2_version";
@@ -366,6 +380,81 @@ final class JdbcDatabase implements AutoCloseable {
             return transact(work);
         } catch (ConcurrentAppendException e) {
             throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * {@link #call} for client state, which a caller waits on: on PostgreSQL it gives up when no
+     * connection comes within {@link #CLIENT_STATE_WAIT}, or no answer within
+     * {@link #CLIENT_STATE_READ_TIMEOUT}. The pool keeps its own, longer timeout for the journal.
+     */
+    <T> T callSoon(Work<T> work) {
+        if (pool == null) {
+            return call(work);
+        }
+        if (closed) {
+            throw new IllegalStateException("The " + description + " is closed");
+        }
+        try (Connection pooled = within(CLIENT_STATE_WAIT, pool::getConnection)) {
+            // For this use only: the pool puts its own back when the connection returns
+            pooled.setNetworkTimeout(Runnable::run, (int) CLIENT_STATE_READ_TIMEOUT.toMillis());
+            return inTransaction(pooled, work);
+        } catch (SQLException e) {
+            throw failure(e);
+        } catch (ConcurrentAppendException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    /** Where a connection comes from. */
+    @FunctionalInterface
+    interface ConnectionSource {
+        Connection get() throws SQLException;
+    }
+
+    /**
+     * The connection {@code source} gives within {@code wait}. One that comes later is closed at
+     * once, so it goes back to the pool and nothing is ever done with it.
+     */
+    static Connection within(Duration wait, ConnectionSource source) throws SQLException {
+        CompletableFuture<Connection> pending = new CompletableFuture<>();
+        Thread.ofVirtual().name("ikanos-client-state-connection").start(() -> {
+            try {
+                Connection connection = source.get();
+                if (!pending.complete(connection)) {
+                    connection.close();
+                }
+            } catch (SQLException | RuntimeException e) {
+                pending.completeExceptionally(e);
+            }
+        });
+        SQLException late;
+        try {
+            return pending.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof SQLException sql ? sql : new SQLException(e.getCause());
+        } catch (TimeoutException e) {
+            late = new SQLException("no connection within " + wait.toMillis() + " ms");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            late = new SQLException("interrupted while waiting for a connection");
+        }
+        if (!pending.completeExceptionally(late)) {
+            // It came, or failed, just now
+            pending.whenComplete((connection, failure) -> {
+                if (connection != null) {
+                    closeQuietly(connection);
+                }
+            });
+        }
+        throw late;
+    }
+
+    private static void closeQuietly(Connection connection) {
+        try {
+            connection.close();
+        } catch (SQLException e) {
+            // Nothing was done with it.
         }
     }
 

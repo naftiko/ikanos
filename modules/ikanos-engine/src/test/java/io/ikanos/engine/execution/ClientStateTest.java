@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import javax.crypto.SecretKey;
@@ -172,41 +174,130 @@ class ClientStateTest {
         assertEquals(1, store.calls.get());
     }
 
+    @Test
+    void lookUpShouldTellNothingStoredFromNoAnswer() {
+        ClientState failing = ClientState.over(new FailingStore(), "crm", key, "pod-a");
+
+        assertFalse(failing.lookUp("token", false).answered());
+        assertFalse(failing.swap("token", ClientStateStore.ABSENT, json("{}"), null, false)
+                .answered());
+        assertTrue(crm.lookUp("token", false).answered());
+        assertEquals(ClientStateStore.ABSENT, crm.lookUp("token", false).version());
+        crm.write("token", json("{\"v\":1}"), null);
+        ClientState.Lookup sealed = ClientState.over(stores.clients(), "crm",
+                McpRequestState.randomKey(), "pod-b").lookUp("token", false);
+        assertTrue(sealed.answered());
+        assertTrue(sealed.unreadable());
+    }
+
+    @Test
+    void oneReadShouldTestAFailingStoreWhileNoCallerWaitsForIt() throws Exception {
+        FailingStore store = new FailingStore();
+        ClientState failing = ClientState.over(store, "crm", key, "pod-a",
+                Duration.ofMillis(200));
+        failing.readFresh("token");
+        // From now on it takes 2 s to fail, as a connection that times out
+        store.delayMs = 2_000;
+        Thread.sleep(300);
+
+        long start = System.nanoTime();
+        List<Thread> callers = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            callers.add(Thread.ofVirtual().start(() -> failing.readFresh("token")));
+        }
+        for (Thread caller : callers) {
+            caller.join();
+        }
+
+        assertTrue(System.nanoTime() - start < 1_500_000_000L, "no caller waits for the store");
+        assertEquals(2, store.calls.get(), "the first failure, then one test");
+    }
+
+    @Test
+    void storeShouldBeUsedAgainOnceItAnswers() throws Exception {
+        FailingStore store = new FailingStore();
+        ClientState failing = ClientState.over(store, "crm", key, "pod-a",
+                Duration.ofMillis(100));
+        failing.readFresh("token");
+        store.up = stores.clients();
+        crm.write("token", json("{\"v\":1}"), null);
+        Thread.sleep(150);
+
+        assertTrue(failing.readFresh("token").isPresent());
+        assertTrue(failing.tryLease("refresh", Duration.ofSeconds(10)).confirmed());
+    }
+
+    @Test
+    void leaseShouldNotBeHeldWhenTheStoreDidNotGrantIt() {
+        ClientState.Lease local = ClientState.over(new FailingStore(), "crm", key, "pod-a")
+                .tryLease("refresh", Duration.ofSeconds(10));
+
+        assertFalse(local.confirmed());
+        assertFalse(local.held());
+    }
+
+    @Test
+    void leaseShouldNoLongerBeHeldOnceItExpiredWithoutARenewal() throws Exception {
+        FailingStore store = new FailingStore();
+        store.up = stores.clients();
+        ClientState.Lease lease = ClientState.over(store, "crm", key, "pod-a")
+                .tryLease("refresh", Duration.ofSeconds(1));
+        assertTrue(lease.held());
+        store.up = null;
+        Thread.sleep(1_200);
+
+        assertTrue(lease.confirmed());
+        assertFalse(lease.held());
+        lease.close();
+    }
+
     /** A store whose every operation fails, as a database that cannot be reached. */
     private static final class FailingStore implements ClientStateStore {
 
         private final java.util.concurrent.atomic.AtomicInteger calls =
                 new java.util.concurrent.atomic.AtomicInteger();
+        /** How long an operation takes to fail. */
+        private volatile long delayMs;
+        /** The store that answers instead, once it is back. */
+        private volatile ClientStateStore up;
 
-        @Override
-        public Optional<ClientEntry> get(String namespace, String key) {
+        private ClientStateStore reach() {
             calls.incrementAndGet();
+            if (up != null) {
+                return up;
+            }
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             throw new IllegalStateException("unreachable");
         }
 
         @Override
+        public Optional<ClientEntry> get(String namespace, String key) {
+            return reach().get(namespace, key);
+        }
+
+        @Override
         public long put(String namespace, String key, byte[] value, Duration ttl) {
-            calls.incrementAndGet();
-            throw new IllegalStateException("unreachable");
+            return reach().put(namespace, key, value, ttl);
         }
 
         @Override
         public OptionalLong compareAndSet(String namespace, String key, long expectedVersion,
                 byte[] value, Duration ttl) {
-            calls.incrementAndGet();
-            throw new IllegalStateException("unreachable");
+            return reach().compareAndSet(namespace, key, expectedVersion, value, ttl);
         }
 
         @Override
         public boolean delete(String namespace, String key, long expectedVersion) {
-            calls.incrementAndGet();
-            throw new IllegalStateException("unreachable");
+            return reach().delete(namespace, key, expectedVersion);
         }
 
         @Override
         public int deleteExpired(int limit) {
-            calls.incrementAndGet();
-            throw new IllegalStateException("unreachable");
+            return reach().deleteExpired(limit);
         }
     }
 }

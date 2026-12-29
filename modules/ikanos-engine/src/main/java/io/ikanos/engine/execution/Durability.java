@@ -94,6 +94,7 @@ public final class Durability implements AutoCloseable {
     private final Stores stores;
     /** Who this process is to the store's leases, such as the retention sweep's. */
     private final String owner;
+    private volatile boolean closed;
     private final RetentionSweeper sweeper;
 
     private Durability(String mode, JournaledRunner runner, Long retentionMs, Stores stores,
@@ -459,6 +460,7 @@ public final class Durability implements AutoCloseable {
      */
     @Override
     public void close() {
+        closed = true;
         if (sweeper != null) {
             sweeper.close();
         }
@@ -511,6 +513,11 @@ public final class Durability implements AutoCloseable {
      */
     public ClientStateStore clients() {
         return stores == null ? null : stores.clients();
+    }
+
+    /** Whether {@link #close()} was called: the store then answers nothing any more. */
+    boolean isClosed() {
+        return closed;
     }
 
     /** Who this process is to the store's leases, or {@code null} under {@code none}. */

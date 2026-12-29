@@ -25,10 +25,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.crypto.SecretKey;
 import io.ikanos.Capability;
+import io.ikanos.durable.store.ClientEntry;
 import io.ikanos.durable.store.ClientLease;
 import io.ikanos.durable.store.ClientStateStore;
 import io.ikanos.engine.util.AesGcm;
@@ -51,15 +53,30 @@ import tools.jackson.databind.ObjectMapper;
  * another replica wrote, such as whether a refresh is still needed. An entry that cannot be opened
  * (sealed under another key) reads as absent. The store failing never fails the caller: a read
  * finds nothing, a write is lost and a lease is granted locally, so the adapter carries on as under
- * {@code none}, and a warning says so.</p>
+ * {@code none}, and a warning says so. A caller for which going on would be wrong, such as the
+ * refresh of a rotating token, tells the two apart: {@link #lookUp} and {@link #swap} say whether
+ * the store answered, and {@link Lease#confirmed()} whether the store granted the lease.</p>
+ *
+ * <p>After a failure the store is left alone for {@link #PAUSE}, then one background read tests it
+ * ({@link #skip}): a store that cannot be reached costs a wait to the operations under way when it
+ * goes, never again to the ones after.</p>
  */
 public final class ClientState {
 
     /** How long a read is answered from the in-process cache. */
     static final Duration CACHE_TTL = Duration.ofSeconds(2);
 
-    /** How long the store is left alone after a failure. */
-    static final Duration PAUSE = Duration.ofSeconds(10);
+    /** How long the store is left alone after a failure, before one read tests it. */
+    static final Duration PAUSE = Duration.ofSeconds(3);
+
+    /**
+     * How long the operation that starts the test of a failing store waits for it: a store that is
+     * back answers within it, so that operation goes on, and one that is not costs no more.
+     */
+    static final Duration PROBE_WAIT = Duration.ofMillis(250);
+
+    /** The key the test reads; never written. */
+    private static final String PROBE_KEY = "probe";
 
     /** The most reads kept in the cache at once. */
     static final int MAX_CACHED = 256;
@@ -69,6 +86,30 @@ public final class ClientState {
 
     /** An entry read: its value and the version a compare-and-set presents. */
     public record Entry(JsonNode value, long version) {
+    }
+
+    /**
+     * What the store said of a key: whether it answered at all, then the value there, or
+     * {@code null} when there is none or it cannot be opened, and the version a {@link #swap}
+     * presents ({@link ClientStateStore#ABSENT} when there is no entry).
+     */
+    public record Lookup(boolean answered, JsonNode value, long version) {
+
+        private static final Lookup UNANSWERED = new Lookup(false, null, ClientStateStore.ABSENT);
+
+        /** Whether an entry is there that this sealing key does not open. */
+        public boolean unreadable() {
+            return value == null && version != ClientStateStore.ABSENT;
+        }
+    }
+
+    /**
+     * What came of a {@link #swap}: whether the store answered, then the version written, or empty
+     * when another write came first. Unanswered, the write may still have happened.
+     */
+    public record Swap(boolean answered, OptionalLong version) {
+
+        private static final Swap UNANSWERED = new Swap(false, OptionalLong.empty());
     }
 
     /** A read kept: the entry, or {@code null} for absent, and when it was read. */
@@ -83,14 +124,16 @@ public final class ClientState {
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     /** Whether the last store operation failed, so a failing store warns once. */
     private final AtomicBoolean failing = new AtomicBoolean();
-    /**
-     * When the store may be tried again ({@link System#nanoTime()}), after a failure, or 0: until
-     * then every operation answers as the failing store would, at once, so a database that cannot
-     * be reached does not cost each call its connection timeout.
-     */
+    /** While {@link #failing}: when the store may be tested again ({@link System#nanoTime()}). */
     private volatile long pausedUntil;
+    /** Whether a test of the failing store is under way: one at a time. */
+    private final AtomicBoolean probing = new AtomicBoolean();
     /** How long a failing store is left alone. */
     private final Duration pause;
+    /** Whether other replicas share the store, as under {@code distributed}. */
+    private final boolean shared;
+    /** Whether the store was closed for good, with its capability. */
+    private final BooleanSupplier closed;
 
     ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
             Clock clock) {
@@ -99,6 +142,13 @@ public final class ClientState {
 
     ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
             Clock clock, Duration pause) {
+        this(store, namespace, key, owner, clock, pause, true, () -> false);
+    }
+
+    private ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
+            Clock clock, Duration pause, boolean shared, BooleanSupplier closed) {
+        this.shared = shared;
+        this.closed = closed;
         this.pause = Objects.requireNonNull(pause, "pause");
         this.store = Objects.requireNonNull(store, "store");
         this.namespace = Objects.requireNonNull(namespace, "namespace");
@@ -120,7 +170,8 @@ public final class ClientState {
             return null;
         }
         return new ClientState(durability.clients(), namespace, capability.getSealingKey(),
-                durability.owner(), Clock.systemUTC(), PAUSE);
+                durability.owner(), Clock.systemUTC(), PAUSE, durability.isShared(),
+                durability::isClosed);
     }
 
     /**
@@ -142,6 +193,42 @@ public final class ClientState {
         return new ClientState(store, namespace, key, owner, Clock.systemUTC(), pause);
     }
 
+    /**
+     * {@link #over(ClientStateStore, String, SecretKey, String, Duration)} for a store no other
+     * process shares, as under {@code local}: for tests.
+     */
+    public static ClientState overOwn(ClientStateStore store, String namespace, SecretKey key,
+            String owner, Duration pause) {
+        return new ClientState(store, namespace, key, owner, Clock.systemUTC(), pause, false,
+                () -> false);
+    }
+
+    /**
+     * Whether other replicas share the store, as under {@code distributed}; otherwise this
+     * process alone reads and writes it.
+     */
+    public boolean isShared() {
+        return shared;
+    }
+
+    /** Whether the store was closed for good, with its capability. */
+    public boolean isClosed() {
+        return closed.getAsBoolean();
+    }
+
+    /** Who this process is to the store: unique to it, and held by its leases. */
+    public String owner() {
+        return owner;
+    }
+
+    /** How long to wait before trying what a failing store prevented, in seconds, at least 1. */
+    public long retryAfterSeconds() {
+        if (!failing.get()) {
+            return 1;
+        }
+        return Math.max(1, (pausedUntil - System.nanoTime() + 999_999_999L) / 1_000_000_000L);
+    }
+
     /** The consumed adapter's namespace. */
     public String namespace() {
         return namespace;
@@ -158,20 +245,33 @@ public final class ClientState {
 
     /** The entry under {@code key}, read from the store. */
     public Optional<Entry> readFresh(String key) {
-        if (paused()) {
-            return Optional.empty();
+        Lookup found = lookUp(key, false);
+        return found.value() == null ? Optional.empty()
+                : Optional.of(new Entry(found.value(), found.version()));
+    }
+
+    /**
+     * What the store holds under {@code key}, telling "nothing" from "the store did not answer".
+     *
+     * @param insist whether to try a failing store too, waiting on it: for a background thread
+     */
+    public Lookup lookUp(String key, boolean insist) {
+        if (!insist && skip()) {
+            return Lookup.UNANSWERED;
         }
-        Entry entry;
+        Optional<ClientEntry> found;
         try {
-            entry = store.get(namespace, key).map(found -> open(key, found.value(),
-                    found.version())).orElse(null);
+            found = store.get(namespace, key);
             succeeded();
         } catch (RuntimeException e) {
             failed("read", e);
-            return Optional.empty();
+            return Lookup.UNANSWERED;
         }
+        Entry entry = found.map(sealed -> open(key, sealed.value(), sealed.version()))
+                .orElse(null);
         remember(key, entry);
-        return Optional.ofNullable(entry);
+        return new Lookup(true, entry == null ? null : entry.value(),
+                found.map(ClientEntry::version).orElse(ClientStateStore.ABSENT));
     }
 
     /**
@@ -181,7 +281,7 @@ public final class ClientState {
      * @return whether the store kept it
      */
     public boolean write(String key, JsonNode value, Duration ttl) {
-        if (paused()) {
+        if (skip()) {
             cache.remove(key);
             return false;
         }
@@ -205,9 +305,19 @@ public final class ClientState {
      */
     public boolean compareAndSet(String key, long expectedVersion, JsonNode value,
             Duration ttl) {
-        if (paused()) {
+        return swap(key, expectedVersion, value, ttl, false).version().isPresent();
+    }
+
+    /**
+     * {@link #compareAndSet}, telling "another write came first" from "the store did not answer".
+     *
+     * @param insist whether to try a failing store too, waiting on it: for a background thread
+     */
+    public Swap swap(String key, long expectedVersion, JsonNode value, Duration ttl,
+            boolean insist) {
+        if (!insist && skip()) {
             cache.remove(key);
-            return false;
+            return Swap.UNANSWERED;
         }
         try {
             OptionalLong version = store.compareAndSet(namespace, key, expectedVersion,
@@ -215,21 +325,21 @@ public final class ClientState {
             succeeded();
             if (version.isPresent()) {
                 remember(key, new Entry(value, version.getAsLong()));
-                return true;
+            } else {
+                cache.remove(key);
             }
-            cache.remove(key);
-            return false;
+            return new Swap(true, version);
         } catch (RuntimeException e) {
             failed("write", e);
             cache.remove(key);
-            return false;
+            return Swap.UNANSWERED;
         }
     }
 
     /** Deletes the entry under {@code key}, whatever its version. */
     public void delete(String key) {
         cache.remove(key);
-        if (paused()) {
+        if (skip()) {
             return;
         }
         try {
@@ -247,19 +357,21 @@ public final class ClientState {
      * and released by {@link Lease#close()}.
      *
      * @return the lease, or {@code null} when another replica holds it; a lease granted locally
-     *         when the store fails, so the work goes on as under {@code none}
+     *         when the store fails ({@link Lease#confirmed()} is then false), so the work goes on
+     *         as under {@code none}
      */
     public Lease tryLease(String name, Duration leaseFor) {
-        if (paused()) {
-            return new Lease(null, leaseFor);
+        if (skip()) {
+            return new Lease(null, leaseFor, 0);
         }
+        long asked = System.nanoTime();
         try {
             Optional<ClientLease> lease = store.lease(namespace, name, owner, leaseFor);
             succeeded();
-            return lease.map(held -> new Lease(held, leaseFor)).orElse(null);
+            return lease.map(held -> new Lease(held, leaseFor, asked)).orElse(null);
         } catch (RuntimeException e) {
             failed("lease", e);
-            return new Lease(null, leaseFor);
+            return new Lease(null, leaseFor, 0);
         }
     }
 
@@ -271,11 +383,32 @@ public final class ClientState {
         // Counted down on close: never an interrupt, which could land inside the store's I/O
         private final CountDownLatch closed = new CountDownLatch(1);
         private final Thread renewer;
+        /**
+         * Until when the store lets no other replica take the lease ({@link System#nanoTime()}),
+         * counted from before each request to it, so never later than the store's own expiry:
+         * durations only, so the clocks of the replicas and of the store need not agree.
+         */
+        private volatile long heldUntil;
+        private volatile boolean lost;
 
-        private Lease(ClientLease lease, Duration leaseFor) {
+        private Lease(ClientLease lease, Duration leaseFor, long asked) {
             this.lease = lease;
+            this.heldUntil = asked + leaseFor.toNanos();
             this.renewer = lease == null ? null
                     : Thread.ofVirtual().name("ikanos-client-lease").start(() -> renew(leaseFor));
+        }
+
+        /** Whether the store granted it, rather than this replica alone while the store fails. */
+        public boolean confirmed() {
+            return renewer != null;
+        }
+
+        /**
+         * Whether the store still grants it to this replica alone: false once it expired without
+         * a renewal, as when the store went away or this process was stopped for that long.
+         */
+        public boolean held() {
+            return confirmed() && !lost && System.nanoTime() - heldUntil < 0;
         }
 
         /**
@@ -285,9 +418,10 @@ public final class ClientState {
          */
         private void renew(Duration leaseFor) {
             long every = Math.max(1, leaseFor.toMillis() / 3);
+            long next = every;
             while (true) {
                 try {
-                    if (closed.await(every, TimeUnit.MILLISECONDS)) {
+                    if (closed.await(next, TimeUnit.MILLISECONDS)) {
                         release();
                         return;
                     }
@@ -295,14 +429,19 @@ public final class ClientState {
                     release();
                     return;
                 }
+                long asked = System.nanoTime();
                 try {
                     Optional<ClientLease> renewed = store.renew(lease, leaseFor);
                     if (renewed.isEmpty()) {
+                        lost = true;
                         return;
                     }
                     lease = renewed.get();
+                    heldUntil = asked + leaseFor.toNanos();
+                    next = every;
                 } catch (RuntimeException e) {
-                    // Retried at the next period; the lease expires on its own if the store stays down.
+                    // Retried sooner; the lease expires on its own if the store stays down.
+                    next = Math.min(every, 1_000);
                     failed("lease renewal", e, false);
                 }
             }
@@ -364,9 +503,43 @@ public final class ClientState {
         failing.set(false);
     }
 
-    private boolean paused() {
-        long until = pausedUntil;
-        return until != 0 && System.nanoTime() - until < 0;
+    /**
+     * Whether to answer at once as the failing store would, without reaching it. A failing store
+     * is left alone until {@link #pausedUntil}; then the first operation starts one read of it in
+     * the background and waits for it a moment only ({@link #PROBE_WAIT}), while the others are
+     * still answered at once. So a store that cannot be reached never holds the callers up again,
+     * however long it takes to say so, and none of them meets it before that read went through.
+     */
+    private boolean skip() {
+        if (!failing.get() || pause.isZero()) {
+            return false;
+        }
+        if (System.nanoTime() - pausedUntil < 0 || !probing.compareAndSet(false, true)) {
+            return true;
+        }
+        if (!failing.get() || System.nanoTime() - pausedUntil < 0) {
+            // Another test ended in between
+            probing.set(false);
+            return failing.get();
+        }
+        CountDownLatch tested = new CountDownLatch(1);
+        Thread.ofVirtual().name("ikanos-client-state-probe").start(() -> {
+            try {
+                store.get(namespace, PROBE_KEY);
+                succeeded();
+            } catch (RuntimeException e) {
+                failed("read", e);
+            } finally {
+                probing.set(false);
+                tested.countDown();
+            }
+        });
+        try {
+            tested.await(PROBE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return failing.get();
     }
 
     private void failed(String operation, RuntimeException e) {
@@ -375,13 +548,14 @@ public final class ClientState {
 
     /**
      * @param pause whether to leave the store alone for {@link #PAUSE}: not for the background
-     *        renewal and release of a lease, which no caller waits on
+     *        renewal and release of a lease, after which the next operation tests the store
      */
     private void failed(String operation, RuntimeException e, boolean pause) {
         // The class only: a driver message may quote a value or the store's URL.
-        if (pause && !this.pause.isZero()) {
-            long until = System.nanoTime() + this.pause.toNanos();
-            pausedUntil = until == 0 ? 1 : until;
+        if (pause) {
+            pausedUntil = System.nanoTime() + this.pause.toNanos();
+        } else if (!failing.get()) {
+            pausedUntil = System.nanoTime();
         }
         Level level = failing.getAndSet(true) ? Level.FINE : Level.WARNING;
         LOGGER.log(level, "consumes '" + namespace + "': the durability store failed a client "

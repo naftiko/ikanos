@@ -49,7 +49,7 @@ final class JdbcClientStateStore implements ClientStateStore {
 
     @Override
     public Optional<ClientEntry> get(String namespace, String key) {
-        return database.call(c -> {
+        return database.callSoon(c -> {
             Instant now = JdbcDatabase.timeOf(c, clock);
             try (PreparedStatement s = c.prepareStatement("SELECT payload, version, expires_at "
                     + "FROM client_state WHERE namespace = ? AND state_key = ? "
@@ -67,7 +67,7 @@ final class JdbcClientStateStore implements ClientStateStore {
 
     @Override
     public long put(String namespace, String key, byte[] value, Duration ttl) {
-        return database.call(c -> {
+        return database.callSoon(c -> {
             Instant now = JdbcDatabase.timeOf(c, clock);
             long version = nextVersion(c);
             try (PreparedStatement s = c.prepareStatement(database.dialect().upsert(
@@ -82,7 +82,7 @@ final class JdbcClientStateStore implements ClientStateStore {
     @Override
     public OptionalLong compareAndSet(String namespace, String key, long expectedVersion,
             byte[] value, Duration ttl) {
-        return database.call(c -> {
+        return database.callSoon(c -> {
             Instant now = JdbcDatabase.timeOf(c, clock);
             long version = nextVersion(c);
             Instant expiresAt = expiry(now, ttl);
@@ -170,7 +170,7 @@ final class JdbcClientStateStore implements ClientStateStore {
 
     @Override
     public boolean delete(String namespace, String key, long expectedVersion) {
-        return database.call(c -> {
+        return database.callSoon(c -> {
             try (PreparedStatement s = c.prepareStatement("DELETE FROM client_state "
                     + "WHERE namespace = ? AND state_key = ? AND version = ?")) {
                 s.setString(1, namespace);
@@ -183,7 +183,7 @@ final class JdbcClientStateStore implements ClientStateStore {
 
     @Override
     public int deleteExpired(int limit) {
-        return database.call(c -> {
+        return database.callSoon(c -> {
             Instant now = JdbcDatabase.timeOf(c, clock);
             List<Object[]> expired = new ArrayList<>();
             try (PreparedStatement s = c.prepareStatement("SELECT namespace, state_key, version "
