@@ -427,9 +427,13 @@ final class SqlStatement {
         return false;
     }
 
-    /** Words that end the column list of an {@code OUTPUT} clause. */
+    /**
+     * Words that end the column list of an {@code OUTPUT} clause. Not {@code WHEN}: a
+     * {@code MERGE}'s {@code OUTPUT} follows all its {@code WHEN} clauses, so one after it is
+     * a {@code CASE} in the column list.
+     */
     private static final Set<String> OUTPUT_LIST_ENDS = Set.of("INTO", "FROM", "WHERE",
-            "VALUES", "SELECT", "DEFAULT", "OUTPUT", "EXEC", "EXECUTE", "WHEN", "OPTION");
+            "VALUES", "SELECT", "DEFAULT", "OUTPUT", "EXEC", "EXECUTE", "OPTION");
 
     /**
      * @return whether the column list of the {@code OUTPUT} at {@code i} ends with

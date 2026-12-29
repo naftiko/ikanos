@@ -644,6 +644,9 @@ class SqlStatementTest {
                 + " where id = {{id}}", sqlServer).returnsRows());
         assertFalse(SqlStatement.parse("delete from t output deleted.id, deleted.a into audit"
                 + " where id = {{id}}", sqlServer).returnsRows());
+        assertFalse(SqlStatement.parse("update t set a = 1 output inserted.id, case when"
+                + " inserted.a > 0 then 1 else 0 end into audit (id, flag) where id = {{id}}",
+                sqlServer).returnsRows());
         // A second OUTPUT without INTO still returns its rows
         assertTrue(SqlStatement.parse("update t set a = 1 output inserted.id into audit (id)"
                 + " output inserted.id where id = {{id}}", sqlServer).returnsRows());
