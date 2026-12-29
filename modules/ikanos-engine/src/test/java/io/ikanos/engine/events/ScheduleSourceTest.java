@@ -824,9 +824,10 @@ class ScheduleSourceTest {
         kept.pause("voyages.removed.schedule", true);
         kept.pause(NAME, true);
 
-        SourceCheckpoints.Pruned pruned = kept.prune(source -> !source.equals(NAME));
+        SourceCheckpoints.Pruned pruned = kept.prune(source -> !source.equals(NAME),
+                Duration.ZERO);
 
-        assertEquals(new SourceCheckpoints.Pruned(2, 0), pruned);
+        assertEquals(new SourceCheckpoints.Pruned(2, 0, 0), pruned);
         assertEquals(Optional.empty(), kept.read("voyages.removed.schedule"));
         assertFalse(kept.isPaused("voyages.removed.schedule"));
         assertEquals(Optional.of(Optional.of("c")), kept.read(NAME));
@@ -844,7 +845,8 @@ class ScheduleSourceTest {
         updated.pause(NAME, true);
 
         // Neither is removed: both are counted as left to the replica that reads the schedule
-        assertEquals(new SourceCheckpoints.Pruned(0, 2), old.prune(source -> true));
+        assertEquals(new SourceCheckpoints.Pruned(0, 2, 0),
+                old.prune(source -> true, Duration.ZERO));
 
         assertEquals(Optional.of(Optional.of("c")), updated.read(NAME));
         assertTrue(updated.isPaused(NAME));

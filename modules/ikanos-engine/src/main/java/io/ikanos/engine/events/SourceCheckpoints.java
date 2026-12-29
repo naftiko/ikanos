@@ -15,6 +15,7 @@ package io.ikanos.engine.events;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -68,6 +69,22 @@ final class SourceCheckpoints {
     /** How many hexadecimal digits of the digest of a capability's title make its scope. */
     private static final int SCOPE_LENGTH = 16;
 
+    /**
+     * How long the lease of a schedule a capability no longer declares must be seen free before
+     * its state is removed: longer than the longest wait of a reader after failed reads
+     * ({@link CheckSource#MAX_BACKOFF_SECONDS}) and than a takeover after a replica stopped.
+     */
+    static final Duration PRUNE_GRACE = Duration.ofMinutes(10);
+
+    /**
+     * The longest time between two looks at a lease for both to count in one row: the length
+     * of a lease, so that a reader that holds it at all is seen.
+     */
+    static final Duration LOOK_GAP = CheckSource.LEASE;
+
+    /** How long the lease is held while the state of a schedule is removed. */
+    private static final Duration REMOVAL_LEASE = Duration.ofSeconds(10);
+
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final String CURSOR = "cursor";
     private static final String POLLED = "polled";
@@ -79,6 +96,8 @@ final class SourceCheckpoints {
     private final String scoped;
     private final Map<String, Optional<String>> memory = new ConcurrentHashMap<>();
     private final Set<String> pausedInMemory = ConcurrentHashMap.newKeySet();
+    /** The schedules to remove whose lease the last look found free, by name. */
+    private final Map<String, Free> seenFree = new ConcurrentHashMap<>();
 
     /**
      * The checkpoints of a capability without a title.
@@ -172,8 +191,14 @@ final class SourceCheckpoints {
      *
      * @param removed how many entries it removed
      * @param leased how many it left because a replica holds the lease of their checkpoint
+     * @param waiting how many it left because their lease was not seen free for long enough
+     *        yet: to look at again within {@link #LOOK_GAP}
      */
-    record Pruned(int removed, int leased) {
+    record Pruned(int removed, int leased, int waiting) {
+    }
+
+    /** Since when, and when last, the lease of a schedule to remove was seen free. */
+    private record Free(Instant since, Instant last) {
     }
 
     /**
@@ -182,38 +207,81 @@ final class SourceCheckpoints {
      * gone. Only the entries of this capability's scope are looked at: those of another
      * capability on the same store, and those without a scope, stay.
      *
+     * <p>A free lease alone does not say that no replica reads a schedule: a replica of another
+     * version that still declares it is without the lease for a moment when it takes over from
+     * one that stopped (it asks every quarter of {@link CheckSource#LEASE}), and while it waits
+     * after failed reads. So a schedule is removed only once its lease was seen free at every
+     * look of a row that spans {@code grace}, two looks of the row never more than
+     * {@link #LOOK_GAP} apart: a look that finds the lease held, or that comes later than that,
+     * starts the row again. A look takes nothing from a reader (a lease of no length). The
+     * pause and the checkpoint of a schedule are removed under one decision, the lease held
+     * for {@link #REMOVAL_LEASE}. What was seen is kept in this process: a restart starts the
+     * rows again.</p>
+     *
      * @param removed whether the schedule of this name is one the capability no longer declares
+     * @param grace how long the lease of a schedule must have been seen free before it is
+     *        removed; none removes it at the first look that finds it free
      */
-    Pruned prune(Predicate<String> removed) {
+    Pruned prune(Predicate<String> removed, Duration grace) {
         if (store == null) {
-            return new Pruned(0, 0);
+            return new Pruned(0, 0, 0);
         }
-        int pruned = 0;
-        int leased = 0;
-        // The pauses first, while the checkpoints that say whether a replica reads them exist
+        // The entries of each schedule of this scope: its pause, its checkpoint, or both
+        Map<String, Integer> entries = new java.util.LinkedHashMap<>();
         for (StoredSubscription entry : store.list(PAUSED_NAME)) {
             String source = scheduleOf(entry.id(), PAUSED_PREFIX);
-            if (source == null || !removed.test(source)) {
-                continue;
-            }
-            if (!unread(id(source))) {
-                leased++;
-            } else if (store.delete(entry.id())) {
-                pruned++;
+            if (source != null) {
+                entries.merge(source, 1, Integer::sum);
             }
         }
         for (StoredSubscription entry : store.list(NAME)) {
             String source = scheduleOf(entry.id(), ID_PREFIX);
-            if (source == null || !removed.test(source)) {
-                continue;
-            }
-            if (!unread(entry.id())) {
-                leased++;
-            } else if (store.delete(entry.id())) {
-                pruned++;
+            if (source != null) {
+                entries.merge(source, 1, Integer::sum);
             }
         }
-        return new Pruned(pruned, leased);
+        seenFree.keySet().retainAll(entries.keySet());
+        Instant now = clock.instant();
+        int pruned = 0;
+        int leased = 0;
+        int waiting = 0;
+        for (Map.Entry<String, Integer> entry : entries.entrySet()) {
+            String source = entry.getKey();
+            if (!removed.test(source)) {
+                seenFree.remove(source);
+                continue;
+            }
+            String id = id(source);
+            boolean stored = store.get(id).isPresent();
+            // A look: a lease of no length, granted only when no replica holds one
+            if (stored && !store.claim(id, owner, Duration.ZERO)) {
+                seenFree.remove(source);
+                leased += entry.getValue();
+                continue;
+            }
+            Free seen = seenFree.get(source);
+            Instant since = seen == null || now.isAfter(seen.last().plus(LOOK_GAP)) ? now
+                    : seen.since();
+            if (now.isBefore(since.plus(grace))) {
+                seenFree.put(source, new Free(since, now));
+                waiting += entry.getValue();
+                continue;
+            }
+            // Held while both are removed, so that no reader takes the schedule in between
+            if (stored && !store.claim(id, owner, REMOVAL_LEASE)) {
+                seenFree.remove(source);
+                leased += entry.getValue();
+                continue;
+            }
+            if (store.delete(pausedId(source))) {
+                pruned++;
+            }
+            if (store.delete(id)) {
+                pruned++;
+            }
+            seenFree.remove(source);
+        }
+        return new Pruned(pruned, leased, waiting);
     }
 
     /**
@@ -226,15 +294,6 @@ final class SourceCheckpoints {
         }
         String source = id.substring(prefix.length() + scoped.length());
         return EventsRuntime.isScheduleName(source) ? source : null;
-    }
-
-    /**
-     * Whether no replica holds the lease of the checkpoint {@code id}: one still running the
-     * flow, during a rolling update, keeps its cursor and its pause. Takes the lease for a
-     * second when it is free; a checkpoint that does not exist is read by none.
-     */
-    private boolean unread(String id) {
-        return store.get(id).isEmpty() || store.claim(id, owner, Duration.ofSeconds(1));
     }
 
     /**
@@ -293,7 +352,7 @@ final class SourceCheckpoints {
             return;
         }
         String id = id(source);
-        java.time.Instant created = store.get(id).map(StoredSubscription::createdAt)
+        Instant created = store.get(id).map(StoredSubscription::createdAt)
                 .orElse(clock.instant());
         store.put(new StoredSubscription(id, NAME, encode(cursor, true), null, created));
     }

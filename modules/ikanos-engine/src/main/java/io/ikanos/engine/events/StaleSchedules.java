@@ -34,15 +34,24 @@ import io.ikanos.spec.IkanosSpec;
  * (catching up the whole time in between) and under the old pause.
  *
  * <p>Every schedule entry of the capability's scope ({@link SourceCheckpoints#scopeOf}) is one
- * it no longer declares, so each is removed once no replica holds the lease of its checkpoint.
- * A replica of an earlier version that still reads a schedule, during a rolling update, keeps
- * its entries: they are looked at again every {@link #RETRY} until none is left, then no more.
- * The entries of another capability on the same store are never looked at.</p>
+ * it no longer declares, so each is removed once no replica reads it: once the lease of its
+ * checkpoint was seen free at every look for {@link SourceCheckpoints#PRUNE_GRACE}
+ * ({@link SourceCheckpoints#prune}). The entries are looked at when the capability starts, then
+ * every {@link #RETRY} until none is left, then no more: a replica of an earlier version that
+ * still reads a schedule, during a rolling update, keeps its entries as long as it runs, also
+ * while it takes the schedule over from another one. The entries of another capability on the
+ * same store are never looked at.</p>
  */
 public final class StaleSchedules {
 
-    /** How long to wait before looking again at the entries a replica still reads. */
-    static final Duration RETRY = CheckSource.LEASE;
+    /** How long to wait before looking again at the entries that are left. */
+    static final Duration RETRY = SourceCheckpoints.LOOK_GAP.dividedBy(2);
+
+    /**
+     * How long a lease must be seen free: {@link SourceCheckpoints#PRUNE_GRACE}, which tests
+     * of a capability's start shorten.
+     */
+    static volatile Duration grace = SourceCheckpoints.PRUNE_GRACE;
 
     /** How long a stop waits for a pass in progress. */
     private static final Duration STOP_WAIT = Duration.ofSeconds(2);
@@ -51,11 +60,17 @@ public final class StaleSchedules {
 
     private final SourceCheckpoints checkpoints;
     private final Duration retry;
+    private final Duration seenFreeFor;
     private volatile ScheduledExecutorService pruning;
 
-    StaleSchedules(SourceCheckpoints checkpoints, Duration retry) {
+    /**
+     * @param retry how long to wait between two looks
+     * @param seenFreeFor how long a lease must be seen free before its schedule is removed
+     */
+    StaleSchedules(SourceCheckpoints checkpoints, Duration retry, Duration seenFreeFor) {
         this.checkpoints = checkpoints;
         this.retry = retry;
+        this.seenFreeFor = seenFreeFor;
     }
 
     /**
@@ -71,12 +86,13 @@ public final class StaleSchedules {
         }
         return new StaleSchedules(new SourceCheckpoints(store, Clock.systemUTC(),
                 UUID.randomUUID().toString(),
-                SourceCheckpoints.scopeOf(EventsRuntime.titleOf(spec))), RETRY);
+                SourceCheckpoints.scopeOf(EventsRuntime.titleOf(spec))), RETRY, grace);
     }
 
     /**
-     * Removes the entries now, at the capability's start, and looks again later at those a
-     * replica still reads, or when the store did not answer.
+     * Looks at the entries now, at the capability's start, and again later while some are left:
+     * those a replica still reads, those whose lease was not seen free for long enough yet, or
+     * all of them when the store did not answer.
      */
     public void start() {
         if (!pass()) {
@@ -105,11 +121,12 @@ public final class StaleSchedules {
     /**
      * One pass that never throws.
      *
-     * @return whether another is needed: a replica still reads a schedule, or the pass failed
+     * @return whether another is needed: entries are left, or the pass failed
      */
     private boolean pass() {
         try {
-            return prune().leased() > 0;
+            SourceCheckpoints.Pruned pruned = prune();
+            return pruned.leased() > 0 || pruned.waiting() > 0;
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Removing the state of the schedules this capability no"
                     + " longer declares failed; trying again in " + retry.toSeconds() + " s", e);
@@ -133,7 +150,7 @@ public final class StaleSchedules {
 
     /** One pass: removes every schedule entry of the capability that no replica reads. */
     SourceCheckpoints.Pruned prune() {
-        SourceCheckpoints.Pruned pruned = checkpoints.prune(source -> true);
+        SourceCheckpoints.Pruned pruned = checkpoints.prune(source -> true, seenFreeFor);
         if (pruned.removed() > 0) {
             LOGGER.log(Level.INFO, () -> "Removed " + pruned.removed() + " checkpoint(s) and"
                     + " pause(s) of schedules this capability no longer declares");

@@ -96,6 +96,7 @@ class ScheduleTriggerIntegrationTest {
         if (capability != null) {
             capability.stop();
         }
+        StaleSchedules.grace = SourceCheckpoints.PRUNE_GRACE;
         servers.forEach(server -> server.stop(0));
     }
 
@@ -415,7 +416,9 @@ class ScheduleTriggerIntegrationTest {
         stopCapability();
         assertEquals(2, storedScheduleEntries().size());
 
-        // The next version declares no MCP Events: no runtime, and still the state is removed
+        // The next version declares no MCP Events: no runtime, and still the state is removed,
+        // here without waiting to see the lease free for ten minutes
+        StaleSchedules.grace = Duration.ZERO;
         noEvents = true;
         start(local());
         assertNull(capability.getEvents());
@@ -441,7 +444,9 @@ class ScheduleTriggerIntegrationTest {
         stopCapability();
         List<String> entries = storedScheduleEntries();
 
-        // Another capability, on the same store, which declares no MCP Events
+        // Another capability, on the same store, which declares no MCP Events: it would remove
+        // at once what it took for its own
+        StaleSchedules.grace = Duration.ZERO;
         title = "Treasury";
         noEvents = true;
         start(local());
