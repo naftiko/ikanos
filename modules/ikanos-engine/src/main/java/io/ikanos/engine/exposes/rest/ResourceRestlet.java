@@ -945,7 +945,11 @@ public class ResourceRestlet extends Restlet {
                 String body = answer.stepContext() != null
                         ? stepExecutor.resolveStepMappings(declared.getMappings(),
                                 declared.getOutputParameters(), answer.stepContext())
-                        : mapBody(declared.getOutputParameters(), answer.document(),
+                        // An answer without a body still gets the response's own values:
+                        // its mappings find nothing in a null document
+                        : mapBody(declared.getOutputParameters(),
+                                answer.document() != null ? answer.document()
+                                        : NullNode.getInstance(),
                                 answer.inputParameters());
                 response.setEntity(body != null ? body : "null", MediaType.APPLICATION_JSON);
             }
