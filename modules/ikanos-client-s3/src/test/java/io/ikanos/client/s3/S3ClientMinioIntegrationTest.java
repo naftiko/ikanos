@@ -56,17 +56,26 @@ import io.ikanos.spec.util.VersionHelper;
  * presigned URLs that a plain HTTP client then uses without credentials.
  *
  * <p>The official MinIO images are no longer published, so the test runs the community build of
- * MinIO ({@code pgsty/minio}); {@code -Ds3.it.image=...} picks another S3-compatible image that
- * takes MinIO's {@code MINIO_ROOT_USER} and {@code MINIO_ROOT_PASSWORD}. Without Docker the test is
- * skipped, except in CI ({@code CI=true}), where it fails instead, so it never silently stops
- * running there.</p>
+ * MinIO ({@code pgsty/minio}, pinned by digest); {@code -Ds3.it.image=...} picks another
+ * S3-compatible image that takes MinIO's {@code MINIO_ROOT_USER} and {@code MINIO_ROOT_PASSWORD}.
+ * Without Docker the test is skipped, except in CI ({@code CI=true}), where it fails instead, so
+ * it never silently stops running there.</p>
  */
 class S3ClientMinioIntegrationTest {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final String IKANOS = VersionHelper.getSchemaVersion();
-    private static final String IMAGE =
-            System.getProperty("s3.it.image", "pgsty/minio:RELEASE.2026-08-04T00-00-00Z");
+    /**
+     * The community MinIO build, pinned by the digest of its multi-arch index (linux/amd64 and
+     * linux/arm64), so a re-pushed tag cannot change what CI runs. Tag
+     * {@code RELEASE.2026-08-04T00-00-00Z}, digest read from Docker Hub on 2026-12-28. Dependabot
+     * does not update images named in Java code: to move to a newer release, change the tag and
+     * the digest together, from {@code docker buildx imagetools inspect pgsty/minio:<tag>} or the
+     * registry's manifest endpoint.
+     */
+    private static final String PINNED_IMAGE = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"
+            + "@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372";
+    private static final String IMAGE = System.getProperty("s3.it.image", PINNED_IMAGE);
     private static final String BUCKET = "ikanos-it";
 
     private static MinIOContainer minio;
