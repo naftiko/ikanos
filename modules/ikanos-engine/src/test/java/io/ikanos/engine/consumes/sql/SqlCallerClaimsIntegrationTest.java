@@ -148,6 +148,8 @@ class SqlCallerClaimsIntegrationTest {
                             list-mine:
                               method: GET
                               call: rules.my-courses
+                              inputParameters:
+                                staff_id: { in: query, type: string, description: Overridden by with }
                               with:
                                 staff_id: "{{auth.claims.sub}}"
                         approvals:
@@ -185,7 +187,7 @@ class SqlCallerClaimsIntegrationTest {
     }
 
     @Test
-    void readShouldIgnoreAClientValueOfTheSameNameAsTheClaimBoundInput() throws Exception {
+    void readShouldBindTheClaimOverADeclaredClientInputOfTheSameName() throws Exception {
         HttpResponse<String> response = send("GET", "/courses?staff_id=bob", subject("alice"));
 
         assertEquals(200, response.statusCode(), response.body());
@@ -193,6 +195,16 @@ class SqlCallerClaimsIntegrationTest {
         assertEquals(1, body.get("rowCount").asInt(), response.body());
         assertEquals("C-1", body.get("rows").get(0).get("id").asString(),
                 "#998: the claim, not the client's query value, reaches the procedure");
+    }
+
+    @Test
+    void readShouldRefuseTheCallRatherThanBindTheClientValueWhenTheClaimIsMissing()
+            throws Exception {
+        HttpResponse<String> response = send("GET", "/courses?staff_id=bob",
+                token(new JWTClaimsSet.Builder()));
+
+        assertEquals(403, response.statusCode(), response.body());
+        assertTrue(response.body().contains("auth.claims.sub"), response.body());
     }
 
     @Test
