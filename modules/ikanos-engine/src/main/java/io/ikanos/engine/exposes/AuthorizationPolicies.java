@@ -289,14 +289,17 @@ public final class AuthorizationPolicies {
         if (policy.getWith() == null || policy.getWith().isEmpty()) {
             return null;
         }
+        // A section or a delimiter change renders an absent input as text: refuse it whole,
+        // before rendering anything (a partial would not even render)
+        for (Map.Entry<String, Object> entry : policy.getWith().entrySet()) {
+            if (entry.getValue() instanceof String text && UNSUPPORTED_TAG.matcher(text).find()) {
+                return entry.getKey();
+            }
+        }
         Map<String, Object> merged = new HashMap<>(parameters);
         OperationStepExecutor.mergeWithParameters(policy.getWith(), merged, namespace);
         for (Map.Entry<String, Object> entry : policy.getWith().entrySet()) {
             if (entry.getValue() != null && merged.get(entry.getKey()) == null) {
-                return entry.getKey();
-            }
-            // A section or a delimiter change renders an absent input as text: refuse it whole
-            if (entry.getValue() instanceof String text && UNSUPPORTED_TAG.matcher(text).find()) {
                 return entry.getKey();
             }
             // A placeholder inside a longer template renders as empty text: 'rec-' is no record
