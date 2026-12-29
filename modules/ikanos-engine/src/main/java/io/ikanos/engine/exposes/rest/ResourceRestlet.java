@@ -1023,15 +1023,18 @@ public class ResourceRestlet extends Restlet {
     /**
      * The value of a forwarded path variable as the policy reads it, percent-decoded, or
      * {@code null} when the upstream, which gets it raw, could read it as another resource: it
-     * holds a {@code .} or {@code ..} segment, raw or encoded, or an encoded {@code /} or
-     * {@code \}.
+     * holds a {@code .} or {@code ..} segment, raw or encoded, an encoded {@code /} or
+     * {@code \}, or a {@code ;}, raw or encoded, which some servers strip from a segment with
+     * what follows it ({@code ..;/}). A {@code +} stays a {@code +}: in a path it is not a space.
      */
     static String forwardedVariable(String raw) {
         String lower = raw.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("%2f") || lower.contains("%5c") || raw.indexOf('\\') >= 0) {
+        if (lower.contains("%2f") || lower.contains("%5c") || lower.contains("%3b")
+                || raw.indexOf('\\') >= 0 || raw.indexOf(';') >= 0) {
             return null;
         }
-        String decoded = Reference.decode(raw);
+        // Reference.decode is form decoding, which reads '+' as a space
+        String decoded = Reference.decode(raw.replace("+", "%2B"));
         for (String segment : decoded.split("/", -1)) {
             if (".".equals(segment) || "..".equals(segment)) {
                 return null;
