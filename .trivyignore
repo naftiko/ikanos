@@ -1,7 +1,8 @@
 # Acceptance rules: golden-repo-naftiko, agents-shared/context/engineering.md, Vulnerability Remediation Cadence
 
 # Dockerfile misconfiguration (not a CVE): the image runs as root, no USER in deployment/Dockerfile
-# DS-0002  # accepted: image runs as root (no USER in deployment/Dockerfile), non-root user to be added in a separate image change, revisit on 2026-12-30
+# Renewed 2026-12-29: the change to a non-root user (#1442) is written and tested, but it breaks durability stores under /app and volumes written as root, so it needs a review
+# DS-0002  # accepted: image runs as root (no USER in deployment/Dockerfile), non-root user in progress in #1442, revisit on 2027-01-12
 DS-0002
 
 # jjwt-impl 0.13.0 (latest, no fix): memory exhaustion when a compressed JWE is decrypted. Only pulled by the OpenZiti SDK (0.35.0; 0.36.1 still uses it) in
