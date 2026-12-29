@@ -1017,7 +1017,7 @@ public class ResourceRestlet extends Restlet {
             if (decoded == null) {
                 response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
                 response.setEntity("Bad Request: the path variable '" + name
-                        + "' holds a dot segment or an encoded separator", MediaType.TEXT_PLAIN);
+                        + "' holds a dot segment, a separator or a ';'", MediaType.TEXT_PLAIN);
                 return false;
             }
             inputs.put(name, decoded);
