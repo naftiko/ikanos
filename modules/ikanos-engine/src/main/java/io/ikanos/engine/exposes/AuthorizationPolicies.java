@@ -92,6 +92,16 @@ public final class AuthorizationPolicies {
         }
     }
 
+    /**
+     * Work that runs under {@link #runAllowed} the first time only, when {@code allowed}: a
+     * task's work may run more than once (an answer, a replica that takes over while this one
+     * holds the lease), and each later run asks the policy again (#1068).
+     */
+    public static <T> Supplier<T> allowedOnce(boolean allowed, Supplier<T> work) {
+        AtomicBoolean first = new AtomicBoolean(allowed);
+        return () -> first.getAndSet(false) ? runAllowed(work) : work.get();
+    }
+
     /** @return whether {@link #runAllowed} runs the current work. */
     public static boolean isAllowedAlready() {
         return Boolean.TRUE.equals(ALLOWED.get());

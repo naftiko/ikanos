@@ -120,6 +120,18 @@ class AuthorizationPoliciesTest {
         assertEquals(3, executor.seen.size());
     }
 
+    /** A task's work may run again: only its first run skips the policy. */
+    @Test
+    void allowedOnceShouldSkipThePolicyOnTheFirstRunOnly() {
+        java.util.function.Supplier<Boolean> work = AuthorizationPolicies.allowedOnce(true,
+                AuthorizationPolicies::isAllowedAlready);
+        assertTrue(work.get());
+        assertFalse(work.get());
+        assertFalse(work.get());
+        assertFalse(AuthorizationPolicies.allowedOnce(false,
+                AuthorizationPolicies::isAllowedAlready).get());
+    }
+
     @Test
     void decideShouldRefuseWithAReferenceWhenThePolicyDoesNotAnswerInTime() {
         CountDownLatch never = new CountDownLatch(1);

@@ -189,12 +189,12 @@ public class ToolsCallHandler extends McpCallHandler {
                     // now, not as a failed task (#1068)
                     boolean decided = askedAlready
                             || adapter.getToolHandler().allowedBeforeTask(toolName, arguments);
+                    // Only the first run skips the policy: any later run asks again
+                    java.util.function.Supplier<ObjectNode> work = AuthorizationPolicies
+                            .allowedOnce(decided, () -> callTool(toolName, arguments));
                     return new HandlerSuccessResult(adapter.getTaskService().create(entry,
-                            principal, argumentsNode, () -> CallerClaims.runAs(caller, anonymous,
-                                    () -> decided
-                                            ? AuthorizationPolicies.runAllowed(
-                                                    () -> callTool(toolName, arguments))
-                                            : callTool(toolName, arguments))));
+                            principal, argumentsNode,
+                            () -> CallerClaims.runAs(caller, anonymous, work)));
                 }
                 // A client without tasks is answered synchronously only when the flow is expected
                 // to finish within the synchronous budget.
