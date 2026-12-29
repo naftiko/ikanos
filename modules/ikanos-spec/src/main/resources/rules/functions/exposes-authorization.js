@@ -49,6 +49,12 @@
  *   MCP resource or prompt. Twin of `AuthorizationRules.validatePolicy` and
  *   `findPolicyReferenceErrors`, and of `PolicyExpression`, in the engine.
  *
+ * - `policy-replaces`: an `authorization` that sets a `policy` without `scopes` or `claims`, on a
+ *   REST resource (forwarded or not) or operation or an MCP tool, while the nearest broader
+ *   `authorization` (the resource's, else the adapter's) requires scopes or claims. The nearest
+ *   block replaces the broader one whole, so the call no longer requires them (#1068). The scopes
+ *   listed in `authentication.scopes` are not counted: no call requires them.
+ *
  * Resources, operations and tools are read as maps keyed by name, or as lists of named entries.
  */
 export default function exposesAuthorization(document, options) {
@@ -391,6 +397,10 @@ function checkAdapter(adapter, adapterPath, check, consumesOf) {
     return checkPolicies(declared, consumesOf);
   }
 
+  if (check === "policy-replaces") {
+    return checkPolicyReplaces(adapter, adapterPath);
+  }
+
   const results = [];
   if (check === "anonymous") {
     return checkAnonymous(adapter, declared);
@@ -601,6 +611,57 @@ function resendsCredential(authentication) {
 }
 
 /** Whether an `authorization` requires scopes or claims of the token. */
+/** The `policy-replaces` check of one adapter (#1068). */
+function checkPolicyReplaces(adapter, adapterPath) {
+  const results = [];
+  const blockOf = (owner) => (owner && owner.authorization
+    && typeof owner.authorization === "object" ? owner.authorization : null);
+  const check = (where, block, path, broaderWhere, broader) => {
+    if (!block || !block.policy || requiresClaims(block) || !broader
+        || !requiresClaims(broader)) {
+      return;
+    }
+    const dropped = [];
+    if (Array.isArray(broader.scopes) && broader.scopes.length > 0) {
+      dropped.push(`scopes [${broader.scopes.join(", ")}]`);
+    }
+    if (broader.claims && typeof broader.claims === "object"
+        && Object.keys(broader.claims).length > 0) {
+      dropped.push(`claims [${Object.keys(broader.claims).join(", ")}]`);
+    }
+    results.push({
+      message: `The 'authorization' on ${where} sets a 'policy' without 'scopes' or 'claims', so`
+        + ` it replaces the one on ${broaderWhere} and no longer requires its`
+        + ` ${dropped.join(" and ")}. Repeat them next to the 'policy' to keep requiring them.`,
+      path: [...path, "authorization"],
+    });
+  };
+  const adapterBlock = blockOf(adapter);
+  if (adapter.type === "rest") {
+    entries(adapter.resources).forEach(([resourceKey, resource, resourceName]) => {
+      if (!resource || typeof resource !== "object") {
+        return;
+      }
+      const resourcePath = [...adapterPath, "resources", resourceKey];
+      const resourceBlock = blockOf(resource);
+      check(`resource '${resourceName}'`, resourceBlock, resourcePath, "the adapter",
+        adapterBlock);
+      const broaderWhere = resourceBlock ? `resource '${resourceName}'` : "the adapter";
+      const broader = resourceBlock || adapterBlock;
+      entries(resource.operations).forEach(([operationKey, operation, name]) => {
+        check(`operation '${resourceName}.${name}'`, blockOf(operation),
+          [...resourcePath, "operations", operationKey], broaderWhere, broader);
+      });
+    });
+  } else if (adapter.type === "mcp") {
+    entries(adapter.tools).forEach(([toolKey, tool, toolName]) => {
+      check(`tool '${toolName}'`, blockOf(tool), [...adapterPath, "tools", toolKey],
+        "the adapter", adapterBlock);
+    });
+  }
+  return results;
+}
+
 function requiresClaims(authorization) {
   const listed = (value) => (Array.isArray(value) ? value.length > 0
     : value && typeof value === "object" && Object.keys(value).length > 0);

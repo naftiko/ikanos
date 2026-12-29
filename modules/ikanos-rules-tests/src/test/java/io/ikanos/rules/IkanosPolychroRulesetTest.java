@@ -984,6 +984,34 @@ public class IkanosPolychroRulesetTest {
             "The 'allow' of the 'policy' on tool 'read-far' does not parse"), result.output());
     }
 
+    @Test
+    public void policyReplacesRuleShouldNotFireWhenThePolicyRepeatsTheBroaderScopes() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-authorization-policy-replaces-compliant.yaml", "warn");
+        assertFalse(result.output().contains("ikanos-authorization-policy-replaces-scopes"),
+            result.output());
+    }
+
+    @Test
+    public void policyReplacesRuleShouldFireOnResourceForwardOperationAndTool() {
+        LintResult result =
+            lintFixtureAtSeverity("rules/polychro-authorization-policy-replaces-violations.yaml",
+                "warn");
+        String output = result.output();
+        assertTrue(output.contains("The 'authorization' on resource 'records' sets a 'policy'"
+            + " without 'scopes' or 'claims', so it replaces the one on the adapter and no longer"
+            + " requires its scopes [records.read]"), output);
+        assertTrue(output.contains("The 'authorization' on resource 'files' sets a 'policy'"),
+            output);
+        assertTrue(output.contains("The 'authorization' on operation 'archive.get-archived' sets a"
+            + " 'policy' without 'scopes' or 'claims', so it replaces the one on resource"
+            + " 'archive'"), output);
+        assertTrue(output.contains("The 'authorization' on tool 'read-record' sets a 'policy'"
+            + " without 'scopes' or 'claims', so it replaces the one on the adapter and no longer"
+            + " requires its claims [role]"), output);
+        assertTrue(output.contains("ikanos-authorization-policy-replaces-scopes"), output);
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Anonymous access (#1291)
     // ────────────────────────────────────────────────────────────────

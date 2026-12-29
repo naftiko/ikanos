@@ -1017,6 +1017,22 @@ rules:
       functionOptions:
         check: policy
 
+  ikanos-authorization-policy-replaces-scopes:
+    message: "{{error}}"
+    description: >
+      An `authorization` block replaces the broader one whole: an operation's
+      replaces its resource's, a resource's or a tool's replaces the adapter's.
+      A block that sets only a `policy` therefore drops the scopes and claims the
+      broader block requires, and a token without them gets through once the
+      policy allows. Repeat the scopes and claims next to the `policy`.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: policy-replaces
+
   ikanos-oauth2-scopes-not-enforced:
     message: "{{error}}"
     description: >
