@@ -101,6 +101,8 @@ class OAuth2TokenManagerTest {
         volatile int status = 200;
         volatile String answer = token("tok-1", 3600);
         volatile long delayMillis;
+        /** Runs once the request is received, before the answer. */
+        volatile Runnable received = () -> { };
 
         @Override
         public synchronized void handle(Request request, Response response) {
@@ -110,11 +112,15 @@ class OAuth2TokenManagerTest {
             } catch (Exception e) {
                 bodies.add(null);
             }
+            received.run();
             if (delayMillis > 0) {
                 try {
                     Thread.sleep(delayMillis);
                 } catch (InterruptedException e) {
+                    // As an HTTP client does: an interrupt of the thread that waits drops the answer
                     Thread.currentThread().interrupt();
+                    response.setStatus(Status.CONNECTOR_ERROR_COMMUNICATION);
+                    return;
                 }
             }
             response.setStatus(Status.valueOf(status));
@@ -711,6 +717,34 @@ class OAuth2TokenManagerTest {
         String message = e.getCause().getMessage();
         assertFalse(message.contains("rt-literal-value"), message);
         assertTrue(message.contains("the refreshToken bind"), message);
+    }
+
+    /** #1596: without durability, there is no store to read the rotated token back from. */
+    @Test
+    void cancelledCallShouldNotLoseTheRotatedRefreshToken() {
+        OAuth2TokenManager manager = refreshManager("clientSecretBasic");
+        Thread caller = Thread.currentThread();
+        endpoint.answer = rotating("tok-1", "rt-2");
+        endpoint.delayMillis = 200;
+        endpoint.received = caller::interrupt;
+
+        String token;
+        try {
+            token = manager.token(CallerKey.SERVICE);
+        } finally {
+            // Also clears the flag, which would break the tests that follow on this thread
+            assertTrue(Thread.interrupted(), "the caller still learns it was cancelled");
+        }
+        assertEquals("tok-1", token);
+        endpoint.received = () -> { };
+        endpoint.delayMillis = 0;
+        endpoint.answer = rotating("tok-2", "rt-3");
+        clock.advance(3600);
+        assertEquals("tok-2", manager.token(CallerKey.SERVICE));
+
+        assertEquals(2, endpoint.requests.size());
+        assertEquals("rt-2", endpoint.form(1).getFirstValue("refresh_token"),
+                "the token the server already spent is never sent again");
     }
 
     @Test

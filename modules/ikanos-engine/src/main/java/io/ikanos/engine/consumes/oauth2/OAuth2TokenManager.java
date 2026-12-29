@@ -111,6 +111,9 @@ import tools.jackson.databind.node.ObjectNode;
  * for (grant, client, endpoint, scopes, resource), so a changed configuration never picks up a
  * token issued for the old one. Under {@code none}, everything stays in memory, as above.</p>
  *
+ * <p>In every mode, a token request runs on a thread of its own ({@link #uninterrupted}), so a
+ * cancelled call never loses the refresh token the answer carries (#1596).</p>
+ *
  * <p>A rotating refresh token is good once: sent again, it makes some servers revoke every token
  * of the family (RFC 9700 §4.14.2). So with {@code refreshToken}, a replica of a
  * {@code distributed} store requests a token only under a lease the store granted, with the refresh
@@ -456,17 +459,15 @@ public final class OAuth2TokenManager {
      * @param refused the token the API refused, never taken from the store again, or {@code null}
      */
     private String obtain(Instant now, String refused) {
-        if (state == null) {
-            return fetch(now);
-        }
-        return uninterrupted(() -> obtainShared(now, refused));
+        return uninterrupted(() -> state == null ? fetch(now) : obtainShared(now, refused));
     }
 
     /**
      * Runs {@code work} on a thread of its own and waits for it, whatever interrupts the caller,
      * such as a cancelled task: an interrupt would drop the answer that carries the next refresh
      * token, or the write that keeps it, after the server spent the old one. Only the waits for
-     * another replica end once the caller is gone ({@link #callerGone}). Called with {@link #lock} held, which {@code work} runs under.
+     * another replica end once the caller is gone ({@link #callerGone}). Called with {@link #lock}
+     * held, which {@code work} runs under.
      */
     private String uninterrupted(Supplier<String> work) {
         callerGone = false;
