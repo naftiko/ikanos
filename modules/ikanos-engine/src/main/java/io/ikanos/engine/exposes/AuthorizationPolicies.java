@@ -18,6 +18,8 @@ import java.util.Map;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import org.restlet.Context;
+import org.restlet.Response;
+import org.restlet.data.Status;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.util.OperationStepExecutor;
@@ -45,6 +47,14 @@ public final class AuthorizationPolicies {
     /** The body, or JSON-RPC error message, of a call a policy refused. */
     public static final String FORBIDDEN = "Forbidden";
 
+    /**
+     * The HTTP response attribute that marks an MCP call its policy refused: the MCP server sets
+     * the status from the JSON-RPC error code ({@code -32600} gives {@code 400}) after the
+     * handler returns, so the MCP endpoint's filter turns the marked answer into {@code 403}
+     * once the reply is written, as the authentication restlets do for a scope denial.
+     */
+    public static final String REFUSED_ATTRIBUTE = "io.ikanos.policy.refused";
+
     /** Set while a call its policy already allowed runs: the task of an MCP tool. */
     private static final ThreadLocal<Boolean> ALLOWED = new ThreadLocal<>();
 
@@ -71,6 +81,25 @@ public final class AuthorizationPolicies {
     /** @return whether {@link #runAllowed} runs the current work. */
     public static boolean isAllowedAlready() {
         return Boolean.TRUE.equals(ALLOWED.get());
+    }
+
+    /** Marks the current HTTP response, if any, as the answer to a call a policy refused. */
+    public static void markRefused() {
+        Response http = Response.getCurrent();
+        if (http != null) {
+            http.getAttributes().put(REFUSED_ATTRIBUTE, Boolean.TRUE);
+        }
+    }
+
+    /**
+     * Turns the JSON-RPC error the MCP server wrote for a refused call into {@code 403}, without
+     * a challenge. Only a {@code 400} answer changes: a reply already streamed keeps its status.
+     */
+    public static void applyRefusal(Response response) {
+        if (Boolean.TRUE.equals(response.getAttributes().get(REFUSED_ATTRIBUTE))
+                && Status.CLIENT_ERROR_BAD_REQUEST.equals(response.getStatus())) {
+            response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+        }
     }
 
     /**

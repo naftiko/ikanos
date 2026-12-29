@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import io.ikanos.Capability;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.AuthorizationPolicies;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.ServerHost;
@@ -317,6 +318,12 @@ public class McpServerAdapter extends ServerAdapter {
             protected int beforeHandle(Request request, Response response) {
                 request.getHeaders().removeAll("Origin", true);
                 return CONTINUE;
+            }
+
+            @Override
+            protected void afterHandle(Request request, Response response) {
+                // A call its tool's policy refused gets 403, not the 400 of its -32600 (#1068)
+                AuthorizationPolicies.applyRefusal(response);
             }
         };
         // The hosted links and upload targets of the files extension sit under the MCP address

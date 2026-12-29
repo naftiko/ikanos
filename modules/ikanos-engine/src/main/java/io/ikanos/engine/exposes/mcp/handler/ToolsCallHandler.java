@@ -223,17 +223,16 @@ public class ToolsCallHandler extends McpCallHandler {
 
     /**
      * The answer to a call its tool's policy refused (#1068): the JSON-RPC error of a call whose
-     * token lacks a scope, {@code -32600} "Forbidden", and {@code 403} on the HTTP response while
-     * it is not committed, without the {@code insufficient_scope} challenge, since no other token
-     * would change the answer. The message never carries the policy's answer; it names the error
-     * reference when the policy failed rather than refused.
+     * token lacks a scope, {@code -32600} "Forbidden", and {@code 403} on the HTTP response, without the
+     * {@code insufficient_scope} challenge, since no other token would change the answer. The message never carries the policy's answer; it names the error
+     * reference when the policy failed rather than refused. The MCP server answers a
+     * {@code -32600} error with {@code 400}, so the HTTP response is marked and the MCP
+     * endpoint's filter sets {@code 403} once the reply is written
+     * ({@link AuthorizationPolicies#applyRefusal}).
      */
     static HandlerResult forbidden(JsonNode idNode,
             AuthorizationPolicies.PolicyDeniedException denied) {
-        org.restlet.Response http = org.restlet.Response.getCurrent();
-        if (http != null && !http.isCommitted()) {
-            http.setStatus(org.restlet.data.Status.CLIENT_ERROR_FORBIDDEN);
-        }
+        AuthorizationPolicies.markRefused();
         return new HandlerFailureResult(INVALID_REQUEST, buildJsonRpcError(idNode,
                 INVALID_REQUEST.getCode(), denied.getMessage()));
     }
