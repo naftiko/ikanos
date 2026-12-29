@@ -745,6 +745,55 @@ class OAuth2TokenManagerTest {
     }
 
     @Test
+    void callCancelledWhileAnotherRefreshesShouldNotGetTheToken() throws Exception {
+        OAuth2TokenManager manager = refreshManager("clientSecretBasic");
+        endpoint.answer = rotating("tok-1", "rt-2");
+        CountDownLatch sent = new CountDownLatch(1);
+        CountDownLatch answer = new CountDownLatch(1);
+        endpoint.received = () -> {
+            sent.countDown();
+            try {
+                assertTrue(answer.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        AtomicReference<Object> outcome = new AtomicReference<>();
+        AtomicReference<Boolean> flag = new AtomicReference<>();
+        ExecutorService refreshing = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> first = refreshing.submit(() -> manager.token(CallerKey.SERVICE));
+            assertTrue(sent.await(30, TimeUnit.SECONDS));
+            Thread queued = new Thread(() -> {
+                try {
+                    outcome.set(manager.token(CallerKey.SERVICE));
+                } catch (RuntimeException e) {
+                    outcome.set(e);
+                }
+                flag.set(Thread.currentThread().isInterrupted());
+            });
+            queued.start();
+            // Queued behind the refresh: any earlier, it could find the token already there
+            for (int i = 0; i < 3000 && queued.getState() != Thread.State.WAITING; i++) {
+                Thread.sleep(10);
+            }
+            assertEquals(Thread.State.WAITING, queued.getState());
+            queued.interrupt();
+            answer.countDown();
+
+            assertEquals("tok-1", first.get(30, TimeUnit.SECONDS));
+            queued.join(30_000);
+        } finally {
+            answer.countDown();
+            refreshing.shutdownNow();
+        }
+        assertTrue(outcome.get() instanceof TokenUnavailableException,
+                String.valueOf(outcome.get()));
+        assertEquals(true, flag.get(), "the caller still learns it was cancelled");
+        assertEquals(1, endpoint.requests.size());
+    }
+
+    @Test
     void rotationsShouldBeCountedOnlyWhenTheTokenChanges() {
         InMemoryMetricReader reader = InMemoryMetricReader.create();
         TelemetryBootstrap.init(OpenTelemetrySdk.builder()

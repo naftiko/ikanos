@@ -377,7 +377,7 @@ public final class OAuth2TokenManager {
             now = clock.instant();
             Token renewed = current;
             if (renewed != null && now.isBefore(renewed.renewAt())) {
-                return renewed.value();
+                return unlessCancelled(renewed.value());
             }
             return obtain(now, refusedToken);
         } finally {
@@ -425,7 +425,7 @@ public final class OAuth2TokenManager {
         lock.lock();
         try {
             if (current != null && !current.value().equals(failedToken)) {
-                return current.value();
+                return unlessCancelled(current.value());
             }
             Instant now = clock.instant();
             // Another replica may have renewed it already
@@ -433,7 +433,7 @@ public final class OAuth2TokenManager {
             if (shared != null && !shared.value().equals(failedToken)
                     && now.isBefore(shared.expiresAt())) {
                 current = shared;
-                return shared.value();
+                return unlessCancelled(shared.value());
             }
             if (now.isBefore(lastRenewal.plus(MIN_RENEWAL_INTERVAL))) {
                 return null;
@@ -471,9 +471,7 @@ public final class OAuth2TokenManager {
      * another replica end once the caller is gone ({@link #callerGone}). Called with {@link #lock}
      * held, which {@code work} runs under.
      *
-     * @throws TokenUnavailableException when the caller was interrupted meanwhile: the new token is
-     *         kept for the next call, but this one must not reach the API, which could run it and
-     *         have its answer dropped
+     * @throws TokenUnavailableException when the caller was interrupted meanwhile
      */
     private String uninterrupted(Supplier<String> work) {
         callerGone = false;
@@ -496,10 +494,11 @@ public final class OAuth2TokenManager {
             while (true) {
                 try {
                     String token = result.get();
-                    if (callerGone || Thread.currentThread().isInterrupted()) {
-                        throw new TokenUnavailableException(namespace, 1);
+                    if (callerGone) {
+                        // Before the check below, which reads the flag that get() cleared
+                        Thread.currentThread().interrupt();
                     }
-                    return token;
+                    return unlessCancelled(token);
                 } catch (InterruptedException e) {
                     callerGone = true;
                 }
@@ -515,6 +514,18 @@ public final class OAuth2TokenManager {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    /**
+     * The token for a call that waited for it, its own request or another call's. A call cancelled
+     * meanwhile must not reach the API, which could run it and have its answer dropped: the token
+     * stays for the next one. Leaves the interrupt flag set.
+     */
+    private String unlessCancelled(String token) {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new TokenUnavailableException(namespace, 1);
+        }
+        return token;
     }
 
     /** {@link #obtain} under a durability mode. */
