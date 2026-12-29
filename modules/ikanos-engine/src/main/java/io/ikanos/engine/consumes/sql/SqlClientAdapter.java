@@ -204,9 +204,34 @@ public class SqlClientAdapter extends ClientAdapter {
                     .forEach(input -> SqlBind.targetType(input, where));
             Procedure parsed = hasStatement ? statementProcedure(procedure, where, dialect)
                     : storedProcedure(procedure, where);
+            checkRowCountDeclaration(parsed, where);
             built.put(procedure.getName(), parsed);
         }
         return built;
+    }
+
+    /**
+     * Refuse a declared row count that no call could meet (#1547): {@code rows} counts the rows
+     * of {@code rows} in the row document, which a write statement fills only through
+     * {@code RETURNING} or {@code OUTPUT}, and a stored procedure that returns a cursor through an
+     * {@code OUT} parameter never fills.
+     */
+    static void checkRowCountDeclaration(Procedure procedure, String where) {
+        String rows = procedure.spec().getRows();
+        if (rows == null || SqlProcedureSpec.ROWS_MANY.equals(rows)) {
+            return;
+        }
+        if (procedure.statement() != null && !procedure.readOnly()
+                && !procedure.statement().returnsRows()) {
+            throw new IllegalArgumentException(where + " declares rows: " + rows + ", but a"
+                    + " write returns rows only with RETURNING or OUTPUT; rows counts the rows"
+                    + " returned, not the rows changed (see maxAffectedRows)");
+        }
+        if (returnsCursor(procedure)) {
+            throw new IllegalArgumentException(where + " declares rows: " + rows + ", but it"
+                    + " returns its rows through a cursor OUT parameter, which rows does not"
+                    + " count");
+        }
     }
 
     static Procedure statementProcedure(SqlProcedureSpec procedure, String where,
@@ -530,6 +555,10 @@ public class SqlClientAdapter extends ClientAdapter {
             if (procedure.spec().getFetchSize() != null) {
                 statement.setFetchSize(procedure.spec().getFetchSize());
             }
+            if (declaresAtMostOneRow(procedure)) {
+                // Two rows are enough to break the declared count: read no further
+                statement.setMaxRows(2);
+            }
             for (SqlBind bind : binds) {
                 bind.bind(statement);
             }
@@ -559,6 +588,13 @@ public class SqlClientAdapter extends ClientAdapter {
             }
             return SqlConsumedResult.success(procedure.view(), document);
         }
+    }
+
+    /** Whether the procedure declares {@code rows: one} or {@code optional}. */
+    static boolean declaresAtMostOneRow(Procedure procedure) {
+        String rows = procedure.spec().getRows();
+        return SqlProcedureSpec.ROWS_ONE.equals(rows)
+                || SqlProcedureSpec.ROWS_OPTIONAL.equals(rows);
     }
 
     /**

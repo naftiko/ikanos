@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes.sql;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -20,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Map;
 import java.util.UUID;
@@ -88,14 +88,7 @@ class SqlRowCountTest {
                     %s
                     inputParameters:
                       kind: { type: string }
-                  close-kind:
-                    description: Closes the commands of one kind.
-                    readOnly: false
-                    statement: update commands set status = 'closed' where kind = {{kind}}
-                    %s
-                    inputParameters:
-                      kind: { type: string }
-                """.formatted(url, declared, declared), ClientSpec.class);
+                """.formatted(url, declared), ClientSpec.class);
         adapter = new SqlClientAdapter(null, spec);
         adapter.start();
         return adapter;
@@ -182,20 +175,70 @@ class SqlRowCountTest {
         assertEquals(StepOutcomes.SUCCESS, StepOutcomes.of(result));
     }
 
+    private SqlClientSpec spec(String procedure) throws Exception {
+        return (SqlClientSpec) YAML.readValue("""
+                type: sql
+                namespace: rules
+                connection:
+                  url: "%s"
+                  username: SA
+                  password: ""
+                procedures:
+                %s
+                """.formatted(url, procedure.indent(2)), ClientSpec.class);
+    }
+
     @Test
-    void aWriteThatBreaksItsRowCountShouldRollBack() throws Exception {
-        started("one");
+    void constructorShouldRefuseARowCountOnAWriteThatReturnsNoRows() throws Exception {
+        SqlClientSpec spec = spec("""
+                close-kind:
+                  description: Closes the commands of one kind.
+                  readOnly: false
+                  rows: one
+                  statement: update commands set status = 'closed' where kind = {{kind}}
+                  inputParameters:
+                    kind: { type: string }
+                """);
 
-        ConsumedResult result = adapter.prepare("close-kind", Map.of("kind", "single"))
-                .invoke();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new SqlClientAdapter(null, spec));
 
-        assertEquals(404, result.status(), "an UPDATE without RETURNING returns no row");
-        try (Statement read = keepAlive.createStatement();
-                ResultSet rows = read.executeQuery(
-                        "select status from commands where id = 'c1'")) {
-            assertTrue(rows.next());
-            assertEquals("new", rows.getString(1), "the update was rolled back");
-        }
+        assertTrue(e.getMessage().contains("RETURNING or OUTPUT"), e.getMessage());
+    }
+
+    @Test
+    void constructorShouldRefuseARowCountOnAProcedureReturningACursor() throws Exception {
+        SqlClientSpec spec = spec("""
+                list-kind:
+                  description: The commands of one kind, through a cursor.
+                  storedProcedure: list_kind
+                  readOnly: true
+                  rows: optional
+                  inputParameters:
+                    kind: { type: string, position: 1 }
+                  outParameters:
+                    commands: { position: 2, sqlType: REF_CURSOR }
+                """);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new SqlClientAdapter(null, spec));
+
+        assertTrue(e.getMessage().contains("cursor"), e.getMessage());
+    }
+
+    @Test
+    void constructorShouldAcceptManyOnAWriteThatReturnsNoRows() throws Exception {
+        SqlClientSpec spec = spec("""
+                close-kind:
+                  description: Closes the commands of one kind.
+                  readOnly: false
+                  rows: many
+                  statement: update commands set status = 'closed' where kind = {{kind}}
+                  inputParameters:
+                    kind: { type: string }
+                """);
+
+        assertDoesNotThrow(() -> new SqlClientAdapter(null, spec));
     }
 
     @Test

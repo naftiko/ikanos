@@ -1566,6 +1566,35 @@ rules:
                 # No /.../i literal: letters match in either case through character classes
                 pattern: "^(\\s|--[^\\n]*\\n|#[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*([Ii][Nn][Ss][Ee][Rr][Tt]|[Uu][Pp][Dd][Aa][Tt][Ee]|[Dd][Ee][Ll][Ee][Tt][Ee]|[Mm][Ee][Rr][Gg][Ee]|[Ww][Ii][Tt][Hh])\\b"
 
+  ikanos-sql-row-count-returns-rows:
+    message: "`rows: one` or `optional` on a write statement needs RETURNING or OUTPUT: it counts the rows returned, not the rows changed."
+    description: >
+      `rows` counts the rows a call returns. A write statement returns rows only
+      through a RETURNING (PostgreSQL, SQLite, MariaDB) or OUTPUT (SQL Server)
+      clause, so without one `rows: one` would fail every call with 404 and
+      roll it back. The engine refuses it when the capability loads; bound the
+      rows a write changes with `maxAffectedRows` instead.
+    severity: error
+    recommended: true
+    # Same targeting as ikanos-sql-write-statement: `procedures` is a map. The pattern is a
+    # coarse check (a RETURNING or OUTPUT word anywhere); the engine parses the statement
+    given:
+      - "$.consumes[?(@.type == 'sql')].procedures.*"
+      - "$.capability.consumes[?(@.type == 'sql')].procedures.*"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          if:
+            required: ["statement", "readOnly", "rows"]
+            properties:
+              readOnly: { const: false }
+              rows: { enum: ["one", "optional"] }
+          then:
+            properties:
+              statement:
+                pattern: "\\b([Rr][Ee][Tt][Uu][Rr][Nn][Ii][Nn][Gg]|[Oo][Uu][Tt][Pp][Uu][Tt])\\b"
+
   ikanos-sql-write-exposure:
     message: "{{error}}"
     description: >

@@ -1885,6 +1885,14 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void sqlRowCountRuleShouldFireForAWriteThatReturnsNoRows() {
+        LintResult result = lintFixture("rules/polychro-sql-consumes-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-sql-row-count-returns-rows"),
+            "Expected ikanos-sql-row-count-returns-rows on close-order." + System.lineSeparator()
+                + result.output());
+    }
+
+    @Test
     public void sqlWriteExposureRuleShouldFireForAReadOnlyToolAndARestGet() {
         LintResult result = lintFixture("rules/polychro-sql-consumes-violations.yaml");
         assertEquals(2, findings(result, "error  ikanos-sql-write-exposure"),
