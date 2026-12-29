@@ -48,7 +48,7 @@
     <scm>
         <url>https://github.com/naftiko/ikanos-mcp-framework</url>
         <connection>scm:git:https://github.com/naftiko/ikanos-mcp-framework.git</connection>
-        <developerConnection>scm:git:ssh://github.com:naftiko/ikanos-mcp-framework.git</developerConnection>
+        <developerConnection>scm:git:ssh://git@github.com/naftiko/ikanos-mcp-framework.git</developerConnection>
         <tag>HEAD</tag>
     </scm>
 
