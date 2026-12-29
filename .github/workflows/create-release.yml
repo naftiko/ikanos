@@ -113,7 +113,8 @@ jobs:
       - name: Wait for the latest installers on GitHub Pages
         run: |
           set -euo pipefail
-          base="https://naftiko.github.io/ikanos"
+          # GitHub Pages follows the repository name and does not redirect after a rename.
+          base="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
           for _ in $(seq 1 40); do
             if curl -fsSL "$base/install.sh" | cmp -s - docs/install.sh \
               && curl -fsSL "$base/install.ps1" | cmp -s - docs/install.ps1; then

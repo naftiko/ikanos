@@ -11,7 +11,7 @@
 
     <name>Ikanos</name>
     <description>Framework for building and running Ikanos capabilities and CLI tooling.</description>
-    <url>https://github.com/naftiko/ikanos</url>
+    <url>https://github.com/naftiko/ikanos-mcp-framework</url>
     <inceptionYear>2026</inceptionYear>
 
     <licenses>
@@ -46,9 +46,9 @@
     </developers>
 
     <scm>
-        <url>https://github.com/naftiko/ikanos</url>
-        <connection>scm:git:https://github.com/naftiko/ikanos.git</connection>
-        <developerConnection>scm:git:ssh://github.com:naftiko/ikanos.git</developerConnection>
+        <url>https://github.com/naftiko/ikanos-mcp-framework</url>
+        <connection>scm:git:https://github.com/naftiko/ikanos-mcp-framework.git</connection>
+        <developerConnection>scm:git:ssh://github.com:naftiko/ikanos-mcp-framework.git</developerConnection>
         <tag>HEAD</tag>
     </scm>
 
