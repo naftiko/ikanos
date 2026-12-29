@@ -22,7 +22,8 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Lists the schedules of a running capability ({@code GET /events/schedules}): each flow with
- * the form of its schedule, its next scheduled time, its last firing and whether it is paused.
+ * the form of its schedule, its next scheduled time ({@code due} when that time has come and
+ * the schedule has not read the clock since), its last firing and whether it is paused.
  * The next time and the pause are read from the capability's store; the last firing is the one
  * the answering replica handled.
  */
@@ -35,6 +36,7 @@ import tools.jackson.databind.JsonNode;
 public class SchedulesListCommand implements Callable<Integer> {
 
     private static final String NONE = "-";
+    private static final String DUE = "due";
 
     @Mixin
     ControlPortMixin controlPort;
@@ -78,8 +80,7 @@ public class SchedulesListCommand implements Callable<Integer> {
             JsonNode last = schedule.path("last");
             rows.add(row(ids, text(schedule, "scheduleId"), text(schedule, "flow"),
                     text(schedule, "form"),
-                    // "nextAt" is what a schedule created at run time carries
-                    schedule.has("next") ? text(schedule, "next") : text(schedule, "nextAt"),
+                    next(schedule),
                     text(last, "scheduledAt"), text(last, "status"),
                     schedule.path("paused").asBoolean(false) ? "yes" : "no"));
         }
@@ -109,6 +110,16 @@ public class SchedulesListCommand implements Callable<Integer> {
         row[0] = id;
         System.arraycopy(cells, 0, row, 1, cells.length);
         return row;
+    }
+
+    /**
+     * The next scheduled time: {@code next}, or {@code nextAt}, which a schedule created at run
+     * time carries. One that is not in the future is shown as due: the schedule has not read
+     * the clock since, as right after a resume.
+     */
+    private static String next(JsonNode schedule) {
+        String next = schedule.has("next") ? text(schedule, "next") : text(schedule, "nextAt");
+        return SchedulesCommand.isDue(next) ? DUE : next;
     }
 
     private static String text(JsonNode node, String field) {

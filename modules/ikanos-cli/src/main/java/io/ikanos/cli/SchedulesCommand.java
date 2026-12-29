@@ -15,6 +15,8 @@ package io.ikanos.cli;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import picocli.CommandLine.Command;
@@ -98,14 +100,32 @@ public class SchedulesCommand implements Runnable {
         }
         boolean paused = schedule.path("paused").asBoolean();
         String next = schedule.path("next").asString("");
+        // Right after a resume, the next time may be one missed during the pause, which the
+        // schedule's catchUp handles at its next read: not a time to come
+        String upcoming = next.isEmpty() ? "" : isDue(next) ? ", a scheduled time is due"
+                : ", next at " + next;
         System.out.println("Schedule of " + schedule.path("flow").asString(flow) + ": "
-                + (paused ? "PAUSED" : "ACTIVE") + (next.isEmpty() ? "" : ", next at " + next));
+                + (paused ? "PAUSED" : "ACTIVE") + upcoming);
         return 0;
     }
 
     /**
-     * Prints why the control port did not do what was asked: no schedule on this capability or
-     * this flow, a control port that requires a credential, a store that cannot record now.
+     * Whether a next scheduled time the control port gives is not in the future: the schedule
+     * has not read the clock since it came due, as right after a resume. A time that cannot be
+     * read as an instant is taken as given.
+     */
+    static boolean isDue(String next) {
+        try {
+            return !Instant.parse(next).isAfter(Instant.now());
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Prints why the control port did not do what was asked: no schedule endpoints at this
+     * address, no schedule on this flow, a control port that requires a credential, a store
+     * that cannot record now.
      *
      * @param path the path that was asked
      * @param flow the flow the command names, or {@code null} for the list
@@ -116,12 +136,16 @@ public class SchedulesCommand implements Runnable {
         int code = response.statusCode();
         String error = json(response.body()).path("error").asString("");
         if (code == 404 && error.isEmpty()) {
-            // No route: the control port serves the schedules only when the capability has any
-            System.err.println("Error: This capability declares no schedule.");
-            System.err.println("Hint: A flow starts on a schedule with on.schedule:");
+            // No route. The control port serves the schedules when the capability declares any
+            // MCP Events; the same answer comes from another server at this address
+            System.err.println("Error: The control port does not serve schedules (" + path
+                    + " returned HTTP 404).");
+            System.err.println("Hint: A capability serves them once it declares MCP Events, such"
+                    + " as a flow that starts on a schedule:");
             System.err.println("  on:");
             System.err.println("    schedule:");
             System.err.println("      cron: \"0 2 * * *\"");
+            System.err.println("Otherwise check --address and --port.");
         } else if (code == 404) {
             System.err.println("Error: " + error);
             if (flow != null) {

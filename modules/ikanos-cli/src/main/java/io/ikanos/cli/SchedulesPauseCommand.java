@@ -19,12 +19,14 @@ import picocli.CommandLine.Mixin;
 import picocli.CommandLine.Parameters;
 
 /**
- * Pauses the schedule of a flow ({@code POST /events/schedules/{flow}/pause}). The pause is kept in the capability's store: every replica follows it and a restart keeps it.
+ * Pauses the schedule of a flow ({@code POST /events/schedules/{flow}/pause}). The pause is kept
+ * in the capability's store: every replica follows it and a restart keeps it.
  */
 @Command(
     name = "pause",
     mixinStandardHelpOptions = true,
-    description = "Pause the schedule of a flow: its scheduled times do not start the flow until it is resumed."
+    description = "Pause the schedule of a flow: its scheduled times do not start the flow"
+            + " until it is resumed."
 )
 public class SchedulesPauseCommand implements Callable<Integer> {
 

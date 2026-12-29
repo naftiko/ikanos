@@ -19,12 +19,14 @@ import picocli.CommandLine.Mixin;
 import picocli.CommandLine.Parameters;
 
 /**
- * Resumes the paused schedule of a flow ({@code POST /events/schedules/{flow}/resume}); the schedule's {@code catchUp} applies to the times that came due meanwhile.
+ * Resumes the paused schedule of a flow ({@code POST /events/schedules/{flow}/resume}); the
+ * schedule's {@code catchUp} applies to the times that came due meanwhile.
  */
 @Command(
     name = "resume",
     mixinStandardHelpOptions = true,
-    description = "Resume the paused schedule of a flow; its catchUp policy applies to the times missed meanwhile."
+    description = "Resume the paused schedule of a flow; its catchUp policy applies to the"
+            + " times missed meanwhile."
 )
 public class SchedulesResumeCommand implements Callable<Integer> {
 

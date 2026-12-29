@@ -91,7 +91,7 @@ public class SchedulesCommandTest {
                 {"schedules":[
                   {"flow":"sales.nightly-reconcile","name":"sales.nightly-reconcile.schedule",
                    "form":"cron 0 2 * * * (Europe/Paris)","overlap":"skip","catchUp":"one",
-                   "paused":false,"cursor":"2026-12-23T01:00:00Z","next":"2026-12-24T01:00:00Z",
+                   "paused":false,"cursor":"2026-12-23T01:00:00Z","next":"2999-12-24T01:00:00Z",
                    "last":{"scheduledAt":"2026-12-23T01:00:00Z","at":"2026-12-23T01:00:00.120Z",
                            "status":"started"},
                    "fired":3,"skipped":{}},
@@ -107,7 +107,7 @@ public class SchedulesCommandTest {
         assertEquals(3, lines.size(), outCapture.toString());
         assertEquals(List.of("FLOW", "FORM", "NEXT", "LAST", "LAST STATUS", "PAUSED"),
                 List.of(lines.get(0).split(" {2,}")));
-        assertEquals(List.of(FLOW, "cron 0 2 * * * (Europe/Paris)", "2026-12-24T01:00:00Z",
+        assertEquals(List.of(FLOW, "cron 0 2 * * * (Europe/Paris)", "2999-12-24T01:00:00Z",
                 "2026-12-23T01:00:00Z", "started", "no"),
                 List.of(lines.get(1).split(" {2,}")));
         assertEquals(List.of("sales.hourly-sync", "every 3600000 ms", "-", "-", "-", "yes"),
@@ -120,31 +120,31 @@ public class SchedulesCommandTest {
         answer("/events/schedules", 200, """
                 {"schedules":[
                   {"flow":"a.b","form":"every 60000 ms","paused":false,
-                   "next":"2026-12-24T01:00:00Z"},
+                   "next":"2999-12-24T01:00:00Z"},
                   {"flow":"sales.nightly-reconcile","form":"cron 0 2 * * * (UTC)",
-                   "paused":false,"next":"2026-12-24T02:00:00Z"}
+                   "paused":false,"next":"2999-12-24T02:00:00Z"}
                 ]}""");
 
         schedules("list");
 
         List<String> lines = outCapture.toString().lines().toList();
-        assertEquals(lines.get(0).indexOf("NEXT"), lines.get(1).indexOf("2026-12-24T01"));
-        assertEquals(lines.get(0).indexOf("NEXT"), lines.get(2).indexOf("2026-12-24T02"));
+        assertEquals(lines.get(0).indexOf("NEXT"), lines.get(1).indexOf("2999-12-24T01"));
+        assertEquals(lines.get(0).indexOf("NEXT"), lines.get(2).indexOf("2999-12-24T02"));
     }
 
     @Test
     void listShouldShowTheIdAndNextTimeOfASchedulesCreatedAtRunTime() throws Exception {
         List<String> lines = SchedulesListCommand.table(IkanosMappers.json().readTree("""
                 [{"flow":"sales.nightly-reconcile","form":"every 3600000 ms","paused":false,
-                  "next":"2026-12-24T01:00:00Z"},
+                  "next":"2999-12-24T01:00:00Z"},
                  {"scheduleId":"sch_1","kind":"agent","flow":"sales.remind","form":"at",
-                  "nextAt":"2026-12-25T08:00:00Z"}]"""));
+                  "nextAt":"2999-12-25T08:00:00Z"}]"""));
 
         assertEquals(List.of("ID", "FLOW", "FORM", "NEXT", "LAST", "LAST STATUS", "PAUSED"),
                 List.of(lines.get(0).split(" {2,}")));
-        assertEquals(List.of("-", FLOW, "every 3600000 ms", "2026-12-24T01:00:00Z", "-", "-",
+        assertEquals(List.of("-", FLOW, "every 3600000 ms", "2999-12-24T01:00:00Z", "-", "-",
                 "no"), List.of(lines.get(1).split(" {2,}")));
-        assertEquals(List.of("sch_1", "sales.remind", "at", "2026-12-25T08:00:00Z", "-", "-",
+        assertEquals(List.of("sch_1", "sales.remind", "at", "2999-12-25T08:00:00Z", "-", "-",
                 "no"), List.of(lines.get(2).split(" {2,}")));
     }
 
@@ -166,9 +166,36 @@ public class SchedulesCommandTest {
         int exitCode = schedules("list");
 
         assertEquals(1, exitCode);
-        assertTrue(errCapture.toString().contains("This capability declares no schedule"),
+        assertTrue(errCapture.toString().contains("The control port does not serve schedules"
+                + " (/events/schedules returned HTTP 404)"), errCapture.toString());
+        assertTrue(errCapture.toString().contains("on a schedule"), errCapture.toString());
+        assertTrue(errCapture.toString().contains("check --address and --port"),
                 errCapture.toString());
-        assertTrue(errCapture.toString().contains("on.schedule"), errCapture.toString());
+    }
+
+    @Test
+    void resumeShouldNotPrintAsNextATimeMissedDuringThePause() {
+        // Right after a resume the schedule has not read the clock yet: its next time is the
+        // first one it missed
+        answer("/events/schedules/" + FLOW + "/resume", 200,
+                "{\"flow\":\"" + FLOW + "\",\"paused\":false,"
+                        + "\"next\":\"2020-01-01T02:00:00Z\"}");
+
+        int exitCode = schedules("resume", FLOW);
+
+        assertEquals(0, exitCode);
+        assertEquals("Schedule of " + FLOW + ": ACTIVE, a scheduled time is due",
+                outCapture.toString().strip());
+    }
+
+    @Test
+    void listShouldShowAsDueANextTimeThatHasCome() throws Exception {
+        List<String> lines = SchedulesListCommand.table(IkanosMappers.json().readTree("""
+                [{"flow":"sales.nightly-reconcile","form":"every 3600000 ms","paused":false,
+                  "next":"2020-01-01T02:00:00Z"}]"""));
+
+        assertEquals(List.of(FLOW, "every 3600000 ms", "due", "-", "-", "no"),
+                List.of(lines.get(1).split(" {2,}")));
     }
 
     @Test
@@ -265,13 +292,13 @@ public class SchedulesCommandTest {
     @Test
     void resumeShouldPostTheResumeAndPrintTheNextTime() {
         answer("/events/schedules/" + FLOW + "/resume", 200,
-                "{\"flow\":\"" + FLOW + "\",\"paused\":false,\"next\":\"2026-12-24T01:00:00Z\"}");
+                "{\"flow\":\"" + FLOW + "\",\"paused\":false,\"next\":\"2999-12-24T01:00:00Z\"}");
 
         int exitCode = schedules("resume", FLOW);
 
         assertEquals(0, exitCode);
         assertEquals(List.of("POST /events/schedules/" + FLOW + "/resume"), requests);
-        assertEquals("Schedule of " + FLOW + ": ACTIVE, next at 2026-12-24T01:00:00Z",
+        assertEquals("Schedule of " + FLOW + ": ACTIVE, next at 2999-12-24T01:00:00Z",
                 outCapture.toString().strip());
     }
 

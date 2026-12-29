@@ -268,15 +268,15 @@ public class SchedulesCommandIntegrationTest {
     }
 
     @Test
-    void listShouldFailWhenTheCapabilityDeclaresNoSchedule() throws Exception {
+    void commandsShouldFailWhenTheCapabilityDeclaresNoEvents() throws Exception {
         capability.stop();
         capability = load(false);
         capability.start();
 
         assertEquals(1, schedules("list"));
-        assertTrue(err.contains("This capability declares no schedule"), err);
+        assertTrue(err.contains("The control port does not serve schedules"), err);
         assertEquals(1, schedules("pause", FLOW));
-        assertTrue(err.contains("This capability declares no schedule"), err);
+        assertTrue(err.contains("The control port does not serve schedules"), err);
     }
 
     @Test
