@@ -424,7 +424,9 @@ final class SqlSignature {
 
     /**
      * The type pgjdbc reports, made precise from its type name: {@code timestamptz} and
-     * {@code timetz} (reported as TIMESTAMP and TIME) get their time zone types.
+     * {@code timetz} (reported as TIMESTAMP and TIME) get their time zone types, and
+     * {@code bit} and {@code money} (reported as BIT and DOUBLE, which no typed bind reaches)
+     * are taken as OTHER, not compared.
      */
     static int postgresType(Parameter reported) {
         String name = reported.typeName() == null ? null
@@ -432,6 +434,9 @@ final class SqlSignature {
         int type = reported.jdbcType();
         if (name == null || name.isEmpty()) {
             return type;
+        }
+        if (name.equals("bit") || name.equals("money")) {
+            return Types.OTHER;
         }
         if (type == Types.TIMESTAMP && name.equals("timestamptz")) {
             return Types.TIMESTAMP_WITH_TIMEZONE;

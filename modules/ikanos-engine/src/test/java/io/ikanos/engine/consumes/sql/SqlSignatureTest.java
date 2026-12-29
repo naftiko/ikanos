@@ -251,6 +251,14 @@ class SqlSignatureTest {
     }
 
     @Test
+    void compareShouldNotCompareABitOrMoneyParameter() throws Exception {
+        // pgjdbc reports bit as BIT and money as DOUBLE, which no typed bind reaches
+        assertEquals(Result.MATCH, onPostgres(STRING_AND_INTEGER, courseStatus(Types.BIT, "bit")));
+        assertEquals(Result.MATCH, onPostgres(STRING_AND_INTEGER,
+                courseStatus(Types.DOUBLE, "money")));
+    }
+
+    @Test
     void compareShouldBindAnInoutInputAsItsOutType() throws Exception {
         Result result = onPostgres("""
                 inputParameters:

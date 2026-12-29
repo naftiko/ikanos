@@ -14,16 +14,19 @@
 package io.ikanos.engine.consumes.sql;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
@@ -121,6 +124,10 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                 """.formatted(url, function, parameters.indent(4)), ClientSpec.class);
         adapter = new SqlClientAdapter(null, spec);
         adapter.start();
+    }
+
+    private JsonNode call(Map<String, Object> parameters) throws Exception {
+        return adapter.prepare("call-it", parameters).invoke().document();
     }
 
     private IllegalStateException failedStart(String function, String parameters) {
@@ -266,38 +273,43 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
     }
 
     @Test
-    void startShouldCountTheOutArgumentOfAProcedure() {
+    void startShouldCountTheOutArgumentOfAProcedure() throws Exception {
         // a CALL passes a procedure's OUT argument: binding a value there makes two inputs,
         // which only pass when the OUT argument counts
-        assertDoesNotThrow(() -> start("course_total", "&escapeSyntaxCallMode=callIfNoReturn",
-                """
+        start("course_total", "&escapeSyntaxCallMode=callIfNoReturn", """
                 inputParameters:
                   course: { type: string, position: 1 }
                   total: { type: integer, position: 2 }
                 outParameters:
                   total: { position: 2, sqlType: INTEGER }
-                """));
+                """);
+
+        assertEquals(4, call(Map.of("course", "abcd", "total", 0)).get("out").get("total")
+                .asInt());
     }
 
     @Test
-    void startShouldPassAnOutOnlyPositionOfAProcedure() {
+    void startShouldPassAnOutOnlyPositionOfAProcedure() throws Exception {
         // pgjdbc sends the OUT-only position as void, which a CALL accepts for total
-        assertDoesNotThrow(() -> start("course_total", "&escapeSyntaxCallMode=callIfNoReturn",
-                """
+        start("course_total", "&escapeSyntaxCallMode=callIfNoReturn", """
                 inputParameters:
                   course: { type: string, position: 1 }
                 outParameters:
                   total: { position: 2, sqlType: INTEGER }
-                """));
+                """);
+
+        assertEquals(4, call(Map.of("course", "abcd")).get("out").get("total").asInt());
     }
 
     @Test
-    void startShouldMatchAnInputPastAFunctionOutArgumentByRank() {
+    void startShouldMatchAnInputPastAFunctionOutArgumentByRank() throws Exception {
         // PostgreSQL leaves the OUT argument out: the one input fills course, not total
-        assertDoesNotThrow(() -> start("course_length", "", """
+        start("course_length", "", """
                 inputParameters:
                   course: { type: string, position: 1 }
-                """));
+                """);
+
+        assertEquals(4, call(Map.of("course", "abcd")).get("rows").get(0).get("total").asInt());
     }
 
     @Test
@@ -338,13 +350,17 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
     }
 
     @Test
-    void startShouldPassAnInputPastAFunctionOutArgument() {
-        assertDoesNotThrow(() -> start("split_first", "", """
+    void startShouldPassAnInputPastAFunctionOutArgument() throws Exception {
+        // pgjdbc sends the OUT position as void, which PostgreSQL drops: whole fills whole
+        start("split_first", "", """
                 outParameters:
                   head: { position: 1, sqlType: VARCHAR }
                 inputParameters:
                   whole: { type: string, position: 2 }
-                """));
+                """);
+
+        assertEquals("first", call(Map.of("whole", "first second")).get("out").get("head")
+                .asString());
     }
 
     @Test
