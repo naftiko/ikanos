@@ -443,9 +443,11 @@ public class ResourceRestlet extends Restlet {
                         stepResult::guardParameters, stepResult.stepContext);
                 return true;
             } else if (canBuildMockResponse(serverOp)) {
-                // No HTTP client adapter found, use mock mode with static values
+                // No HTTP client adapter found, use mock mode with static values. Without
+                // steps, a declared response's header mappings read the mock output, not steps
+                boolean hasSteps = serverOp.getSteps() != null && !serverOp.getSteps().isEmpty();
                 sendMockResponse(serverOp, response, inputParameters,
-                        stepResult::guardParameters, stepResult.stepContext);
+                        stepResult::guardParameters, hasSteps ? stepResult.stepContext : null);
                 return true;
             }
         }
