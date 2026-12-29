@@ -227,8 +227,9 @@ public class SqlClientAdapter extends ClientAdapter {
         if (procedure.statement() != null && !procedure.readOnly()
                 && !procedure.statement().returnsRows()) {
             throw new IllegalArgumentException(where + " declares rows: " + rows + ", but a"
-                    + " write returns rows only with RETURNING or OUTPUT; rows counts the rows"
-                    + " returned, not the rows changed (see maxAffectedRows)");
+                    + " write returns rows only with RETURNING or OUTPUT (not OUTPUT ... INTO);"
+                    + " rows counts the rows returned, not the rows changed (see"
+                    + " maxAffectedRows)");
         }
         if (returnsCursor(procedure)) {
             throw new IllegalArgumentException(where + " declares rows: " + rows + ", but it"

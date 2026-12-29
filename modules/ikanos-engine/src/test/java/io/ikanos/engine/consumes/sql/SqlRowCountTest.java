@@ -258,6 +258,40 @@ class SqlRowCountTest {
     }
 
     @Test
+    void buildShouldRefuseARowCountOnAnOutputIntoWriteOnSqlServer() throws Exception {
+        SqlClientSpec spec = spec("""
+                close-one:
+                  description: Closes one command and audits it.
+                  readOnly: false
+                  rows: one
+                  statement: update commands set status = 'closed' output inserted.id into audit (id) where id = {{id}}
+                  inputParameters:
+                    id: { type: string }
+                """);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> SqlClientAdapter.buildProcedures(spec, SqlStatement.Dialect.SQLSERVER));
+
+        assertTrue(e.getMessage().contains("RETURNING or OUTPUT"), e.getMessage());
+    }
+
+    @Test
+    void buildShouldAcceptARowCountOnAnOutputWriteOnSqlServer() throws Exception {
+        SqlClientSpec spec = spec("""
+                close-one:
+                  description: Closes one command and returns it.
+                  readOnly: false
+                  rows: one
+                  statement: update commands set status = 'closed' output inserted.id where id = {{id}}
+                  inputParameters:
+                    id: { type: string }
+                """);
+
+        assertDoesNotThrow(
+                () -> SqlClientAdapter.buildProcedures(spec, SqlStatement.Dialect.SQLSERVER));
+    }
+
+    @Test
     void constructorShouldAcceptManyOnAWriteThatReturnsNoRows() throws Exception {
         SqlClientSpec spec = spec("""
                 close-kind:

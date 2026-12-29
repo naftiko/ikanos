@@ -409,7 +409,8 @@ final class SqlStatement {
      *     parentheses, on a database other than SQL Server, which has none), or SQL Server's
      *     {@code OUTPUT} clause: {@code OUTPUT} outside parentheses, followed directly by
      *     {@code inserted.}, {@code deleted.} or {@code $action}. A column named {@code output}
-     *     is not one, nor are columns {@code output, inserted} listed together.
+     *     is not one, nor are columns {@code output, inserted} listed together, nor is an
+     *     {@code OUTPUT ... INTO} clause, which writes its rows to a table and returns none.
      */
     boolean returnsRows() {
         for (int i = 0; i < keywords.size(); i++) {
@@ -419,8 +420,25 @@ final class SqlStatement {
                 return true;
             }
             if ("OUTPUT".equals(keyword) && dialect == Dialect.SQLSERVER && depths.get(i) == 0
-                    && i + 1 < keywords.size() && outputColumn(i)) {
+                    && i + 1 < keywords.size() && outputColumn(i) && !outputInto(i)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /** Words that end the column list of an {@code OUTPUT} clause. */
+    private static final Set<String> OUTPUT_LIST_ENDS = Set.of("INTO", "FROM", "WHERE",
+            "VALUES", "SELECT", "DEFAULT", "OUTPUT", "EXEC", "EXECUTE", "WHEN", "OPTION");
+
+    /**
+     * @return whether the column list of the {@code OUTPUT} at {@code i} ends with
+     *     {@code INTO}: its rows go to a table, not to the caller
+     */
+    private boolean outputInto(int i) {
+        for (int j = i + 1; j < keywords.size(); j++) {
+            if (depths.get(j) == 0 && OUTPUT_LIST_ENDS.contains(keywords.get(j))) {
+                return "INTO".equals(keywords.get(j));
             }
         }
         return false;

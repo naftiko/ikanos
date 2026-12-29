@@ -638,6 +638,20 @@ class SqlStatementTest {
     }
 
     @Test
+    void returnsRowsShouldNotReadAnOutputIntoClauseAsReturningRows() {
+        SqlStatement.Dialect sqlServer = SqlStatement.Dialect.SQLSERVER;
+        assertFalse(SqlStatement.parse("update t set a = 1 output inserted.id into audit (id)"
+                + " where id = {{id}}", sqlServer).returnsRows());
+        assertFalse(SqlStatement.parse("delete from t output deleted.id, deleted.a into audit"
+                + " where id = {{id}}", sqlServer).returnsRows());
+        // A second OUTPUT without INTO still returns its rows
+        assertTrue(SqlStatement.parse("update t set a = 1 output inserted.id into audit (id)"
+                + " output inserted.id where id = {{id}}", sqlServer).returnsRows());
+        assertTrue(SqlStatement.parse("update t set a = 1 output inserted.id, inserted.a"
+                + " where id = {{id}}", sqlServer).returnsRows());
+    }
+
+    @Test
     void returnsRowsShouldNotReadOutputColumnsAsAnOutputClause() {
         for (SqlStatement.Dialect dialect : SqlStatement.Dialect.values()) {
             assertFalse(SqlStatement.parse("insert into audit (output, inserted)"
