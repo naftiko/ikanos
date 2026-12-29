@@ -3800,10 +3800,10 @@
               "when": {
                 "type": "string",
                 "minLength": 1,
-                "description": "A guard, read like a step's `onlyIf`, that selects this response from the operation's result: a bare name tests that a value is present and not `null` or `false`; anything else is a CEL expression such as `output.ok == false` or `output == null`. It reads `output` (the operation's mapped output), the inputs, the step outputs and `outcome.<step>` in `steps` mode, and `auth.claims`. Responses with `when` are tried in ascending status order and the first that holds wins; otherwise the one `2xx` or `3xx` response without `when` applies, if any; otherwise the status is the one the operation answers without declared responses. Only on a concrete status (not `4XX`), never on a binary response, and not yet supported by the engine: a capability that declares it is refused at load until runtime selection ships."
+                "description": "A guard, read like a step's `onlyIf`, that selects this response from the operation's result: a bare name tests that a value is present and not `null` or `false`; anything else is a CEL expression such as `output.ok == false` or `output == null`. It reads `output` (the operation's mapped body, or the document it forwards when it maps none, or the flow's output in `ref` mode; `null` when the mapping finds nothing), the inputs, the step outputs and `outcome.<step>` in `steps` mode, and `auth.claims`. It is evaluated only after a successful run: a failed call is answered as an error. Responses with `when` are tried in ascending status order and the first that holds wins; otherwise the one `2xx` or `3xx` response without `when` applies, if any; otherwise the status is the one the operation answers without declared responses. A `when` that cannot be evaluated fails the request with `500`. Only on a concrete status (not `4XX`), never on a binary response, and refused at load on an operation that can reach a consumed operation with `outputRawFormat: binary` (directly, through its steps or through the flow it references)."
               },
               "outputParameters": {
-                "description": "This response's own body, which replaces the operation's when the response is selected. In `call` and `ref` mode a list of mapped output parameters (`MappedOutputParameter`), as on the operation; in `steps` mode a map of orchestrated output parameters that shape the response's `mappings`. Not yet supported by the engine: refused at load until runtime selection ships.",
+                "description": "This response's own body, which replaces the operation's when the response is selected. In `call` and `ref` mode a list of mapped output parameters (`MappedOutputParameter`), as on the operation; in `steps` mode a map of orchestrated output parameters that shape the response's `mappings`. In `call` mode it maps the consumed document, in `ref` mode the flow's output; a body that finds nothing is `null`.",
                 "anyOf": [
                   {
                     "type": "array",
@@ -3823,7 +3823,7 @@
               },
               "mappings": {
                 "type": "array",
-                "description": "In `steps` mode, maps step outputs to this response's own body, as the operation's `mappings` do for its output. Only in `steps` mode. Not yet supported by the engine: refused at load until runtime selection ships.",
+                "description": "In `steps` mode, maps step outputs to this response's own body, as the operation's `mappings` do for its output. Only in `steps` mode.",
                 "items": {
                   "$ref": "#/$defs/StepOutputMapping"
                 },
@@ -3831,7 +3831,7 @@
               },
               "headers": {
                 "type": "object",
-                "description": "Response headers this response sets, keyed by name. Only `Retry-After` (on `429`, `503` and `3xx`) and `Location` (on `201`, `202` and `3xx`). Not yet supported by the engine: refused at load until runtime selection ships.",
+                "description": "Response headers this response sets when it is selected, keyed by name. Only `Retry-After` (on `429`, `503` and `3xx`), a number of seconds or an HTTP date, sent as an HTTP date; and `Location` (on `201`, `202` and `3xx`), sent when it is a relative reference. A mapped `Location` that is an absolute URL on the origin the request reached is sent as its path and query; any other mapped value, such as a URL on another host, is not sent. Headers are not kept across an input-request round.",
                 "propertyNames": {
                   "enum": [
                     "Retry-After",
@@ -4000,7 +4000,7 @@
             "string",
             "integer"
           ],
-          "description": "A literal value, such as `120` for `Retry-After` or `/orders/42` for `Location`."
+          "description": "A literal value, such as `120` for `Retry-After` or `/orders/42` for `Location`. A literal `Location` must be a relative reference, without a scheme or a host; a literal `Retry-After` a number of seconds or an HTTP date. Both are checked at load."
         },
         "mapping": {
           "type": "string",
