@@ -14,6 +14,7 @@
 package io.ikanos;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,6 +27,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import org.restlet.Context;
 import io.ikanos.engine.aggregates.Aggregate;
@@ -302,7 +304,19 @@ public class Capability {
             }
         };
         // Each key by name, {{KEY}}, and under its namespace, {{namespace.KEY}} (#942)
-        this.bindings.set(bindingResolver.resolveBindings(spec.getCapability().getBinds(), context));
+        try {
+            this.bindings.set(bindingResolver.resolveBindings(spec.getCapability().getBinds(),
+                    context));
+        } catch (IOException | JacksonException e) {
+            // A user who did not sign in yet: say so, rather than name the bind, whose file may
+            // be missing or empty (#1336)
+            List<String> missing = ConsumedOAuth2Checks.findMissingLogins(spec,
+                    bindingResolver.resolveAvailable(spec.getCapability().getBinds(), context));
+            if (missing.isEmpty()) {
+                throw e;
+            }
+            throw new IllegalArgumentException(String.join("; ", missing), e);
+        }
         this.sealingKey.set(sealingKey(durabilitySpec, this.bindings.get()));
         // Opened once the bindings are known, which hold a shared store's URL and credentials. A
         // missing store module fails the load here rather than running a durable contract
@@ -394,6 +408,10 @@ public class Capability {
                 this.bindings.get());
         if (!oauth2Errors.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", oauth2Errors));
+        }
+        for (String warning : ConsumedOAuth2Checks.findLoginWarnings(spec, this.bindings.get(),
+                durabilitySpec)) {
+            Context.getCurrentLogger().log(Level.WARNING, warning);
         }
         for (String warning : ConsumedTemplateValidator.findUnboundCredentials(spec,
                 this.bindings.get())) {

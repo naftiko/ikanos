@@ -13,11 +13,15 @@
  */
 package io.ikanos.engine.consumes.http;
 
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import io.ikanos.engine.consumes.oauth2.ClientAssertionKeys;
+import io.ikanos.engine.consumes.oauth2.OAuth2Login;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.spec.IkanosSpec;
@@ -27,6 +31,7 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.exposes.control.DurabilitySpec;
 
 /**
  * Load-time checks of a consumed {@code oauth2} authentication (#260). The schema enforces most
@@ -39,6 +44,15 @@ public final class ConsumedOAuth2Checks {
     static final Set<String> RESERVED_PARAMETERS = Set.of("grant_type", "client_id",
             "client_secret", "client_assertion", "client_assertion_type", "scope",
             "refresh_token");
+
+    /** Fields of an authorization code exchange, never taken from a parameter either. */
+    static final Set<String> RESERVED_CODE_PARAMETERS =
+            Set.of("code", "code_verifier", "redirect_uri");
+
+    /** Authorization request parameters {@code ikanos auth login} sends itself, or never sends. */
+    static final Set<String> RESERVED_AUTHORIZATION_PARAMETERS = Set.of("response_type",
+            "response_mode", "client_id", "client_secret", "redirect_uri", "scope", "state",
+            "code_challenge", "code_challenge_method", "request", "request_uri");
 
     /** The algorithms of a {@code privateKeyJwt} client assertion. */
     static final Set<String> SIGNING_ALGORITHMS = Set.of("RS256", "RS384", "ES256", "ES384");
@@ -65,8 +79,13 @@ public final class ConsumedOAuth2Checks {
             return "this oauth2 authentication is the exposed form, which validates callers'"
                     + " tokens; a consumed adapter needs grant, tokenEndpoint and clientId";
         }
-        if (isBlank(oauth2.getGrant()) || isBlank(oauth2.getClientId())) {
+        boolean login = oauth2.usesLogin();
+        if (isBlank(oauth2.getGrant()) || (!login && isBlank(oauth2.getClientId()))) {
             return "an oauth2 credential needs a grant and a clientId";
+        }
+        String loginProblem = login ? unsupportedLogin(oauth2, mcp) : onlyForLogin(oauth2);
+        if (loginProblem != null) {
+            return loginProblem;
         }
         boolean refresh =
                 ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(oauth2.getGrant());
@@ -81,10 +100,10 @@ public final class ConsumedOAuth2Checks {
         if (!refresh && !isBlank(oauth2.getRefreshToken())) {
             return "a refreshToken is only for the refreshToken grant";
         }
-        if (!refresh
+        if (!refresh && !login
                 && !ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(oauth2.getGrant())) {
             return "unknown oauth2 grant '" + oauth2.getGrant()
-                    + "': use clientCredentials or refreshToken";
+                    + "': use clientCredentials, refreshToken or authorizationCode";
         }
         String method = oauth2.effectiveClientAuthentication();
         if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)) {
@@ -96,8 +115,9 @@ public final class ConsumedOAuth2Checks {
                         + " RS384, ES256 or ES384";
             }
         } else if (ConsumedOAuth2AuthenticationSpec.NONE.equals(method)) {
-            if (!refresh) {
-                return "clientAuthentication none is only for the refreshToken grant";
+            if (!refresh && !login) {
+                return "clientAuthentication none is only for the refreshToken and"
+                        + " authorizationCode grants";
             }
             if (!isBlank(oauth2.getClientSecret()) || !isBlank(oauth2.getPrivateKey())) {
                 return "clientAuthentication none sends no clientSecret or privateKey";
@@ -112,7 +132,8 @@ public final class ConsumedOAuth2Checks {
             // An MCP adapter finds it through the server's metadata (#1220)
             return "an oauth2 credential needs a tokenEndpoint";
         }
-        if (isBlank(oauth2.getTokenEndpoint()) && isBlank(oauth2.getIssuer())) {
+        if (isBlank(oauth2.getTokenEndpoint()) && isBlank(oauth2.getIssuer())
+                && (!login || !isBlank(oauth2.getClientId()))) {
             // The credentials are bound to the authorization server that issued them: the
             // server's own metadata does not get to choose which one receives them
             return "an MCP adapter that discovers its token endpoint needs an issuer: the"
@@ -137,11 +158,95 @@ public final class ConsumedOAuth2Checks {
         }
         if (oauth2.getTokenRequestParameters() != null) {
             for (String name : oauth2.getTokenRequestParameters().keySet()) {
-                if (RESERVED_PARAMETERS.contains(name) || (mcp && "resource".equals(name))) {
+                if (RESERVED_PARAMETERS.contains(name) || (mcp && "resource".equals(name))
+                        || (login && RESERVED_CODE_PARAMETERS.contains(name))) {
                     return "tokenRequestParameters cannot set '" + name
                             + "', which the engine sends itself";
                 }
             }
+        }
+        return null;
+    }
+
+    /** What an {@code authorizationCode} credential lacks or cannot take, or {@code null}. */
+    private static String unsupportedLogin(ConsumedOAuth2AuthenticationSpec oauth2, boolean mcp) {
+        if (!isBindsReference(oauth2.getLogin())) {
+            return "the authorizationCode grant needs a login: exactly one binds reference, such"
+                    + " as {{secrets.CRM_LOGIN}}, where ikanos auth login keeps what it obtained";
+        }
+        boolean authorizationEndpoint = !isBlank(oauth2.getAuthorizationEndpoint());
+        boolean tokenEndpoint = !isBlank(oauth2.getTokenEndpoint());
+        boolean clientId = !isBlank(oauth2.getClientId());
+        if (!mcp || authorizationEndpoint || tokenEndpoint) {
+            if (!authorizationEndpoint || !tokenEndpoint) {
+                return "the authorizationCode grant needs an authorizationEndpoint and a"
+                        + " tokenEndpoint" + (mcp ? ", or neither, to have both discovered" : "");
+            }
+            if (!clientId) {
+                return "the authorizationCode grant with declared endpoints needs a clientId";
+            }
+            if (oauth2.getClientMetadataUrl() != null || oauth2.getRegistration() != null) {
+                return "clientMetadataUrl and registration are for consumes type mcp, when it"
+                        + " discovers its authorization server";
+            }
+            if (isBlank(oauth2.getIssuer())) {
+                return "the authorizationCode grant with declared endpoints needs an issuer: the"
+                        + " authorization server the clientId belongs to";
+            }
+        }
+        if (!clientId && (oauth2.getClientSecret() != null || oauth2.getPrivateKey() != null
+                || oauth2.getClientAuthentication() != null)) {
+            return "clientSecret, privateKey and clientAuthentication go with a declared clientId:"
+                    + " ikanos auth login keeps the credentials of a client it registers in login";
+        }
+        String registration = oauth2.getRegistration();
+        if (registration != null
+                && !ConsumedOAuth2AuthenticationSpec.REGISTRATION_DYNAMIC.equals(registration)
+                && !ConsumedOAuth2AuthenticationSpec.REGISTRATION_NONE.equals(registration)) {
+            return "unknown registration '" + registration + "': use dynamic or none";
+        }
+        if (oauth2.getAuthorizationRequestParameters() != null) {
+            for (String name : oauth2.getAuthorizationRequestParameters().keySet()) {
+                if (RESERVED_AUTHORIZATION_PARAMETERS.contains(name)
+                        || (mcp && "resource".equals(name))) {
+                    return "authorizationRequestParameters cannot set '" + name
+                            + "', which ikanos auth login sends itself";
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The first field of the {@code authorizationCode} grant another grant declares. */
+    private static String onlyForLogin(ConsumedOAuth2AuthenticationSpec oauth2) {
+        String field = oauth2.getLogin() != null ? "login"
+                : oauth2.getAuthorizationEndpoint() != null ? "authorizationEndpoint"
+                : oauth2.getClientMetadataUrl() != null ? "clientMetadataUrl"
+                : oauth2.getRegistration() != null ? "registration"
+                : oauth2.getAuthorizationRequestParameters() != null
+                        ? "authorizationRequestParameters" : null;
+        return field == null ? null : field + " is only for the authorizationCode grant";
+    }
+
+    /**
+     * What is wrong with {@code url} as the address of a Client ID Metadata Document, or
+     * {@code null}: it is the client ID, so it must be an {@code https://} URL with a path, and
+     * without a fragment, user information or dot segments.
+     */
+    public static String invalidClientMetadataUrl(String url) {
+        URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            return "clientMetadataUrl is not a URL";
+        }
+        String path = uri.getRawPath();
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || path == null
+                || path.isEmpty() || uri.getRawFragment() != null
+                || uri.getRawUserInfo() != null
+                || List.of(path.split("/")).stream().anyMatch(s -> s.equals(".") || s.equals(".."))) {
+            return "clientMetadataUrl must be an https:// URL with a path, without a fragment, user"
+                    + " information or dot segments";
         }
         return null;
     }
@@ -164,60 +269,173 @@ public final class ConsumedOAuth2Checks {
             if (!(authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
                 continue;
             }
-            String where = client.getNamespace() + " authentication";
-            ConsumedAuthentication.credentials(oauth2, where).forEach((field, template) -> {
-                List<String> unbound = Resolver.emptyVariables(template, bindings);
-                if (!unbound.isEmpty()) {
-                    errors.add(field + " uses " + String.join(", ", unbound)
-                            + ", which no binding gives a value: an oauth2 credential renders"
-                            + " from bindings only");
-                }
-            });
-            String key = oauth2.getPrivateKey();
-            if (key != null && SIGNING_ALGORITHMS.contains(oauth2.getSigningAlgorithm())
-                    && Resolver.emptyVariables(key, bindings).isEmpty()
-                    && Resolver.namespaceVariables(key, bindings).isEmpty()) {
-                // Read at load, so a wrong key fails the capability, not every call (#1102)
-                try {
-                    ClientAssertionKeys.read(Resolver.resolveMustacheTemplate(key, bindings),
-                            oauth2.getSigningAlgorithm());
-                } catch (IllegalArgumentException e) {
-                    errors.add(where + " private key: " + e.getMessage());
-                }
-            }
-            String endpoint = oauth2.getTokenEndpoint();
-            if (endpoint != null && Resolver.emptyVariables(endpoint, bindings).isEmpty()
-                    && Resolver.namespaceVariables(endpoint, bindings).isEmpty()
-                    && !SecureUris.isHttpsOrLoopback(
-                            Resolver.resolveMustacheTemplate(endpoint, bindings))) {
-                errors.add(where + " token endpoint must resolve to an https:// URI unless it"
-                        + " targets localhost");
-            }
-            boolean loopbackHttp = oauth2.allowsLoopbackHttpDiscovery();
-            String mcpEndpoint = client instanceof McpClientSpec mcp ? mcp.getEndpoint() : null;
-            if (loopbackHttp && mcpEndpoint != null && resolvable(mcpEndpoint, bindings)
-                    && !SecureUris.isLoopback(
-                            Resolver.resolveMustacheTemplate(mcpEndpoint, bindings))) {
-                // An upstream reached over the network must never steer the token request to
-                // a loopback listener (#1337)
-                errors.add(where + " allowLoopbackHttpDiscovery is only for an endpoint on the"
-                        + " loopback interface (localhost, 127.0.0.0/8, [::1]): this one is not");
-            }
-            String issuer = oauth2.getIssuer();
-            if (issuer != null && resolvable(issuer, bindings)) {
-                String resolved = Resolver.resolveMustacheTemplate(issuer, bindings);
-                if (loopbackHttp && !SecureUris.isHttpsOrLoopback(resolved)) {
-                    errors.add(where + " issuer must resolve to an https:// URI, or http:// on"
-                            + " the loopback interface with allowLoopbackHttpDiscovery");
-                } else if (!loopbackHttp && !SecureUris.isHttps(resolved)) {
-                    // Discovery refuses a plain-HTTP authorization server, so say so at load
-                    errors.add(where + " issuer must resolve to an https:// URI: discovery does"
-                            + " not accept plain HTTP, unless the endpoint is on the loopback"
-                            + " interface and declares allowLoopbackHttpDiscovery");
-                }
-            }
+            addBindingErrors(client, oauth2, bindings, false, errors);
         }
         return errors;
+    }
+
+    /**
+     * What keeps {@code ikanos auth login} from signing a user in for {@code client}: the load-time
+     * checks of its {@code oauth2} credential, without the one of the {@code login} it obtains.
+     *
+     * @param client   a consumed adapter with {@code grant: authorizationCode}
+     * @param bindings the bindings that have a value
+     * @return one message per problem, never a value
+     */
+    public static List<String> findSignInErrors(ClientSpec client, Map<String, Object> bindings) {
+        List<String> errors = new ArrayList<>();
+        AuthenticationSpec authentication = ConsumedAuthentication.authenticationOf(client);
+        String unsupported = unsupported(client, authentication);
+        if (unsupported != null) {
+            errors.add(unsupported);
+        } else {
+            addBindingErrors(client, (ConsumedOAuth2AuthenticationSpec) authentication, bindings,
+                    true, errors);
+        }
+        return errors;
+    }
+
+    private static void addBindingErrors(ClientSpec client,
+            ConsumedOAuth2AuthenticationSpec oauth2, Map<String, Object> bindings,
+            boolean signingIn, List<String> errors) {
+        String where = client.getNamespace() + " authentication";
+        String loginTemplate = oauth2.usesLogin() ? oauth2.getLogin() : null;
+        ConsumedAuthentication.credentials(oauth2, where).forEach((field, template) -> {
+            List<String> unbound = Resolver.emptyVariables(template, bindings);
+            if (!unbound.isEmpty() && template.equals(loginTemplate)) {
+                if (!signingIn) {
+                    errors.add(OAuth2Login.missing(client.getNamespace(), oauth2.getIssuer()));
+                }
+            } else if (!unbound.isEmpty()) {
+                errors.add(field + " uses " + String.join(", ", unbound)
+                        + ", which no binding gives a value: an oauth2 credential renders"
+                        + " from bindings only");
+            }
+        });
+        String key = oauth2.getPrivateKey();
+        if (key != null && SIGNING_ALGORITHMS.contains(oauth2.getSigningAlgorithm())
+                && Resolver.emptyVariables(key, bindings).isEmpty()
+                && Resolver.namespaceVariables(key, bindings).isEmpty()) {
+            // Read at load, so a wrong key fails the capability, not every call (#1102)
+            try {
+                ClientAssertionKeys.read(Resolver.resolveMustacheTemplate(key, bindings),
+                        oauth2.getSigningAlgorithm());
+            } catch (IllegalArgumentException e) {
+                errors.add(where + " private key: " + e.getMessage());
+            }
+        }
+        Map<String, String> endpoints = new LinkedHashMap<>();
+        endpoints.put("token", oauth2.getTokenEndpoint());
+        endpoints.put("authorization", oauth2.getAuthorizationEndpoint());
+        endpoints.forEach((name, endpoint) -> {
+            if (endpoint != null && resolvable(endpoint, bindings)
+                    && !SecureUris.isHttpsOrLoopback(
+                            Resolver.resolveMustacheTemplate(endpoint, bindings))) {
+                errors.add(where + " " + name + " endpoint must resolve to an https:// URI unless"
+                        + " it targets localhost");
+            }
+        });
+        String metadataUrl = oauth2.getClientMetadataUrl();
+        if (metadataUrl != null && resolvable(metadataUrl, bindings)) {
+            String invalid = invalidClientMetadataUrl(
+                    Resolver.resolveMustacheTemplate(metadataUrl, bindings));
+            if (invalid != null) {
+                errors.add(where + " " + invalid);
+            }
+        }
+        if (!signingIn && loginTemplate != null && resolvable(loginTemplate, bindings)) {
+            String invalid = OAuth2Login.unusable(client.getNamespace(), oauth2, bindings);
+            if (invalid != null) {
+                errors.add(invalid);
+            }
+        }
+        // An issuer declared with its endpoints is the operator's, like them
+        boolean loopbackHttp = oauth2.allowsLoopbackHttpDiscovery()
+                || (oauth2.usesLogin() && oauth2.getTokenEndpoint() != null);
+        String mcpEndpoint = client instanceof McpClientSpec mcp ? mcp.getEndpoint() : null;
+        if (oauth2.allowsLoopbackHttpDiscovery() && mcpEndpoint != null
+                && resolvable(mcpEndpoint, bindings)
+                && !SecureUris.isLoopback(
+                        Resolver.resolveMustacheTemplate(mcpEndpoint, bindings))) {
+            // An upstream reached over the network must never steer the token request to
+            // a loopback listener (#1337)
+            errors.add(where + " allowLoopbackHttpDiscovery is only for an endpoint on the"
+                    + " loopback interface (localhost, 127.0.0.0/8, [::1]): this one is not");
+        }
+        String issuer = oauth2.getIssuer();
+        if (issuer != null && resolvable(issuer, bindings)) {
+            String resolved = Resolver.resolveMustacheTemplate(issuer, bindings);
+            if (oauth2.getTokenEndpoint() != null && oauth2.usesLogin()
+                    && !SecureUris.isHttpsOrLoopback(resolved)) {
+                errors.add(where + " issuer must resolve to an https:// URI unless it targets"
+                        + " localhost");
+            } else if (loopbackHttp && !SecureUris.isHttpsOrLoopback(resolved)) {
+                errors.add(where + " issuer must resolve to an https:// URI, or http:// on"
+                        + " the loopback interface with allowLoopbackHttpDiscovery");
+            } else if (!loopbackHttp && !SecureUris.isHttps(resolved)) {
+                // Discovery refuses a plain-HTTP authorization server, so say so at load
+                errors.add(where + " issuer must resolve to an https:// URI: discovery does"
+                        + " not accept plain HTTP, unless the endpoint is on the loopback"
+                        + " interface and declares allowLoopbackHttpDiscovery");
+            }
+        }
+    }
+
+    /**
+     * The adapters whose {@code login} has no value yet, with the command that gives it one.
+     *
+     * @param bindings the bindings that have a value
+     */
+    public static List<String> findMissingLogins(IkanosSpec spec, Map<String, Object> bindings) {
+        List<String> missing = new ArrayList<>();
+        forEachLogin(spec, (namespace, oauth2) -> {
+            if (!Resolver.emptyVariables(oauth2.getLogin(), bindings).isEmpty()) {
+                missing.add(OAuth2Login.missing(namespace, oauth2.getIssuer()));
+            }
+        });
+        return missing;
+    }
+
+    /**
+     * Warns, per adapter, that a refresh token the server rotates is lost when the process stops:
+     * under durability {@code none} or {@code memory}, a restart then needs a new sign-in.
+     *
+     * @param durability the capability's durability, or {@code null} when none is declared
+     */
+    public static List<String> findLoginWarnings(IkanosSpec spec, Map<String, Object> bindings,
+            DurabilitySpec durability) {
+        String mode = durability == null ? DurabilitySpec.MODE_NONE : durability.effectiveMode();
+        List<String> warnings = new ArrayList<>();
+        if (DurabilitySpec.MODE_LOCAL.equals(mode)
+                || DurabilitySpec.MODE_DISTRIBUTED.equals(mode)) {
+            return warnings;
+        }
+        forEachLogin(spec, (namespace, oauth2) -> {
+            if (OAuth2Login.parse(Resolver.resolveMustacheTemplate(oauth2.getLogin(), bindings))
+                    .renews()) {
+                warnings.add(rotationWarning(namespace, mode));
+            }
+        });
+        return warnings;
+    }
+
+    /** What an adapter that signs a user in risks under the durability mode {@code mode}. */
+    public static String rotationWarning(String namespace, String mode) {
+        return "consumes '" + namespace + "': under durability mode '" + mode + "', a refresh"
+                + " token the authorization server rotates is lost when the capability stops, and"
+                + " a restart then needs a new ikanos auth login. Declare durability mode 'local'"
+                + " or 'distributed' to keep it";
+    }
+
+    private static void forEachLogin(IkanosSpec spec,
+            BiConsumer<String, ConsumedOAuth2AuthenticationSpec> action) {
+        for (ClientSpec client : ConsumedAuthentication.consumedClients(spec)) {
+            if (ConsumedAuthentication.authenticationOf(client)
+                    instanceof ConsumedOAuth2AuthenticationSpec oauth2 && oauth2.usesLogin()
+                    && oauth2.getLogin() != null) {
+                action.accept(client.getNamespace(), oauth2);
+            }
+        }
     }
 
     /** Whether every variable of {@code template} is a binding, so it renders at load. */
