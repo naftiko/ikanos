@@ -417,7 +417,7 @@ class ScheduleTriggerIntegrationTest {
         assertEquals(2, storedScheduleEntries().size());
 
         // The next version declares no MCP Events: no runtime, and still the state is removed,
-        // here without waiting to see the lease free for ten minutes
+        // here without waiting to see the lease free for the grace
         StaleSchedules.grace = Duration.ZERO;
         noEvents = true;
         start(local());

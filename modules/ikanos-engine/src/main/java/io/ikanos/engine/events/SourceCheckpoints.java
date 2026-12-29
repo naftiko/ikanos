@@ -71,10 +71,13 @@ final class SourceCheckpoints {
 
     /**
      * How long the lease of a schedule a capability no longer declares must be seen free before
-     * its state is removed: longer than the longest wait of a reader after failed reads
-     * ({@link CheckSource#MAX_BACKOFF_SECONDS}) and than a takeover after a replica stopped.
+     * its state is removed: three times the longest wait of a reader after failed reads
+     * ({@link CheckSource#MAX_BACKOFF_SECONDS}), fifteen minutes. A reader whose reads fail holds
+     * no lease while it waits; it is seen again unless three attempts in a row fail at that
+     * longest wait, or the store stays out of its reach for about a quarter of an hour while
+     * the pruning replica reaches it.
      */
-    static final Duration PRUNE_GRACE = Duration.ofMinutes(10);
+    static final Duration PRUNE_GRACE = Duration.ofSeconds(3 * CheckSource.MAX_BACKOFF_SECONDS);
 
     /**
      * The longest time between two looks at a lease for both to count in one row: the length

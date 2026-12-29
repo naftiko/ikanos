@@ -385,14 +385,18 @@ class ScheduleCheckpointScopeTest {
         Ticking clock = new Ticking();
         SourceCheckpoints removing = new SourceCheckpoints(store(type), clock, "new", MARITIME);
         leave(checkpoints(type, "old", MARITIME), NAME, "c");
-        removing.prune(source -> true, GRACE);
-        clock.plus(MINUTE);
+        // Looked at every minute, its lease free, until one minute before the grace has passed
+        for (int minute = 0; minute < GRACE.toMinutes() - 1; minute++) {
+            removing.prune(source -> true, GRACE);
+            clock.plus(MINUTE);
+        }
 
-        // Declared again, then gone again: the grace starts over
+        // Declared again at that look, then gone again at the next, a minute later
         assertEquals(new SourceCheckpoints.Pruned(0, 0, 0),
                 removing.prune(source -> false, GRACE));
-        clock.plus(GRACE);
+        clock.plus(MINUTE);
 
+        // The grace has passed since the first look, but it is counted from this one
         assertEquals(new SourceCheckpoints.Pruned(0, 0, 2),
                 removing.prune(source -> true, GRACE));
     }
