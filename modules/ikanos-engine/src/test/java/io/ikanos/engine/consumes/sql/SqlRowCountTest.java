@@ -226,6 +226,37 @@ class SqlRowCountTest {
         assertTrue(e.getMessage().contains("cursor"), e.getMessage());
     }
 
+    private static final String BALANCE = """
+            get-balance:
+              description: The balance of one account.
+              storedProcedure: get_balance
+              readOnly: true
+              rows: one
+              inputParameters:
+                account: { type: string, position: 1 }
+              outParameters:
+                balance: { position: 2, sqlType: DECIMAL }
+            """;
+
+    @Test
+    void buildShouldRefuseARowCountOnAPostgresProcedureWithOutParameters() throws Exception {
+        SqlClientSpec spec = spec(BALANCE);
+
+        // pgjdbc reads the function's one row into the OUT values: rows stays empty
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> SqlClientAdapter.buildProcedures(spec, SqlStatement.Dialect.POSTGRESQL));
+
+        assertTrue(e.getMessage().contains("PostgreSQL"), e.getMessage());
+    }
+
+    @Test
+    void buildShouldAcceptARowCountOnAProcedureWithOutParametersElsewhere() throws Exception {
+        SqlClientSpec spec = spec(BALANCE);
+
+        assertDoesNotThrow(
+                () -> SqlClientAdapter.buildProcedures(spec, SqlStatement.Dialect.SQLSERVER));
+    }
+
     @Test
     void constructorShouldAcceptManyOnAWriteThatReturnsNoRows() throws Exception {
         SqlClientSpec spec = spec("""

@@ -204,7 +204,7 @@ public class SqlClientAdapter extends ClientAdapter {
                     .forEach(input -> SqlBind.targetType(input, where));
             Procedure parsed = hasStatement ? statementProcedure(procedure, where, dialect)
                     : storedProcedure(procedure, where);
-            checkRowCountDeclaration(parsed, where);
+            checkRowCountDeclaration(parsed, where, dialect);
             built.put(procedure.getName(), parsed);
         }
         return built;
@@ -214,9 +214,12 @@ public class SqlClientAdapter extends ClientAdapter {
      * Refuse a declared row count that no call could meet (#1547): {@code rows} counts the rows
      * of {@code rows} in the row document, which a write statement fills only through
      * {@code RETURNING} or {@code OUTPUT}, and a stored procedure that returns a cursor through an
-     * {@code OUT} parameter never fills.
+     * {@code OUT} parameter never fills. Nor does a PostgreSQL stored procedure with
+     * {@code OUT} parameters: pgjdbc reads the function's one row into them and returns no
+     * result set.
      */
-    static void checkRowCountDeclaration(Procedure procedure, String where) {
+    static void checkRowCountDeclaration(Procedure procedure, String where,
+            SqlStatement.Dialect dialect) {
         String rows = procedure.spec().getRows();
         if (rows == null || SqlProcedureSpec.ROWS_MANY.equals(rows)) {
             return;
@@ -231,6 +234,12 @@ public class SqlClientAdapter extends ClientAdapter {
             throw new IllegalArgumentException(where + " declares rows: " + rows + ", but it"
                     + " returns its rows through a cursor OUT parameter, which rows does not"
                     + " count");
+        }
+        if (dialect == SqlStatement.Dialect.POSTGRESQL && procedure.statement() == null
+                && !procedure.outs().isEmpty()) {
+            throw new IllegalArgumentException(where + " declares rows: " + rows + ", but on"
+                    + " PostgreSQL a stored procedure with outParameters returns its row through"
+                    + " them, which rows does not count");
         }
     }
 
