@@ -103,6 +103,75 @@ class AuthorizationPolicyRulesTest {
         assertEquals(List.of(), errors(bearer));
     }
 
+    /** A policy that reads {@code {{name}}} from the call, besides the caller's subject. */
+    private static String reading(String name) {
+        return """
+                authorization:
+                  policy:
+                    call: "entitlements.can-read"
+                    with:
+                      user: "{{auth.claims.sub}}"
+                      record: "{{%s}}"
+                    allow: "$.allowed == true"
+                """.formatted(name);
+    }
+
+    @Test
+    void findErrorsShouldAcceptAPolicyThatReadsAPathVariable() throws Exception {
+        assertEquals(List.of(), errors(rest(reading("id"), reading("id"))));
+    }
+
+    @Test
+    void findErrorsShouldRefuseAPolicyThatReadsNoInputOfTheOperation() throws Exception {
+        assertSingleError(errors(rest("", reading("folder"))),
+                "operation 'records.get-record' declares a 'policy' whose 'with' reads"
+                        + " '{{folder}}', which names no input of the call");
+    }
+
+    @Test
+    void findErrorsShouldRefuseAPolicyThatReadsNoInputOfTheTool() throws Exception {
+        assertSingleError(errors(mcp("", reading("id"), "")),
+                "tool 'read-record' declares a 'policy' whose 'with' reads '{{id}}'");
+        String declared = mcp("", reading("id"), "").replace(
+                "          description: \"Reads a record\"\n",
+                "          description: \"Reads a record\"\n"
+                        + "          inputParameters:\n"
+                        + "            id: { type: \"string\", required: true }\n");
+        assertTrue(declared.contains("inputParameters:"), declared);
+        assertEquals(List.of(), errors(declared));
+    }
+
+    /** A tool whose inputs come from its flow is left to the run-time refusal. */
+    @Test
+    void findErrorsShouldLeaveAToolWithARefToTheRunTime() throws Exception {
+        String ref = mcp("", reading("id"), "").replace(
+                "          call: \"store.get-record\"\n      resources:",
+                "          ref: \"records.read-record\"\n      resources:");
+        assertTrue(ref.contains("ref: \"records.read-record\""), ref);
+        assertEquals(List.of(), errors(ref));
+    }
+
+    @Test
+    void findErrorsShouldRefuseAForwardPolicyThatReadsMoreThanItsPathVariables()
+            throws Exception {
+        String forward = rest(reading("owner"), "").replace("""
+                          operations:
+                            get-record:
+                              method: "GET"
+                """, """
+                          forward:
+                            targetNamespace: "store"
+                          operations:
+                            get-record:
+                              method: "GET"
+                """);
+        assertTrue(forward.contains("forward:"), forward);
+        List<String> errors = errors(forward);
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("resource 'records' declares a 'policy' whose 'with'"
+                + " reads '{{owner}}'"), errors.get(0));
+    }
+
     private static void assertSingleError(List<String> errors, String expected) {
         assertEquals(1, errors.size(), errors.toString());
         assertTrue(errors.get(0).contains(expected), errors.get(0));

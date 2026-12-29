@@ -37,9 +37,12 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>It fails closed: a comparison whose path the answer does not hold is false, whatever its
  * operator, so {@code $.denied != true} does not let an answer without {@code denied} through.
- * {@code ==} and {@code !=} compare values of the same JSON type ({@code 1} is not {@code '1'});
- * {@code <}, {@code <=}, {@code >} and {@code >=} compare numbers, or strings by their characters,
- * and are false on any other value. A bare path, with no operator, does not parse: it would read
+ * {@code ==} and {@code !=} compare values of the same JSON type ({@code 1} is not {@code '1'}),
+ * and both are false on a value of another type, {@code null} included, so
+ * {@code $.denied != true} does not hold on {@code "true"} or {@code null} either; against the
+ * {@code null} literal, {@code == null} holds on {@code null} and {@code != null} on any other
+ * value. {@code <}, {@code <=}, {@code >} and {@code >=} compare numbers, or strings by their
+ * characters, and are false on any other value. A bare path, with no operator, does not parse: it would read
  * as "exists" in some JSONPath engines and as "is true" in others.</p>
  *
  * <p>Instances are immutable and safe to share between threads. The Polychro ruleset
@@ -154,7 +157,8 @@ public final class PolicyExpression {
             }
             return switch (operator) {
                 case EQ -> same(value);
-                case NE -> !same(value);
+                // Fails closed too: a value of another type, null included, is not "different"
+                case NE -> literal == null ? !value.isNull() : sameType(value) && !same(value);
                 default -> {
                     Integer order = order(value);
                     yield order != null && switch (operator) {
@@ -178,6 +182,17 @@ public final class PolicyExpression {
                 return value.isNumber() && value.decimalValue().compareTo(number) == 0;
             }
             return value.isString() && value.asString().equals(literal);
+        }
+
+        /** Whether the value has the JSON type of the (non-null) literal. */
+        private boolean sameType(JsonNode value) {
+            if (literal instanceof Boolean) {
+                return value.isBoolean();
+            }
+            if (literal instanceof BigDecimal) {
+                return value.isNumber();
+            }
+            return value.isString();
         }
 
         /** The order of the value against the literal, or {@code null} when they don't compare. */
@@ -356,6 +371,11 @@ public final class PolicyExpression {
             String number = text.substring(start, position);
             if (number.isEmpty() || continuesWord(position)) {
                 throw error("the value must be true, false, null, a number or a quoted string");
+            }
+            // At most 9 exponent digits, as the ruleset's twin reads it: a longer exponent can
+            // overflow BigDecimal's scale, which the lint would not see
+            if (number.matches(".*[eE][+-]?[0-9]{10,}")) {
+                throw error("'" + number + "' is not a number");
             }
             try {
                 return new BigDecimal(number);

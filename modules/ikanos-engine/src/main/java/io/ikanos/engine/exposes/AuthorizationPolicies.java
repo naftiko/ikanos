@@ -15,14 +15,25 @@ package io.ikanos.engine.exposes;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.logging.Level;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.restlet.Context;
 import org.restlet.Response;
 import org.restlet.data.Status;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.exposes.AuthorizationPolicySpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
@@ -174,8 +185,21 @@ public final class AuthorizationPolicies {
         try {
             PolicyExpression rule = PolicyExpression.parse(policy.getAllow());
             Map<String, Object> parameters = new HashMap<>(inputs);
-            result = executor.execute(new ServerCallSpec(policy.getCall(), policy.getWith()),
-                    null, parameters, context);
+            String absent = absentInput(policy, parameters);
+            if (absent != null) {
+                // A 'with' value whose input is absent would be dropped, and the policy asked
+                // without it, as a general check: refuse instead, as for a missing claim
+                return failed(context + " reads input '" + absent + "', which the call does not"
+                        + " carry: call refused", null);
+            }
+            int timeout = policy.getTimeoutMs() != null ? policy.getTimeoutMs()
+                    : DEFAULT_TIMEOUT_MS;
+            try {
+                result = askBounded(policy, executor, parameters, context, timeout);
+            } catch (TimeoutException e) {
+                return failed(context + " did not answer within " + timeout + " ms: call"
+                        + " refused", null);
+            }
             if (result == null || !result.isSuccessful()) {
                 int status = result != null ? result.status() : 0;
                 Throwable cause = result != null ? result.failureCause() : null;
@@ -197,6 +221,86 @@ public final class AuthorizationPolicies {
                 result.release();
             }
         }
+    }
+
+    /** How long a decision may take when its policy sets no {@code timeoutMs}. */
+    static final int DEFAULT_TIMEOUT_MS = 5000;
+
+    /**
+     * Calls the policy's operation on a thread of its own, waiting at most {@code timeoutMs}: a
+     * consumed HTTP call has no timeout of its own, so a policy server that never answers would
+     * hold the call forever. The thread starts with none of the guarded call's execution context
+     * (and the decision runs outside it explicitly as well): no recorded decision is replayed,
+     * no execution ID is taken from the call's journal, and no answer or carried upstream state
+     * of its rounds reaches the policy. The caller's claims travel in {@code parameters}.
+     */
+    private static ConsumedResult askBounded(AuthorizationPolicySpec policy,
+            OperationStepExecutor executor, Map<String, Object> parameters, String context,
+            int timeoutMs) throws Exception {
+        AtomicBoolean abandoned = new AtomicBoolean();
+        Callable<ConsumedResult> ask = io.opentelemetry.context.Context.current().wrap(() -> {
+            ConsumedResult answer = DurableScope.outside(() -> ExecutionInputs.outside(
+                    () -> executor.execute(new ServerCallSpec(policy.getCall(),
+                            policy.getWith()), null, parameters, context)));
+            if (abandoned.get() && answer != null) {
+                // Answered after the call was refused: nobody reads it
+                answer.release();
+            }
+            return answer;
+        });
+        FutureTask<ConsumedResult> task = new FutureTask<>(ask);
+        Thread.ofVirtual().name("ikanos-policy").start(task);
+        try {
+            return task.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            abandoned.set(true);
+            if (!task.cancel(true)) {
+                // It answered between the timeout and now: release what nobody will read
+                try {
+                    ConsumedResult late = task.get();
+                    if (late != null) {
+                        late.release();
+                    }
+                } catch (ExecutionException | java.util.concurrent.CancellationException late) {
+                    // Nothing to release
+                }
+            }
+            throw e;
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof Exception cause ? cause : e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            task.cancel(true);
+            throw e;
+        }
+    }
+
+    /** A {@code {{name}}} placeholder, its first segment being the input it reads. */
+    private static final Pattern PLACEHOLDER =
+            Pattern.compile("\\{\\{\\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\\s*}}");
+
+    /**
+     * The first input a {@code with} value of the policy reads that {@code parameters} do not
+     * carry, or {@code null}. The caller's claims ({@code auth.claims.*}) are not inputs: a
+     * missing claim fails the call on its own.
+     */
+    static String absentInput(AuthorizationPolicySpec policy, Map<String, Object> parameters) {
+        if (policy.getWith() == null) {
+            return null;
+        }
+        for (Object value : policy.getWith().values()) {
+            if (!(value instanceof String text)) {
+                continue;
+            }
+            Matcher placeholder = PLACEHOLDER.matcher(text);
+            while (placeholder.find()) {
+                String name = placeholder.group(1);
+                if (!Resolver.CALLER_ROOT.equals(name) && parameters.get(name) == null) {
+                    return name;
+                }
+            }
+        }
+        return null;
     }
 
     private static Decision failed(String context, Throwable cause) {

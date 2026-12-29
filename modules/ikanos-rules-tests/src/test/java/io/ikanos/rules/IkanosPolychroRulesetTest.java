@@ -952,6 +952,33 @@ public class IkanosPolychroRulesetTest {
             "The 'allow' of the 'policy' on tool 'read-archive' does not parse"), result.output());
     }
 
+    @Test
+    public void policyRuleShouldFireOnAPlaceholderNamingNoInputOfAForward() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'policy' on resource 'files' reads '{{owner}}' in 'with', which names no input"),
+            result.output());
+        assertFalse(result.output().contains("reads '{{name}}'"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAPlaceholderNamingNoInputOfATool() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'policy' on tool 'check-record' reads '{{folder}}' in 'with', which names no"
+                + " input"), result.output());
+        assertFalse(result.output().contains("reads '{{record}}'"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAnExponentOrAnIndexTheLoadRefuses() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-huge' does not parse"), result.output());
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-far' does not parse"), result.output());
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Anonymous access (#1291)
     // ────────────────────────────────────────────────────────────────

@@ -216,6 +216,33 @@ class McpAuthorizationPolicyIntegrationTest {
         assertTrue(messages(error).contains("'allow' does not parse"), messages(error));
     }
 
+    /** A policy that reads an argument the call leaves out refuses it, without being asked. */
+    @Test
+    void toolShouldBeRefusedWhenThePolicyReadsAnArgumentTheCallLeavesOut() throws Exception {
+        start(capability(""));
+
+        HttpResponse<String> response = send(token("alice"), "find-order",
+                "{\"name\":\"find-order\",\"arguments\":{}", false);
+
+        assertEquals(403, response.statusCode(), response.body());
+        String message = IkanosMappers.json().readTree(response.body()).path("error")
+                .path("message").asString();
+        assertTrue(message.startsWith("Forbidden (reference: "), message);
+        assertEquals(List.of(), upstreamCalls);
+    }
+
+    @Test
+    void capabilityShouldNotLoadWhenThePolicyReadsAnArgumentTheToolDoesNotDeclare() {
+        String tail = "\"\n              allow: \"$.decision == 'permit'\"\n          outputParameters:";
+        String yaml = capability("").replace("{{order-id}}" + tail, "{{order}}" + tail);
+        assertTrue(yaml.contains("{{order}}"), yaml);
+
+        Exception error = assertThrows(Exception.class,
+                () -> new Capability(IkanosMappers.lenientYaml().readValue(yaml,
+                        IkanosSpec.class)));
+        assertTrue(messages(error).contains("reads '{{order}}'"), messages(error));
+    }
+
     private void start(String yaml) throws Exception {
         adapter = RestletMcpServerIntegrationTest.build(
                 IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
@@ -271,6 +298,21 @@ class McpAuthorizationPolicyIntegrationTest {
                           outputParameters:
                             - type: "string"
                               mapping: "$.status"
+                        find-order:
+                          description: "Finds an order"
+                          inputParameters:
+                            order-id:
+                              type: string
+                              description: "The order, if known"
+                              required: false
+                          call: "shop.get-order"
+                          authorization:
+                            policy:
+                              call: "entitlements.can-see"
+                              with:
+                                user: "{{auth.claims.sub}}"
+                                order: "{{order-id}}"
+                              allow: "$.decision == 'permit'"
                         audit-fleet:
                           description: "Audit the fleet"
                           ref: "fleet.audit"

@@ -6226,16 +6226,21 @@
         },
         "with": {
           "$ref": "#/$defs/WithInjector",
-          "description": "The parameters of the decision call, Mustache templates over the request's inputs and the caller's claims, such as `user: \"{{auth.claims.sub}}\"` and `record: \"{{id}}\"`. A claim the token does not carry is a refusal."
+          "description": "The parameters of the decision call, Mustache templates over the request's inputs and the caller's claims, such as `user: \"{{auth.claims.sub}}\"` and `record: \"{{id}}\"`. A claim the token does not carry is a refusal, and so is an input the call does not carry: the policy is never asked without a value its `with` names. Where the unit's inputs are declared, a placeholder that names none of them fails the load."
         },
         "allow": {
           "type": "string",
           "minLength": 1,
-          "description": "The rule the decision's JSON answer must meet for the call to go through, such as `$.allowed == true`. One or more comparisons joined with `&&` and `||` and grouped with parentheses; a comparison is a path from `$` (`.field`, `['field']`, `[0]`), an operator (`==`, `!=`, `<`, `<=`, `>`, `>=`) and a literal (`true`, `false`, `null`, a number, a quoted string). A path the answer does not hold makes its comparison false, whatever the operator. The capability does not load when it does not parse.",
+          "description": "The rule the decision's JSON answer must meet for the call to go through, such as `$.allowed == true`. One or more comparisons joined with `&&` and `||` and grouped with parentheses; a comparison is a path from `$` (`.field`, `['field']`, `[0]`), an operator (`==`, `!=`, `<`, `<=`, `>`, `>=`) and a literal (`true`, `false`, `null`, a number, a quoted string). A comparison holds only when the answer holds the path with a value of the literal's JSON type: `==` and `!=` then compare the values, and `<`, `<=`, `>`, `>=` take a number or a quoted string. So a missing path, or a value of another type (`null` included), makes any comparison false, `!=` included: `$.denied != true` is not met by `{\"denied\": \"true\"}` nor `{\"denied\": null}`. Against the `null` literal, `== null` holds on `null` and `!= null` on any other value the path holds. Numbers have at most 9 exponent digits and indexes at most 2147483647. The capability does not load when it does not parse.",
           "examples": [
             "$.allowed == true",
             "$.decision == 'permit' && $.level >= 2"
           ]
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How long the decision may take, in milliseconds. Default 5000. A decision that takes longer refuses the call, with an error reference."
         }
       },
       "required": [

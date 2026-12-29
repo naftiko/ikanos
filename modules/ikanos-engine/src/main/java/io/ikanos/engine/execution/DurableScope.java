@@ -123,6 +123,15 @@ public final class DurableScope {
         return CURRENT.get();
     }
 
+    /**
+     * Runs {@code work} outside any scope, then restores the current one: what it runs is not
+     * journaled, takes no execution ID of the scope and replays nothing the scope recorded, as
+     * an authorization policy's decision must be asked live (#1068).
+     */
+    public static <T> T outside(Callable<T> work) throws Exception {
+        return within(null, work);
+    }
+
     /** Runs {@code work} inside {@code scope}, then restores the scope it replaced. */
     static <T> T within(DurableScope scope, Callable<T> work) throws Exception {
         DurableScope previous = CURRENT.get();

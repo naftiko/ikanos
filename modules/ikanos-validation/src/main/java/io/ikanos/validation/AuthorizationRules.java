@@ -20,8 +20,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
@@ -37,6 +40,7 @@ import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
+import io.ikanos.spec.exposes.rest.RestPaths;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
@@ -201,6 +205,7 @@ public class AuthorizationRules {
                 validatePolicy(location, requirement.getPolicy(), mcp, errors);
             }
         });
+        errors.addAll(undeclaredPolicyInputs(adapter));
         declared.forEach((location, requirement) -> requirement.getClaims().forEach(
                 (claim, values) -> {
                     if (claim == null || claim.isBlank()) {
@@ -240,6 +245,118 @@ public class AuthorizationRules {
         if (reason != null) {
             errors.add(location + " declares a 'policy' whose 'allow' does not parse: " + reason);
         }
+    }
+
+    /** A {@code {{name}}} placeholder, its first segment being the input it reads. */
+    private static final Pattern PLACEHOLDER =
+            Pattern.compile("\\{\\{\\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\\s*}}");
+
+    /** The root of the caller's claims ({@code auth.claims.*}), which is not an input. */
+    private static final String CALLER_ROOT = "auth";
+
+    /**
+     * One error per {@code {{name}}} placeholder of a policy's {@code with} that names no input
+     * the guarded call can carry (#1068): at run time such a value is absent and the policy
+     * refuses every call. Only what can be decided from the adapter is checked: a tool or an
+     * operation with a {@code ref} or {@code inputParameterSets}, whose inputs come from
+     * elsewhere, is left to the run-time refusal. A forwarded resource carries its path
+     * variables; a REST operation the inputs of its adapter, resource and own, and its path
+     * variables; a resource-level policy any of these across its operations; an MCP tool the
+     * inputs of its adapter and its own.
+     */
+    static List<String> undeclaredPolicyInputs(ServerSpec adapter) {
+        List<String> errors = new ArrayList<>();
+        if (adapter instanceof RestServerSpec rest) {
+            rest.getResources().forEach((resourceName, resource) -> {
+                Set<String> resourceNames = restNames(rest, resource, null);
+                if (resourceNames != null) {
+                    for (RestServerOperationSpec operation : resource.getOperations().values()) {
+                        Set<String> operationNames = restNames(rest, resource, operation);
+                        if (operationNames == null) {
+                            resourceNames = null;
+                            break;
+                        }
+                        resourceNames.addAll(operationNames);
+                    }
+                }
+                checkPolicyInputs("resource '" + resourceName + "'",
+                        resource.getAuthorization(), resourceNames, errors);
+                resource.getOperations().forEach((operationName, operation) ->
+                        checkPolicyInputs("operation '" + resourceName + "." + operationName + "'",
+                                operation.getAuthorization(),
+                                restNames(rest, resource, operation), errors));
+            });
+        } else if (adapter instanceof McpServerSpec mcp) {
+            mcp.getTools().forEach((toolName, tool) -> {
+                Set<String> names = null;
+                if (tool.getRef() == null && isEmpty(tool.getInputParameterSets())) {
+                    names = new LinkedHashSet<>();
+                    addNames(names, mcp.getInputParameters());
+                    addNames(names, tool.getInputParameters());
+                }
+                checkPolicyInputs("tool '" + toolName + "'", tool.getAuthorization(), names,
+                        errors);
+            });
+        }
+        return errors;
+    }
+
+    /**
+     * The inputs a call to a REST resource (a {@code null} operation) or operation carries, or
+     * {@code null} when they cannot be told from the adapter.
+     */
+    private static Set<String> restNames(RestServerSpec adapter, RestServerResourceSpec resource,
+            RestServerOperationSpec operation) {
+        if (!isEmpty(resource.getInputParameterSets()) || (operation != null
+                && (operation.getRef() != null
+                        || !isEmpty(operation.getInputParameterSets())))) {
+            return null;
+        }
+        Set<String> names = new LinkedHashSet<>(RestPaths.placeholders(resource.getPath()));
+        if (operation != null || resource.getForward() == null) {
+            addNames(names, adapter.getInputParameters());
+            addNames(names, resource.getInputParameters());
+        }
+        if (operation != null) {
+            addNames(names, operation.getInputParameters());
+        }
+        return names;
+    }
+
+    private static void checkPolicyInputs(String location, AuthorizationSpec requirement,
+            Set<String> names, List<String> errors) {
+        if (names == null || requirement == null || !requirement.hasPolicy()
+                || requirement.getPolicy().getWith() == null) {
+            return;
+        }
+        for (Object value : requirement.getPolicy().getWith().values()) {
+            if (!(value instanceof String text)) {
+                continue;
+            }
+            Matcher placeholder = PLACEHOLDER.matcher(text);
+            while (placeholder.find()) {
+                String name = placeholder.group(1);
+                if (!CALLER_ROOT.equals(name) && !names.contains(name)) {
+                    errors.add(location + " declares a 'policy' whose 'with' reads '{{" + name
+                            + "}}', which names no input of the call: the policy would refuse"
+                            + " every call");
+                }
+            }
+        }
+    }
+
+    private static void addNames(Set<String> names, List<InputParameterSpec> inputs) {
+        if (inputs != null) {
+            inputs.forEach(input -> {
+                if (input != null && input.getName() != null) {
+                    names.add(input.getName());
+                }
+            });
+        }
+    }
+
+    private static boolean isEmpty(List<?> list) {
+        return list == null || list.isEmpty();
     }
 
     /**

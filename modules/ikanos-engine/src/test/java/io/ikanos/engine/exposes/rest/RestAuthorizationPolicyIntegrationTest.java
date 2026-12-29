@@ -66,6 +66,9 @@ public class RestAuthorizationPolicyIntegrationTest {
     private final HttpClient client =
             HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
     private HttpServer upstream;
+    /** A policy server that accepts connections and never answers. */
+    private ServerSocket stalled;
+    private final List<java.net.Socket> stalledConnections = new CopyOnWriteArrayList<>();
     private ServerAdapter adapter;
     private int port;
 
@@ -110,6 +113,16 @@ public class RestAuthorizationPolicyIntegrationTest {
             respond(exchange, 200, "{\"ok\":true}");
         });
         upstream.start();
+        stalled = new ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+        Thread.ofPlatform().daemon().start(() -> {
+            while (!stalled.isClosed()) {
+                try {
+                    stalledConnections.add(stalled.accept());
+                } catch (java.io.IOException e) {
+                    return;
+                }
+            }
+        });
 
         port = freePort();
         String yaml = """
@@ -185,6 +198,65 @@ public class RestAuthorizationPolicyIntegrationTest {
                                     record: "42"
                                   allow: "$.allowed == true"
                               ref: "review.confirm"
+                        reviews:
+                          path: "/reviews/{{id}}"
+                          inputParameters:
+                            - name: "id"
+                              in: "path"
+                              type: "string"
+                          operations:
+                            approve:
+                              method: "POST"
+                              authorization:
+                                scopes: ["records.read"]
+                                policy:
+                                  call: "entitlements.can-use"
+                                  with:
+                                    user: "{{auth.claims.sub}}"
+                                    record: "{{id}}"
+                                  allow: "$.allowed == true"
+                              with:
+                                id: "rec-{{id}}"
+                              ref: "review.confirm"
+                        lookup:
+                          path: "/lookup"
+                          operations:
+                            find:
+                              method: "GET"
+                              inputParameters:
+                                - name: "record"
+                                  in: "query"
+                                  type: "string"
+                                  required: false
+                              authorization:
+                                scopes: ["records.read"]
+                                policy:
+                                  call: "entitlements.can-use"
+                                  with:
+                                    user: "{{auth.claims.sub}}"
+                                    record: "{{record}}"
+                                  allow: "$.allowed == true"
+                              call: "up.get-record"
+                              with:
+                                id: "{{record}}"
+                        slow:
+                          path: "/slow/{{id}}"
+                          inputParameters:
+                            - name: "id"
+                              in: "path"
+                              type: "string"
+                          authorization:
+                            scopes: ["records.read"]
+                            policy:
+                              call: "stalled.can-use"
+                              with:
+                                record: "{{id}}"
+                              allow: "$.allowed == true"
+                              timeoutMs: 500
+                          operations:
+                            get-slow:
+                              method: "GET"
+                              call: "up.get-record"
                   aggregates:
                     - namespace: "review"
                       flows:
@@ -226,8 +298,19 @@ public class RestAuthorizationPolicyIntegrationTest {
                           operations:
                             can-use:
                               method: "GET"
+                    - type: "http"
+                      namespace: "stalled"
+                      baseUri: "http://127.0.0.1:%d"
+                      resources:
+                        decision:
+                          path: "/decide"
+                          queryParameters: [record]
+                          operations:
+                            can-use:
+                              method: "GET"
                 """.formatted(VersionHelper.getSchemaVersion(), port, issuer, port,
-                upstream.getAddress().getPort(), upstream.getAddress().getPort());
+                upstream.getAddress().getPort(), upstream.getAddress().getPort(),
+                stalled.getLocalPort());
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         adapter = new Capability(spec).getServerAdapters().get(0);
         adapter.start();
@@ -239,6 +322,10 @@ public class RestAuthorizationPolicyIntegrationTest {
             adapter.stop();
         }
         upstream.stop(0);
+        stalled.close();
+        for (java.net.Socket connection : stalledConnections) {
+            connection.close();
+        }
     }
 
     @Test
@@ -368,6 +455,57 @@ public class RestAuthorizationPolicyIntegrationTest {
         assertEquals(403, refused.statusCode(), refused.body());
         assertEquals(List.of("decide user=alice&record=42", "decide user=alice&record=42"),
                 upstreamCalls);
+    }
+
+    /** A policy server that never answers refuses the call once the policy's timeout passes. */
+    @Test
+    public void operationShouldBeRefusedInBoundedTimeWhenThePolicyNeverAnswers()
+            throws Exception {
+        long start = System.nanoTime();
+        HttpResponse<String> response = send("GET", "/slow/42", reader("alice"));
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+
+        assertEquals(403, response.statusCode(), response.body());
+        assertTrue(response.body().startsWith("Forbidden (reference: "), response.body());
+        assertTrue(elapsedMs < 10_000, "refused after " + elapsedMs + " ms");
+        assertFalse(stalledConnections.isEmpty(), "the policy server was called");
+        assertEquals(List.of(), upstreamCalls, "a call without a decision must not run");
+    }
+
+    /**
+     * The policy reads the caller's inputs, never the operation's {@code with}, on the first
+     * request and on every answer round alike: here the {@code with} rewrites the input the
+     * policy reads, so an answer round asked with the rewritten value would be refused.
+     */
+    @Test
+    public void answerRoundShouldAskThePolicyWithTheCallersInputsBeforeTheOperationsWith()
+            throws Exception {
+        HttpResponse<String> asked = send("POST", "/reviews/42", reader("alice"));
+        assertEquals(202, asked.statusCode(), asked.body());
+        String handle = URI.create(asked.headers().firstValue("Location").orElseThrow())
+                .getPath();
+
+        HttpResponse<String> answered = send("POST", handle, reader("alice"),
+                "{\"inputResponses\":{\"steps/confirm\":{\"action\":\"accept\","
+                        + "\"content\":{\"confirmed\":true}}}}");
+
+        assertEquals(200, answered.statusCode(), answered.body());
+        assertEquals(List.of("decide user=alice&record=42", "decide user=alice&record=42"),
+                upstreamCalls);
+    }
+
+    /** A {@code with} value whose input the request leaves out refuses the call (fail closed). */
+    @Test
+    public void operationShouldBeRefusedWhenThePolicyReadsAnInputTheRequestLeavesOut()
+            throws Exception {
+        HttpResponse<String> refused = send("GET", "/lookup", reader("alice"));
+
+        assertEquals(403, refused.statusCode(), refused.body());
+        assertTrue(refused.body().startsWith("Forbidden (reference: "), refused.body());
+        assertEquals(List.of(), upstreamCalls, "the policy must not be asked without its input");
+
+        HttpResponse<String> allowed = send("GET", "/lookup?record=42", reader("alice"));
+        assertEquals(200, allowed.statusCode(), allowed.body());
     }
 
     private String reader(String subject) throws Exception {

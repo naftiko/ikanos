@@ -81,6 +81,27 @@ class PolicyExpressionTest {
         assertFalse(test("$.reason == null", "{\"reason\":\"none\"}"));
     }
 
+    /** {@code !=} denies on a value it cannot compare, as every other operator does. */
+    @Test
+    void testShouldRefuseANotEqualAgainstNullOrAnotherType() {
+        assertFalse(test("$.decision != 'deny'", "{\"decision\":null}"));
+        assertFalse(test("$.decision != 'deny'", "{\"decision\":{}}"));
+        assertFalse(test("$.decision != 'deny'", "{\"decision\":[]}"));
+        assertFalse(test("$.revoked != true", "{\"revoked\":\"true\"}"));
+        assertFalse(test("$.level != 1", "{\"level\":\"2\"}"));
+        assertTrue(test("$.level != 1", "{\"level\":2}"));
+        assertTrue(test("$.revoked != true", "{\"revoked\":false}"));
+    }
+
+    @Test
+    void testShouldHoldANotEqualNullOnAnyPresentValueOnly() {
+        assertTrue(test("$.grant != null", "{\"grant\":\"read\"}"));
+        assertTrue(test("$.grant != null", "{\"grant\":false}"));
+        assertFalse(test("$.grant != null", "{\"grant\":null}"));
+        assertFalse(test("$.grant != null", "{}"));
+        assertFalse(test("$.grant == null", "{}"));
+    }
+
     @Test
     void testShouldRefuseAnOrderingOfValuesThatDoNotCompare() {
         assertFalse(test("$.level < 3", "{\"level\":\"2\"}"));
@@ -107,7 +128,9 @@ class PolicyExpressionTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "  ", "$.allowed", "allowed == true", "$.allowed = true",
         "$.allowed == tru", "$.allowed == true &&", "($.allowed == true", "$.a == 1 )",
-        "$.level < true", "$.a == 'open", "$.a[x] == 1", "$. == 1", "$.a == 1abc"})
+        "$.level < true", "$.a == 'open", "$.a[x] == 1", "$. == 1", "$.a == 1abc",
+        "$.a == 1e99999999999", "$.a == 1E+0000000001", "$.a[99999999999] == 1",
+        "$.a[2147483648] == 1"})
     void parseShouldRefuseWhatIsNotARule(String rule) {
         assertThrows(IllegalArgumentException.class, () -> PolicyExpression.parse(rule));
         assertNotNull(PolicyExpression.findError(rule));
@@ -124,6 +147,7 @@ class PolicyExpressionTest {
     @Test
     void findErrorShouldReturnNullForARule() {
         assertNull(PolicyExpression.findError("$.decision == 'permit' && $.level >= -2.5e1"));
+        assertNull(PolicyExpression.findError("$.a[2147483647] == 1e999999999"));
     }
 
     @Test

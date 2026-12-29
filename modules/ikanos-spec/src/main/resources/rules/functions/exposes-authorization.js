@@ -90,7 +90,7 @@ export default function exposesAuthorization(document, options) {
  */
 function checkPolicies(declared, consumes) {
   const results = [];
-  declared.forEach(({ where, path, authorization }) => {
+  declared.forEach(({ where, path, authorization, names }) => {
     const policy = authorization.policy;
     if (!policy || typeof policy !== "object") {
       return;
@@ -104,6 +104,23 @@ function checkPolicies(declared, consumes) {
           path: [...policyPath, "call"],
         });
       }
+    }
+    if (names && policy.with && typeof policy.with === "object" && !Array.isArray(policy.with)) {
+      Object.entries(policy.with).forEach(([key, value]) => {
+        if (typeof value !== "string") {
+          return;
+        }
+        for (const match of value.matchAll(PLACEHOLDER)) {
+          const name = match[1];
+          if (name !== "auth" && !names.has(name)) {
+            results.push({
+              message: `The 'policy' on ${where} reads '{{${name}}}' in 'with', which names no`
+                + " input of the call: the policy would refuse every call.",
+              path: [...policyPath, "with", key],
+            });
+          }
+        }
+      });
     }
     if (typeof policy.allow === "string") {
       const reason = policyRuleError(policy.allow);
@@ -218,6 +235,11 @@ function policyRuleError(text) {
       if (position === start) {
         fail("'[' takes a quoted field name or an array index");
       }
+      // The load reads an index as a Java int
+      const index = text.substring(start, position).replace(/^0+(?=\d)/, "");
+      if (index.length > 10 || (index.length === 10 && index > "2147483647")) {
+        fail("array index too large");
+      }
     }
     if (!consume("]")) {
       fail("missing ']'");
@@ -250,7 +272,8 @@ function policyRuleError(text) {
     if (number === "" || continuesWord(position)) {
       fail("the value must be true, false, null, a number or a quoted string");
     }
-    if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(number)) {
+    // At most 9 exponent digits, as the load reads it
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,9})?$/.test(number)) {
       fail(`'${number}' is not a number`);
     }
     return "number";
@@ -601,27 +624,95 @@ function trimPath(path) {
   return trimmed;
 }
 
-/** Every `authorization` of the adapter, with where it is declared and its document path. */
+/** A `{{name}}` placeholder, its first segment being the input it reads. */
+const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\s*\}\}/g;
+
+/** A path variable, `{{name}}` or `{name}`. Twin of `RestPaths.placeholders`. */
+const PATH_VARIABLE = /\{\{([A-Za-z0-9_-]+)\}\}|\{([A-Za-z0-9_-]+)\}/g;
+
+/** The names of a list or map of input parameters, added to `names`. */
+function addInputNames(names, inputs) {
+  entries(inputs).forEach(([key, input]) => {
+    const name = Array.isArray(inputs) ? input && input.name : key;
+    if (typeof name === "string") {
+      names.add(name);
+    }
+  });
+}
+
+function hasSets(unit) {
+  return unit && Array.isArray(unit.inputParameterSets) && unit.inputParameterSets.length > 0;
+}
+
+/**
+ * The inputs a call to a REST resource (`operation` null) or operation carries, or `null` when
+ * they cannot be told from the adapter (a `ref` or `inputParameterSets`). Twin of
+ * `AuthorizationRules.undeclaredPolicyInputs` in the engine.
+ */
+function restNames(adapter, resource, operation) {
+  if (hasSets(resource) || (operation && (operation.ref || hasSets(operation)))) {
+    return null;
+  }
+  const names = new Set();
+  if (typeof resource.path === "string") {
+    for (const match of resource.path.matchAll(PATH_VARIABLE)) {
+      names.add(match[1] || match[2]);
+    }
+  }
+  if (operation || !resource.forward) {
+    addInputNames(names, adapter.inputParameters);
+    addInputNames(names, resource.inputParameters);
+  }
+  if (operation) {
+    addInputNames(names, operation.inputParameters);
+  }
+  return names;
+}
+
+/**
+ * Every `authorization` of the adapter, with where it is declared, its document path, and the
+ * inputs its guarded call carries (`names`, `null` when unknown).
+ */
 function collectAuthorization(adapter, adapterPath) {
   const declared = [];
-  const add = (where, owner, path) => {
+  const add = (where, owner, path, names) => {
     if (owner && owner.authorization && typeof owner.authorization === "object") {
-      declared.push({ where, authorization: owner.authorization, path: [...path, "authorization"] });
+      declared.push({ where, authorization: owner.authorization,
+        path: [...path, "authorization"], names: names || null });
     }
   };
   add("the adapter", adapter, adapterPath);
   if (adapter.type === "rest") {
     entries(adapter.resources).forEach(([resourceKey, resource, resourceName]) => {
+      if (!resource || typeof resource !== "object") {
+        return;
+      }
       const resourcePath = [...adapterPath, "resources", resourceKey];
-      add(`resource '${resourceName}'`, resource, resourcePath);
-      entries(resource && resource.operations).forEach(([operationKey, operation, name]) => {
+      const operations = entries(resource.operations);
+      let resourceNames = restNames(adapter, resource, null);
+      operations.forEach(([, operation]) => {
+        const operationNames = resourceNames && operation && typeof operation === "object"
+          ? restNames(adapter, resource, operation) : null;
+        resourceNames = operationNames
+          ? new Set([...resourceNames, ...operationNames]) : null;
+      });
+      add(`resource '${resourceName}'`, resource, resourcePath, resourceNames);
+      operations.forEach(([operationKey, operation, name]) => {
         add(`operation '${resourceName}.${name}'`, operation,
-          [...resourcePath, "operations", operationKey]);
+          [...resourcePath, "operations", operationKey],
+          operation && typeof operation === "object"
+            ? restNames(adapter, resource, operation) : null);
       });
     });
   } else if (adapter.type === "mcp") {
     entries(adapter.tools).forEach(([toolKey, tool, toolName]) => {
-      add(`tool '${toolName}'`, tool, [...adapterPath, "tools", toolKey]);
+      let names = null;
+      if (tool && typeof tool === "object" && !tool.ref && !hasSets(tool)) {
+        names = new Set();
+        addInputNames(names, adapter.inputParameters);
+        addInputNames(names, tool.inputParameters);
+      }
+      add(`tool '${toolName}'`, tool, [...adapterPath, "tools", toolKey], names);
     });
     entries(adapter.resources).forEach(([resourceKey, resource, resourceName]) => {
       add(`resource '${resourceName}'`, resource, [...adapterPath, "resources", resourceKey]);

@@ -33,6 +33,7 @@ public class AuthorizationPolicySpec {
     private volatile String call;
     private volatile Map<String, Object> with;
     private volatile String allow;
+    private volatile Integer timeoutMs;
 
     public AuthorizationPolicySpec() {}
 
@@ -71,5 +72,18 @@ public class AuthorizationPolicySpec {
 
     public void setAllow(String allow) {
         this.allow = allow;
+    }
+
+    /**
+     * @return how long the decision may take, in milliseconds, after which the call is refused,
+     *         or {@code null} for the engine default
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Integer getTimeoutMs() {
+        return timeoutMs;
+    }
+
+    public void setTimeoutMs(Integer timeoutMs) {
+        this.timeoutMs = timeoutMs;
     }
 }

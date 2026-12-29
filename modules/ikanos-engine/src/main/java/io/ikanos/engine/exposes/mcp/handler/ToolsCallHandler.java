@@ -136,13 +136,19 @@ public class ToolsCallHandler extends McpCallHandler {
             // the retry that presents its requestState runs the tool once the bytes are
             // confirmed. Before any task is created, as the draft asks.
             McpFileUploads uploads = adapter.getFileUploads();
+            // A policy decides before the upload round makes any upstream call (a presign, a
+            // verify, a hosted slot), on the initial call and on the retry; the tool then does
+            // not ask again for this request (#1068)
+            boolean allowed = false;
             if (uploads != null && uploads.takesUploads(toolName)) {
+                allowed = adapter.getToolHandler().allowedBeforeUpload(toolName, arguments);
                 HandlerResult uploadRound = uploadRound(uploads, idNode, params, toolName,
-                        argumentsNode, arguments, capabilities, principal);
+                        argumentsNode, arguments, capabilities, principal, allowed);
                 if (uploadRound != null) {
                     return uploadRound;
                 }
             }
+            boolean askedAlready = allowed;
 
             // The adapter advertises upload, and this tool cannot take a file out of band: a
             // request that did not declare upload is told which capability it lacks, not that
@@ -181,11 +187,11 @@ public class ToolsCallHandler extends McpCallHandler {
                     boolean anonymous = CallerClaims.isAnonymous();
                     // A policy decides before the task exists, so a refused call is refused
                     // now, not as a failed task (#1068)
-                    boolean allowed =
-                            adapter.getToolHandler().allowedBeforeTask(toolName, arguments);
+                    boolean decided = askedAlready
+                            || adapter.getToolHandler().allowedBeforeTask(toolName, arguments);
                     return new HandlerSuccessResult(adapter.getTaskService().create(entry,
                             principal, argumentsNode, () -> CallerClaims.runAs(caller, anonymous,
-                                    () -> allowed
+                                    () -> decided
                                             ? AuthorizationPolicies.runAllowed(
                                                     () -> callTool(toolName, arguments))
                                             : callTool(toolName, arguments))));
@@ -205,7 +211,10 @@ public class ToolsCallHandler extends McpCallHandler {
             boolean downloads = capabilities.acceptsDownloads();
             return inRounds(idNode, params, "Tool '" + toolName + "'", toolName,
                     argumentsNode, () -> McpFiles.withDownloads(downloads,
-                            () -> callTool(toolName, arguments)));
+                            () -> askedAlready
+                                    ? AuthorizationPolicies.runAllowed(
+                                            () -> callTool(toolName, arguments))
+                                    : callTool(toolName, arguments)));
         } catch (IllegalArgumentException e) {
             // An unknown tool, or a request the server can't take before the tool runs: a
             // protocol error. A bad argument the tool raises is a tool result (callTool).
@@ -250,7 +259,8 @@ public class ToolsCallHandler extends McpCallHandler {
      */
     private HandlerResult uploadRound(McpFileUploads uploads, JsonNode idNode, JsonNode params,
             String toolName, JsonNode argumentsNode, Map<String, Object> arguments,
-            RequestClientCapabilities capabilities, String principal) throws Exception {
+            RequestClientCapabilities capabilities, String principal, boolean allowed)
+            throws Exception {
         String digest = McpRequestState.digest(METHOD_NAME, toolName, argumentsNode);
         String token = params.path("requestState").asString(null);
         if (token != null && !token.isEmpty()) {
@@ -289,7 +299,10 @@ public class ToolsCallHandler extends McpCallHandler {
             try {
                 return new HandlerSuccessResult(FileInputs.withUploads(confirmed,
                         () -> McpFiles.withDownloads(downloads,
-                                () -> callTool(toolName, arguments))));
+                                () -> allowed
+                                        ? AuthorizationPolicies.runAllowed(
+                                                () -> callTool(toolName, arguments))
+                                        : callTool(toolName, arguments))));
             } finally {
                 if (singleUse) {
                     // The state is claimed: no retry can read the bytes again, so they free

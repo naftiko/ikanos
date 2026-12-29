@@ -1,0 +1,127 @@
+ikanos: "1.0.0-beta12"
+
+# Authorization policy (#1068): an operation and a tool ask a consumed operation
+# whether a call may go through. Here the registry mock stands in for the
+# entitlements service: a ship may be read only while it is active. A policy
+# whose service cannot be reached refuses the call, with an error reference.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship."
+            inputParameters:
+              imo_number:
+                in: path
+  - namespace: nowhere
+    type: http
+    description: "An entitlements service nothing listens to."
+    baseUri: "http://127.0.0.1:9"
+    resources:
+      decision:
+        path: "/decide"
+        description: "A decision."
+        operations:
+          decide:
+            method: GET
+            description: "Decides."
+  exposes:
+  - type: rest
+    address: "0.0.0.0"
+    port: 3001
+    namespace: ships-rest
+    description: "Ships, read only while active"
+    resources:
+      ships:
+        path: "/ships/{{imo}}"
+        description: "A ship of the registry, readable while it is active."
+        inputParameters:
+          imo:
+            in: path
+            type: string
+            description: "IMO number of the ship"
+        authorization:
+          policy:
+            call: registry.get-ship
+            with:
+              imo_number: "{{imo}}"
+            allow: "$.operational_status == 'active'"
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship."
+            call: registry.get-ship
+            with:
+              imo_number: "{{imo}}"
+      unreachable:
+        path: "/unreachable/{{imo}}"
+        description: "A ship guarded by a policy nothing answers."
+        inputParameters:
+          imo:
+            in: path
+            type: string
+            description: "IMO number of the ship"
+        authorization:
+          policy:
+            call: nowhere.decide
+            allow: "$.allowed == true"
+            timeoutMs: 2000
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship."
+            call: registry.get-ship
+            with:
+              imo_number: "{{imo}}"
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3002
+    namespace: ships-mcp
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Ships, read only while active"
+    tools:
+      get-active-ship:
+        description: "Read a ship of the registry, while it is active"
+        inputParameters:
+          imo_number:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        authorization:
+          policy:
+            call: registry.get-ship
+            with:
+              imo_number: "{{imo_number}}"
+            allow: "$.operational_status == 'active'"
+        call: registry.get-ship
+        with:
+          imo_number: "{{imo_number}}"

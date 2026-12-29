@@ -4,6 +4,10 @@
 # - operation 'archive.get-archived': the policy calls a namespace no consumed adapter declares.
 # - tool 'read-record': the policy's `allow` is a bare path, which does not parse.
 # - tool 'read-archive': the policy's `allow` holds a no-break space, which the load refuses too.
+# - resource 'files': a forwarded resource whose policy reads '{{owner}}', not a path variable.
+# - tool 'check-record': the policy reads '{{folder}}', which the tool does not declare.
+# - tool 'read-huge': an exponent of more than 9 digits, which the load refuses too.
+# - tool 'read-far': an array index above 2147483647, which the load refuses too.
 ikanos: "1.0.0-beta12"
 
 info:
@@ -69,6 +73,19 @@ capability:
                   call: "records.read-record"
                   allow: "$.allowed == true"
               ref: "records.read-record"
+        files:
+          path: "/files/{{name}}"
+          description: "Forwarded files."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              with:
+                file: "{{name}}"
+                owner: "{{owner}}"
+              allow: "$.allowed == true"
+          forward:
+            targetNamespace: "entitlements"
     - type: "mcp"
       port: 8080
       path: "/mcp"
@@ -95,4 +112,33 @@ capability:
             policy:
               call: "entitlements.can-read"
               allow: "$.allowed\u00a0== true"
+          ref: "records.read-record"
+        check-record:
+          description: "Checks a record."
+          inputParameters:
+            record: { type: "string", required: true, description: "The record." }
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              with:
+                record: "{{record}}"
+                folder: "{{folder}}"
+              allow: "$.allowed == true"
+          call: "entitlements.can-read"
+        read-huge:
+          description: "Reads a record."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              allow: "$.level == 1e99999999999"
+          ref: "records.read-record"
+        read-far:
+          description: "Reads a record."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              allow: "$.levels[99999999999] == 1"
           ref: "records.read-record"

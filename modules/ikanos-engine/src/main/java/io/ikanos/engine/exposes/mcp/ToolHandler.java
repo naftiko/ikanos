@@ -412,6 +412,28 @@ public class ToolHandler {
      * @throws AuthorizationPolicies.PolicyDeniedException when the policy does not allow the call
      */
     public boolean allowedBeforeTask(String toolName, Map<String, Object> arguments) {
+        return askedEarly(toolName, arguments, false);
+    }
+
+    /**
+     * Asks the tool's {@code policy} before a call that takes a file out of band makes any
+     * upstream call of its own (#1068): the {@code presign} of its upload target on the initial
+     * call, the {@code verify} of the bytes on the retry, or a hosted upload slot. Unlike
+     * {@link #allowedBeforeTask}, arguments that do not check refuse the call here, since the
+     * upload round would otherwise run without the policy.
+     *
+     * @return whether the policy allowed the call, so the tool need not ask again
+     *         ({@link AuthorizationPolicies#runAllowed}); {@code false} when the tool has no
+     *         policy
+     * @throws AuthorizationPolicies.PolicyDeniedException when the policy does not allow the call
+     * @throws IllegalArgumentException when the tool has a policy and the arguments do not check
+     */
+    public boolean allowedBeforeUpload(String toolName, Map<String, Object> arguments) {
+        return askedEarly(toolName, arguments, true);
+    }
+
+    private boolean askedEarly(String toolName, Map<String, Object> arguments,
+            boolean invalidRefuses) {
         McpServerToolSpec toolSpec = toolSpecs.get(toolName);
         if (toolSpec == null || AuthorizationPolicies.of(toolSpec.getAuthorization()) == null) {
             return false;
@@ -422,6 +444,9 @@ public class ToolHandler {
             checked = InputDefaults.apply(getInputParameters(toolName), checked);
             checked = checkArgumentTypes(toolName, checked);
         } catch (IllegalArgumentException e) {
+            if (invalidRefuses) {
+                throw e;
+            }
             return false;
         }
         checked = checked != null ? new HashMap<>(checked) : new HashMap<>();

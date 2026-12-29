@@ -355,10 +355,22 @@ class AuthorizationSchemaValidationTest {
         "authorization:\n  policy:\n    call: entitlements.can-edit\n",
         "authorization:\n  policy:\n    call: can-edit\n    allow: \"$.allowed == true\"\n",
         "authorization:\n  policy:\n    call: e.can-edit\n    allow: \"$.ok == true\"\n"
-                + "    cache: 60\n"})
+                + "    cache: 60\n",
+        "authorization:\n  policy:\n    call: e.can-edit\n    allow: \"$.ok == true\"\n"
+                + "    timeoutMs: 0\n"})
     void schemaShouldRejectAPolicyWithoutCallOrAllowOrWithAnUnknownField(String authorization)
             throws Exception {
         assertInvalid(rest(OAUTH2, "", authorization));
+    }
+
+    @Test
+    void schemaShouldAcceptAPolicyTimeout() throws Exception {
+        assertValid(rest(OAUTH2, "", POLICY + "    timeoutMs: 500\n"));
+        IkanosSpec spec = YAML_MAPPER.readValue(rest(OAUTH2, "", POLICY + "    timeoutMs: 500\n"),
+                IkanosSpec.class);
+        RestServerSpec adapter = (RestServerSpec) spec.getCapability().getExposes().get(0);
+        assertEquals(500, adapter.getResources().get("records").getOperations().get("update")
+                .getAuthorization().getPolicy().getTimeoutMs());
     }
 
     @Test

@@ -299,6 +299,11 @@ public class ResourceRestlet extends Restlet {
                     return true;
                 }
 
+                // The caller's inputs, as the policy read them: an operation in rounds records
+                // these, so each answer asks the policy with the same inputs and applies 'with'
+                // again (runForRounds)
+                Map<String, Object> requestInputs = new HashMap<>(inputParameters);
+
                 // Include operation-level 'with' parameters for template resolution
                 try {
                     OperationStepExecutor.mergeWithParameters(serverOp.getWith(), inputParameters,
@@ -312,7 +317,7 @@ public class ResourceRestlet extends Restlet {
 
                 // An operation that may ask its caller answers in rounds (202, then answers)
                 if (inputRequests != null && inputRequests.applies(serverOp)) {
-                    inputRequests.first(this, serverOp, request, response, inputParameters);
+                    inputRequests.first(this, serverOp, request, response, requestInputs);
                     return true;
                 }
                 return runOperation(serverOp, request, response, inputParameters);
@@ -457,10 +462,17 @@ public class ResourceRestlet extends Restlet {
      * the journal can keep: {@code status}, {@code mediaType} and a text {@code body}. A question
      * ends the round with an {@link InputRequiredException}, propagated to the caller.
      *
+     * <p>{@code inputParameters} are the caller's inputs, before the operation's {@code with},
+     * which is applied here on every round: the handle and the journal keep the inputs the
+     * policy reads, so an answer asks it with the same ones (#1068).</p>
+     *
      * @throws IllegalStateException when the operation answers with a body that is not text,
      *         which a round cannot keep
      */
-    JsonNode runForRounds(RestServerOperationSpec serverOp, Map<String, Object> inputParameters) {
+    JsonNode runForRounds(RestServerOperationSpec serverOp, Map<String, Object> requestInputs) {
+        Map<String, Object> inputParameters = new HashMap<>(requestInputs);
+        OperationStepExecutor.mergeWithParameters(serverOp.getWith(), inputParameters,
+                getServerSpec().getNamespace());
         Request request = new Request();
         Response scratch = new Response(request);
         IN_ROUND.set(true);
