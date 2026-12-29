@@ -1417,8 +1417,9 @@ public class ResourceRestlet extends Restlet {
 
         // A declared body mapping that finds nothing is null, never the raw document it read:
         // a selection that keeps nothing (#1104), and any other mapping, such as $.rows[0].body
-        // on a statement that found no row (#1547)
-        return declared ? "null" : null;
+        // on a statement that found no row (#1547). A scalar document still falls back to the
+        // raw body, as in OperationStepExecutor
+        return declared && root.isContainer() ? "null" : null;
     }
 
     /**

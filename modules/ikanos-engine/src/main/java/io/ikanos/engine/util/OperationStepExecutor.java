@@ -1467,8 +1467,10 @@ public class OperationStepExecutor {
         // A declared mapping that finds nothing in a JSON document is null, never the raw
         // document it read: a selection that keeps nothing (#1104), and any other mapping, such
         // as $.rows[0].body on a statement that found no row (#1547). A named output without a
-        // mapping, as a steps-mode unit declares, maps nothing: the caller falls back as before
-        return declared ? "null" : null;
+        // mapping, as a steps-mode unit declares, maps nothing: the caller falls back as before.
+        // So does a scalar document, such as the text of an MCP tool result that is not JSON:
+        // the caller still reads that text
+        return declared && root.isContainer() ? "null" : null;
     }
 
     /**

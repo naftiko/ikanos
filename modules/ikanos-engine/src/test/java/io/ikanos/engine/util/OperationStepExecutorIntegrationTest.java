@@ -222,6 +222,33 @@ public class OperationStepExecutorIntegrationTest {
     }
 
     @Test
+    public void applyOutputMappingsShouldFallBackWhenTheDocumentIsAScalar() throws Exception {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityFromYaml("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      address: "localhost"
+                      port: 0
+                      namespace: "dummy"
+                      resources:
+                        - path: "/dummy"
+                          operations:
+                            - method: "GET"
+                              name: "dummy"
+                  consumes: []
+                """.formatted(schemaVersion)));
+        OutputParameterSpec items = new OutputParameterSpec();
+        items.setType("array");
+        items.setMapping("$.items");
+
+        // An upstream MCP tool that answers plain text, read as a string document
+        String mapped = executor.applyOutputMappings("\"No items found\"", List.of(items));
+
+        assertNull(mapped, "A scalar document falls back to the raw text, never null (#1547)");
+    }
+
+    @Test
     public void declaresMappingShouldBeFalseForANamedOutputWithoutMapping() {
         OutputParameterSpec named = new OutputParameterSpec();
         named.setName("name");

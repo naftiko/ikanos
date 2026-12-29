@@ -943,8 +943,9 @@ public class ToolHandler {
                     McpToolOutputSchema.Source.CALL);
         }
 
-        // Fall back to the raw response: no output declared, or a body that is not JSON. A
-        // declared mapping that finds nothing answered null above, never the raw document (#1547)
+        // Fall back to the raw response: no output declared, a body that is not JSON, or a
+        // scalar document. A declared mapping that finds nothing in an object or array answered
+        // null above, never the raw document (#1547)
         return textResult(responseText != null ? responseText : "", isError);
     }
 
