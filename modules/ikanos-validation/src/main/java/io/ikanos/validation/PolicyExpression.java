@@ -276,8 +276,22 @@ public final class PolicyExpression {
         }
 
         private static boolean isNameChar(char c, boolean first) {
-            return Character.isLetter(c) || c == '_' || c == '$'
-                    || !first && (Character.isDigit(c) || c == '-');
+            return isAsciiLetter(c) || c == '_' || c == '$'
+                    || !first && (isAsciiDigit(c) || c == '-');
+        }
+
+        // ASCII only, as the ruleset's twin of this parser reads the rule: a character Java and
+        // JavaScript classify differently would lint clean and fail the load, or the reverse
+        private static boolean isAsciiLetter(char c) {
+            return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+        }
+
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
+        }
+
+        private static boolean isSpace(char c) {
+            return c == ' ' || c == '\t' || c == '\r' || c == '\n';
         }
 
         private Segment bracket() {
@@ -287,7 +301,7 @@ public final class PolicyExpression {
                 segment = new Segment(string(), 0);
             } else {
                 int start = position;
-                while (!atEnd() && Character.isDigit(text.charAt(position))) {
+                while (!atEnd() && isAsciiDigit(text.charAt(position))) {
                     position++;
                 }
                 if (position == start) {
@@ -335,7 +349,7 @@ public final class PolicyExpression {
             if (c == '-') {
                 position++;
             }
-            while (!atEnd() && (Character.isDigit(text.charAt(position))
+            while (!atEnd() && (isAsciiDigit(text.charAt(position))
                     || "+-.eE".indexOf(text.charAt(position)) >= 0)) {
                 position++;
             }
@@ -351,7 +365,8 @@ public final class PolicyExpression {
         }
 
         private boolean continuesWord(int at) {
-            return at < text.length() && (Character.isLetterOrDigit(text.charAt(at))
+            return at < text.length() && (isAsciiLetter(text.charAt(at))
+                    || isAsciiDigit(text.charAt(at))
                     || text.charAt(at) == '_');
         }
 
@@ -384,7 +399,7 @@ public final class PolicyExpression {
         }
 
         void skipSpaces() {
-            while (!atEnd() && Character.isWhitespace(text.charAt(position))) {
+            while (!atEnd() && isSpace(text.charAt(position))) {
                 position++;
             }
         }

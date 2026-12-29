@@ -113,6 +113,14 @@ class PolicyExpressionTest {
         assertNotNull(PolicyExpression.findError(rule));
     }
 
+    /** The ruleset reads the rule with ASCII classes: so does the load, or they would differ. */
+    @ParameterizedTest
+    @ValueSource(strings = {"$.allowed\u00a0== true", "$.items[\u0661] == 1",
+        "$.r\u00e9sultat == true", "$.level == \u0661"})
+    void parseShouldRefuseNonAsciiSpacesDigitsAndLetters(String rule) {
+        assertThrows(IllegalArgumentException.class, () -> PolicyExpression.parse(rule));
+    }
+
     @Test
     void findErrorShouldReturnNullForARule() {
         assertNull(PolicyExpression.findError("$.decision == 'permit' && $.level >= -2.5e1"));

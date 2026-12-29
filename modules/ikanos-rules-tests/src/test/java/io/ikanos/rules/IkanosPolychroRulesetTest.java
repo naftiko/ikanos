@@ -945,6 +945,13 @@ public class IkanosPolychroRulesetTest {
             "The 'allow' of the 'policy' on tool 'read-record' does not parse"), result.output());
     }
 
+    @Test
+    public void policyRuleShouldFireOnANonAsciiSpaceAsTheLoadDoes() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-archive' does not parse"), result.output());
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Anonymous access (#1291)
     // ────────────────────────────────────────────────────────────────

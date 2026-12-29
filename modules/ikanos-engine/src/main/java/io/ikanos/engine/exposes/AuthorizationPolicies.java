@@ -62,7 +62,10 @@ public final class AuthorizationPolicies {
 
     /**
      * Runs work for a call whose policy already allowed it, such as the task of an MCP tool
-     * whose policy decided before the task was created: the tool does not ask again.
+     * whose policy decided before the task was created: its first run does not ask again. A
+     * task that runs again, answered with {@code tasks/update} or resumed at startup, asks
+     * again, with the claims it runs with (none on a resume, so a policy that reads a claim
+     * refuses it).
      */
     public static <T> T runAllowed(Supplier<T> work) {
         Boolean previous = ALLOWED.get();

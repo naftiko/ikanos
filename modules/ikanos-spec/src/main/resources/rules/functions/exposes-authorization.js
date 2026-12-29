@@ -168,7 +168,7 @@ function policyRuleError(text) {
   };
   const atEnd = () => position >= text.length;
   const skipSpaces = () => {
-    while (!atEnd() && /\s/.test(text[position])) {
+    while (!atEnd() && /[ \t\r\n]/.test(text[position])) {
       position++;
     }
   };
@@ -198,7 +198,7 @@ function policyRuleError(text) {
   };
   const name = () => {
     const start = position;
-    while (!atEnd() && (/[\p{L}_$]/u.test(text[position])
+    while (!atEnd() && (/[A-Za-z_$]/.test(text[position])
         || (position > start && /[0-9-]/.test(text[position])))) {
       position++;
     }
@@ -223,7 +223,7 @@ function policyRuleError(text) {
       fail("missing ']'");
     }
   };
-  const continuesWord = (at) => at < text.length && /[\p{L}\p{N}_]/u.test(text[at]);
+  const continuesWord = (at) => at < text.length && /[A-Za-z0-9_]/.test(text[at]);
   const literal = () => {
     skipSpaces();
     if (atEnd()) {

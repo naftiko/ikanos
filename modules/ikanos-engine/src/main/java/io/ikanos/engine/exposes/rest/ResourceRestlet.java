@@ -80,6 +80,8 @@ import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.Representation;
 import io.ikanos.spec.util.IkanosMappers;
@@ -293,12 +295,7 @@ public class ResourceRestlet extends Restlet {
 
                 // A policy that reads the request decides now, before the operation's 'with'
                 // and any other upstream call (#1068)
-                AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
-                        AuthorizationPolicies.of(requirement), inputParameters, stepExecutor,
-                        "REST operation '" + serverOp.getMethod() + " "
-                                + getResourceSpec().getPath() + "'");
-                if (!decision.allowed()) {
-                    refuse(response, decision);
+                if (!allowedByPolicy(requirement, serverOp, inputParameters, response)) {
                     return true;
                 }
 
@@ -963,10 +960,24 @@ public class ResourceRestlet extends Restlet {
     }
 
     /**
-     * Prepare a client request context based on a forward specification. This is used for direct
-     * calls to the resource that should be forwarded to a target endpoint without going through the
-     * operation steps.
+     * Asks the policy of an operation's call, if its requirement has one (#1068), with the
+     * operation's inputs and the caller's claims: the first request, and each request that
+     * answers a round of input requests, which runs the operation again.
+     *
+     * @return whether the call may go through; when not, the response is the refusal
      */
+    boolean allowedByPolicy(AuthorizationSpec requirement, RestServerOperationSpec operation,
+            Map<String, Object> inputs, Response response) {
+        AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
+                AuthorizationPolicies.of(requirement), inputs, stepExecutor,
+                "REST operation '" + operation.getMethod() + " " + getResourceSpec().getPath()
+                        + "'");
+        if (!decision.allowed()) {
+            refuse(response, decision);
+        }
+        return decision.allowed();
+    }
+
     /**
      * Asks the policy of a forwarded call, if its requirement has one (#1068). A forward reads no
      * declared input, and its body goes upstream unread: the policy reads the variables of the
@@ -980,7 +991,7 @@ public class ResourceRestlet extends Restlet {
             return true;
         }
         Map<String, Object> inputs = new HashMap<>();
-        java.util.regex.Matcher variables = PATH_VARIABLE.matcher(getResourceSpec().getPath());
+        Matcher variables = PATH_VARIABLE.matcher(getResourceSpec().getPath());
         while (variables.find()) {
             Object value = request.getAttributes().get(variables.group(1));
             if (value instanceof String text) {
@@ -998,8 +1009,8 @@ public class ResourceRestlet extends Restlet {
     }
 
     /** A {@code {{name}}} variable of a resource path. */
-    private static final java.util.regex.Pattern PATH_VARIABLE =
-            java.util.regex.Pattern.compile("\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*}}");
+    private static final Pattern PATH_VARIABLE =
+            Pattern.compile("\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*}}");
 
     /**
      * Refuses a call its policy did not allow (#1068): a plain {@code 403}, without the
@@ -1011,6 +1022,11 @@ public class ResourceRestlet extends Restlet {
         response.setEntity(decision.message(), MediaType.TEXT_PLAIN);
     }
 
+    /**
+     * Prepare a client request context based on a forward specification. This is used for direct
+     * calls to the resource that should be forwarded to a target endpoint without going through the
+     * operation steps.
+     */
     boolean handleFromForwardSpec(Request request, Response response) {
         for (ClientAdapter adapter : getCapability().getClientAdapters()) {
             if (adapter instanceof HttpClientAdapter) {

@@ -3,6 +3,7 @@
 # - resource 'records': the policy calls an operation the consumed adapter does not declare.
 # - operation 'archive.get-archived': the policy calls a namespace no consumed adapter declares.
 # - tool 'read-record': the policy's `allow` is a bare path, which does not parse.
+# - tool 'read-archive': the policy's `allow` holds a no-break space, which the load refuses too.
 ikanos: "1.0.0-beta12"
 
 info:
@@ -86,4 +87,12 @@ capability:
             policy:
               call: "entitlements.can-read"
               allow: "$.allowed"
+          ref: "records.read-record"
+        read-archive:
+          description: "Reads an archived record."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              allow: "$.allowed\u00a0== true"
           ref: "records.read-record"

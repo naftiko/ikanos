@@ -25,6 +25,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -61,7 +62,9 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>The adapter requires {@code tools:read}. Its {@code order-status} tool requires
  * {@code tools:execute} and the {@code editor} or {@code admin} role instead; {@code ping} keeps
- * the adapter's requirement. Both are read-only, so deferred mode makes them searchable.</p>
+ * the adapter's requirement. Both are read-only, so deferred mode makes them searchable.
+ * {@code annotate-record} also asks an {@code authorization.policy} (#1068), which allows only
+ * alice: through {@code call-tool}, its refusal is a tool error for that call only.</p>
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class McpToolSearchAuthorizationIntegrationTest {
@@ -71,6 +74,7 @@ class McpToolSearchAuthorizationIntegrationTest {
     private static int authorizationServerPort;
     private static McpServerAdapter adapter;
     private static String baseUrl;
+    private static final List<String> decisions = new CopyOnWriteArrayList<>();
 
     @BeforeAll
     void start() throws Exception {
@@ -94,6 +98,11 @@ class McpToolSearchAuthorizationIntegrationTest {
                     response.setEntity(metadataJson, MediaType.APPLICATION_JSON);
                 } else if ("/jwks".equals(path)) {
                     response.setEntity(jwks, MediaType.APPLICATION_JSON);
+                } else if ("/decide".equals(path)) {
+                    String user = request.getResourceRef().getQueryAsForm().getFirstValue("user");
+                    decisions.add(user);
+                    response.setEntity("{\"allowed\":" + "alice".equals(user) + "}",
+                            MediaType.APPLICATION_JSON);
                 } else {
                     response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
                 }
@@ -143,8 +152,32 @@ class McpToolSearchAuthorizationIntegrationTest {
                           outputParameters:
                             - type: "string"
                               value: "pong"
-                  consumes: []
-                """.formatted(VersionHelper.getSchemaVersion(), port, issuer, port);
+                        - name: "annotate-record"
+                          description: "Annotates record 42"
+                          hints:
+                            readOnly: true
+                          authorization:
+                            scopes: ["tools:read"]
+                            policy:
+                              call: "entitlements.can-annotate"
+                              with:
+                                user: "{{auth.claims.sub}}"
+                              allow: "$.allowed == true"
+                          outputParameters:
+                            - type: "string"
+                              value: "annotated"
+                  consumes:
+                    - type: "http"
+                      namespace: "entitlements"
+                      baseUri: "%s"
+                      resources:
+                        decision:
+                          path: "/decide"
+                          queryParameters: [user]
+                          operations:
+                            can-annotate:
+                              method: "GET"
+                """.formatted(VersionHelper.getSchemaVersion(), port, issuer, port, issuer);
         adapter = McpTestServer.adapterOf(new Capability(
                 IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class)));
         adapter.start();
@@ -267,6 +300,41 @@ class McpToolSearchAuthorizationIntegrationTest {
         HttpResponse<String> response = callDirectly("order-status", token);
 
         assertEquals(403, response.statusCode(), response.body());
+    }
+
+    @Test
+    void callToolShouldTurnAPolicyRefusalIntoAToolErrorForThatCallOnly() throws Exception {
+        decisions.clear();
+        String token = token(new JWTClaimsSet.Builder().subject("mallory")
+                .claim("scope", "tools:read"));
+
+        HttpResponse<String> response = callThroughCallTool(List.of("ping", "annotate-record"),
+                token);
+
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode results = JSON.readTree(response.body()).path("result")
+                .path("structuredContent").path("results");
+        assertTrue(results.get(0).path("result").toString().contains("pong"),
+                results.toString());
+        JsonNode refused = results.get(1).path("result");
+        assertTrue(refused.path("isError").asBoolean(), refused.toString());
+        assertTrue(refused.toString().contains("Forbidden"), refused.toString());
+        assertFalse(refused.toString().contains("annotated"), refused.toString());
+        assertEquals(List.of("mallory"), decisions);
+    }
+
+    @Test
+    void callToolShouldRunAToolItsPolicyAllows() throws Exception {
+        String token = token(new JWTClaimsSet.Builder().subject("alice")
+                .claim("scope", "tools:read"));
+
+        HttpResponse<String> response = callThroughCallTool(List.of("annotate-record"), token);
+
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode result = JSON.readTree(response.body()).path("result")
+                .path("structuredContent").path("results").get(0).path("result");
+        assertFalse(result.path("isError").asBoolean(), result.toString());
+        assertTrue(result.toString().contains("annotated"), result.toString());
     }
 
     private static String requiredScopes(JsonNode tools, String name) {

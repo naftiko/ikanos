@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -60,6 +61,8 @@ public class RestAuthorizationPolicyIntegrationTest {
     private static String issuer;
 
     private final List<String> upstreamCalls = new CopyOnWriteArrayList<>();
+    /** Once set, the entitlements service refuses everyone, as when a grant is withdrawn. */
+    private final AtomicBoolean revoked = new AtomicBoolean();
     private final HttpClient client =
             HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
     private HttpServer upstream;
@@ -96,7 +99,7 @@ public class RestAuthorizationPolicyIntegrationTest {
                 respond(exchange, 200, "allowed");
             } else {
                 // alice may use record 42 and report.pdf, nothing else
-                boolean allowed = query.contains("user=alice")
+                boolean allowed = !revoked.get() && query.contains("user=alice")
                         && (query.contains("record=42") || query.contains("record=report.pdf"));
                 respond(exchange, 200, "{\"allowed\":" + allowed + ",\"reason\":\"secret-rule\"}");
             }
@@ -157,6 +160,39 @@ public class RestAuthorizationPolicyIntegrationTest {
                               allow: "$.allowed == true"
                           forward:
                             targetNamespace: "up"
+                        approvals:
+                          path: "/approvals"
+                          operations:
+                            approve:
+                              method: "POST"
+                              authorization:
+                                scopes: ["records.read"]
+                                policy:
+                                  call: "entitlements.can-use"
+                                  with:
+                                    user: "{{auth.claims.sub}}"
+                                    record: "42"
+                                  allow: "$.allowed == true"
+                              ref: "review.confirm"
+                  aggregates:
+                    - namespace: "review"
+                      flows:
+                        confirm:
+                          description: "Ask the caller to confirm."
+                          steps:
+                            - name: "confirm"
+                              type: "elicit"
+                              message: "Confirm?"
+                              fields:
+                                confirmed:
+                                  type: "boolean"
+                                  description: "Whether it is confirmed"
+                          mappings:
+                            - target: "confirmed"
+                              value: "$.confirm.confirmed"
+                          outputParameters:
+                            confirmed:
+                              type: "boolean"
                   consumes:
                     - type: "http"
                       namespace: "up"
@@ -287,6 +323,24 @@ public class RestAuthorizationPolicyIntegrationTest {
         assertEquals(List.of("decide user=alice&record=payroll.pdf"), upstreamCalls);
     }
 
+    @Test
+    public void answerToAnInputRequestShouldBeRefusedWhenThePolicyNoLongerAllows()
+            throws Exception {
+        HttpResponse<String> asked = send("POST", "/approvals", reader("alice"));
+        assertEquals(202, asked.statusCode(), asked.body());
+        String handle = URI.create(asked.headers().firstValue("Location").orElseThrow())
+                .getPath();
+        revoked.set(true);
+
+        HttpResponse<String> refused = send("POST", handle, reader("alice"),
+                "{\"inputResponses\":{\"steps/confirm\":{\"action\":\"accept\","
+                        + "\"content\":{\"confirmed\":true}}}}");
+
+        assertEquals(403, refused.statusCode(), refused.body());
+        assertEquals(List.of("decide user=alice&record=42", "decide user=alice&record=42"),
+                upstreamCalls);
+    }
+
     private String reader(String subject) throws Exception {
         return token(new JWTClaimsSet.Builder().subject(subject).claim("scope", "records.read"));
     }
@@ -303,12 +357,21 @@ public class RestAuthorizationPolicyIntegrationTest {
     }
 
     private HttpResponse<String> send(String method, String path, String token) throws Exception {
-        HttpRequest request = HttpRequest
+        return send(method, path, token, null);
+    }
+
+    private HttpResponse<String> send(String method, String path, String token, String json)
+            throws Exception {
+        HttpRequest.Builder request = HttpRequest
                 .newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                .header("Authorization", "Bearer " + token)
-                .method(method, HttpRequest.BodyPublishers.noBody())
-                .build();
-        return client.send(request, HttpResponse.BodyHandlers.ofString());
+                .header("Authorization", "Bearer " + token);
+        if (json == null) {
+            request.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            request.header("Content-Type", "application/json")
+                    .method(method, HttpRequest.BodyPublishers.ofString(json));
+        }
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static void respond(HttpExchange exchange, int status, String text)

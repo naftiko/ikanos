@@ -46,6 +46,7 @@ import io.ikanos.engine.exposes.mcp.InputRequests;
 import io.ikanos.engine.exposes.mcp.McpRequestState;
 import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.core.JacksonException;
@@ -198,8 +199,9 @@ public final class RestInputRequests {
         }
         // Each round needs the operation's scopes or claims, as its first one did: a token of
         // the same subject that lost them may not answer, replay or cancel it (#999)
-        if (!AccessControl.enforce(AccessControl.effective(restlet.getServerSpec(),
-                restlet.getResourceSpec(), operation), request, response)) {
+        AuthorizationSpec requirement = AccessControl.effective(restlet.getServerSpec(),
+                restlet.getResourceSpec(), operation);
+        if (!AccessControl.enforce(requirement, request, response)) {
             return;
         }
         Method method = request.getMethod();
@@ -222,6 +224,10 @@ public final class RestInputRequests {
             Map<String, Object> parameters =
                     MAPPER.convertValue(bound.path("parameters"), Map.class);
             CallerClaims.putInto(parameters, CallerClaims.of(request));
+            // An answer runs the operation again: its policy decides again, as its scopes did
+            if (!restlet.allowedByPolicy(requirement, operation, parameters, response)) {
+                return;
+            }
             replay(restlet, operation, parameters, answers, state.carried().deepCopy(), principal,
                     (ObjectNode) bound, response);
             return;
@@ -271,6 +277,9 @@ public final class RestInputRequests {
                 .map(arguments -> (Map<String, Object>) MAPPER.convertValue(arguments, Map.class))
                 .orElseGet(LinkedHashMap::new);
         CallerClaims.putInto(parameters, CallerClaims.of(request));
+        if (!restlet.allowedByPolicy(requirement, operation, parameters, response)) {
+            return;
+        }
         InlineRounds.Round round;
         try {
             round = inline.run(entry(restlet, operation), principal, null, id, state.round(),
