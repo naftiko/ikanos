@@ -194,6 +194,55 @@ public class SchedulesCommandTest {
     }
 
     @Test
+    void listShouldFailWhenASuccessAnswerIsNotTheControlPorts() {
+        // Another server at this address, which answers 200 to any path
+        answer("/", 200, "<html><body>Welcome</body></html>");
+
+        int exitCode = schedules("list");
+
+        assertEquals(1, exitCode);
+        assertEquals("", outCapture.toString());
+        assertTrue(errCapture.toString().contains("/events/schedules did not answer as the"
+                + " control port of Ikanos does"), errCapture.toString());
+    }
+
+    @Test
+    void pauseShouldFailWhenASuccessAnswerIsNotTheControlPorts() {
+        answer("/", 200, "{\"ok\":true}");
+
+        int exitCode = schedules("pause", FLOW);
+
+        assertEquals(1, exitCode);
+        assertEquals("", outCapture.toString());
+        assertTrue(errCapture.toString().contains("/events/schedules/" + FLOW
+                + "/pause did not answer as the control port of Ikanos does"),
+                errCapture.toString());
+    }
+
+    @Test
+    void runShouldFailWhenASuccessAnswerIsNotTheControlPorts() {
+        answer("/", 200, "");
+
+        int exitCode = schedules("run", FLOW);
+
+        assertEquals(1, exitCode);
+        assertEquals("", outCapture.toString());
+        assertTrue(errCapture.toString().contains("/run did not answer as the control port of"
+                + " Ikanos does"), errCapture.toString());
+    }
+
+    @Test
+    void pauseShouldReportAnUnexpectedStatusWithThePathThatWasAsked() {
+        answer("/events/schedules/" + FLOW + "/pause", 500, "{\"error\":\"boom\"}");
+
+        int exitCode = schedules("pause", FLOW);
+
+        assertEquals(1, exitCode);
+        assertTrue(errCapture.toString().contains("/events/schedules/" + FLOW
+                + "/pause returned HTTP 500: boom"), errCapture.toString());
+    }
+
+    @Test
     void listShouldReturnOneWhenUnreachable() {
         int exitCode = new CommandLine(new Cli()).execute("schedules", "list", "--port", "1");
 

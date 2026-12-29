@@ -48,10 +48,13 @@ public class SchedulesListCommand implements Callable<Integer> {
             throws ControlPortClient.ControlPortUnreachableException {
         ControlPortClient.ControlPortResponse response = client.get(SchedulesCommand.PATH);
         if (response.statusCode() != 200) {
-            return SchedulesCommand.printRefusal(response, null);
+            return SchedulesCommand.printRefusal(response, SchedulesCommand.PATH, null);
         }
         JsonNode schedules = SchedulesCommand.json(response.body()).path("schedules");
-        if (!schedules.isArray() || schedules.isEmpty()) {
+        if (!schedules.isArray()) {
+            return SchedulesCommand.printUnexpected(SchedulesCommand.PATH);
+        }
+        if (schedules.isEmpty()) {
             System.out.println("No schedules found.");
             return 0;
         }

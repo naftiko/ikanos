@@ -87,12 +87,16 @@ public class SchedulesCommand implements Runnable {
      */
     static int pauseOrResume(ControlPortClient client, String flow, String action)
             throws ControlPortClient.ControlPortUnreachableException {
-        ControlPortClient.ControlPortResponse response = client.post(actionPath(flow, action));
+        String path = actionPath(flow, action);
+        ControlPortClient.ControlPortResponse response = client.post(path);
         if (response.statusCode() != 200) {
-            return printRefusal(response, flow);
+            return printRefusal(response, path, flow);
         }
         JsonNode schedule = json(response.body());
-        boolean paused = schedule.path("paused").asBoolean("pause".equals(action));
+        if (!schedule.path("paused").isBoolean()) {
+            return printUnexpected(path);
+        }
+        boolean paused = schedule.path("paused").asBoolean();
         String next = schedule.path("next").asString("");
         System.out.println("Schedule of " + schedule.path("flow").asString(flow) + ": "
                 + (paused ? "PAUSED" : "ACTIVE") + (next.isEmpty() ? "" : ", next at " + next));
@@ -103,10 +107,12 @@ public class SchedulesCommand implements Runnable {
      * Prints why the control port did not do what was asked: no schedule on this capability or
      * this flow, a control port that requires a credential, a store that cannot record now.
      *
+     * @param path the path that was asked
      * @param flow the flow the command names, or {@code null} for the list
      * @return the exit code, 1
      */
-    static int printRefusal(ControlPortClient.ControlPortResponse response, String flow) {
+    static int printRefusal(ControlPortClient.ControlPortResponse response, String path,
+            String flow) {
         int code = response.statusCode();
         String error = json(response.body()).path("error").asString("");
         if (code == 404 && error.isEmpty()) {
@@ -130,9 +136,22 @@ public class SchedulesCommand implements Runnable {
                     ? "The control port cannot record this now (HTTP 503)" : error));
             System.err.println("Hint: The capability's store may be unavailable; try again.");
         } else {
-            System.err.println("Error: " + PATH + " returned HTTP " + code
+            System.err.println("Error: " + path + " returned HTTP " + code
                     + (error.isEmpty() ? "" : ": " + error));
         }
+        return 1;
+    }
+
+    /**
+     * Prints that a success answer is not the one the control port of Ikanos gives, as when the
+     * address is another server's: nothing is reported as done.
+     *
+     * @return the exit code, 1
+     */
+    static int printUnexpected(String path) {
+        System.err.println("Error: " + path + " did not answer as the control port of Ikanos"
+                + " does.");
+        System.err.println("Hint: Check --address and --port.");
         return 1;
     }
 

@@ -45,9 +45,12 @@ public class SchedulesRunCommand implements Callable<Integer> {
 
     private int run(ControlPortClient client)
             throws ControlPortClient.ControlPortUnreachableException {
-        ControlPortClient.ControlPortResponse response =
-                client.post(SchedulesCommand.actionPath(flow, "run"));
+        String path = SchedulesCommand.actionPath(flow, "run");
+        ControlPortClient.ControlPortResponse response = client.post(path);
         JsonNode answer = SchedulesCommand.json(response.body());
+        if (response.statusCode() / 100 == 2 && !answer.path("started").asBoolean(false)) {
+            return SchedulesCommand.printUnexpected(path);
+        }
         if (response.statusCode() == 202) {
             System.out.println("Started " + answer.path("flow").asString(flow) + " (event "
                     + answer.path("eventId").asString("unknown") + ")");
@@ -58,7 +61,7 @@ public class SchedulesRunCommand implements Callable<Integer> {
                     + " was not started: " + reason(answer.path("reason").asString("")));
             return 1;
         }
-        return SchedulesCommand.printRefusal(response, flow);
+        return SchedulesCommand.printRefusal(response, path, flow);
     }
 
     /** What a reason the control port gives means to an operator. */

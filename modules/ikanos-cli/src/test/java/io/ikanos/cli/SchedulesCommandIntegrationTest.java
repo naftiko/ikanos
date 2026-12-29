@@ -233,12 +233,13 @@ public class SchedulesCommandIntegrationTest {
     void runShouldStartTheFlowNowAndTheListShouldShowItsLastFiring() throws Exception {
         assertEquals(0, schedules("run", FLOW), err);
 
-        assertTrue(out.startsWith("Started " + FLOW + " (event " + FLOW + "@"), out);
+        String ran = out.strip();
+        assertTrue(ran.startsWith("Started " + FLOW + " (event " + FLOW + "@"), ran);
         await(() -> reconciled.size() == 1, "the run reaching the ledger");
         List<String> cells = listed();
         assertEquals("started", cells.get(4));
-        // Its scheduled time is the time it was asked for
-        assertTrue(out.contains(cells.get(3)) && !"-".equals(cells.get(3)), out);
+        // Its scheduled time is the time it was asked for, which the event's ID ends with
+        assertEquals("Started " + FLOW + " (event " + FLOW + "@" + cells.get(3) + ")", ran);
     }
 
     @Test
