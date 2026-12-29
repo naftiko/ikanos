@@ -161,6 +161,19 @@ class SqlResponseSelectionIntegrationTest {
                           outputParameters:
                             - type: object
                               mapping: $.rows[0]
+                        apply-command-raw:
+                          description: Applies a command, passing its result through.
+                          inputParameters:
+                            command: { type: string, description: The command }
+                          call: rules.apply-command
+                          with:
+                            command: "{{command}}"
+                        queued:
+                          description: A mock that queues.
+                          outputParameters:
+                            state:
+                              type: string
+                              value: queued
                   exposes:
                     - type: rest
                       address: localhost
@@ -312,6 +325,121 @@ class SqlResponseSelectionIntegrationTest {
                                         errors:
                                           type: array
                                           mapping: $.errors
+                        raw-step-command:
+                          path: /raw-step-commands/{command}
+                          description: Applies a command through a step, mapping nothing.
+                          operations:
+                            apply-command:
+                              method: POST
+                              inputParameters:
+                                command: { in: path, type: string, description: The command }
+                              steps:
+                                - name: apply
+                                  type: call
+                                  what: rules.apply-command
+                                  with:
+                                    command: "{{command}}"
+                              responses:
+                                "200":
+                                  description: Command applied
+                                "422":
+                                  description: A rule refused the command
+                                  when: "outcome.apply == 'success' && apply.rows[0].ok == false"
+                                  outputParameters:
+                                    errors: { type: array }
+                                  mappings:
+                                    - target: errors
+                                      value: $.apply.rows[0].errors
+                        raw-flow-command:
+                          path: /raw-flow-commands/{command}
+                          description: Applies a command through a flow that passes it through.
+                          operations:
+                            apply-command:
+                              method: POST
+                              ref: commands.apply-command-raw
+                              outputParameters:
+                                - type: object
+                                  mapping: $.rows[0]
+                              responses:
+                                "422":
+                                  description: A rule refused the command
+                                  when: "output.ok == false"
+                                  outputParameters:
+                                    - type: object
+                                      properties:
+                                        errors:
+                                          type: array
+                                          mapping: $.rows[0].errors
+                        queue:
+                          path: /queue
+                          description: Queues, through a mock flow.
+                          operations:
+                            queue:
+                              method: POST
+                              ref: commands.queued
+                              responses:
+                                "202":
+                                  description: Queued
+                                  when: "output.state == 'queued'"
+                        call-mock:
+                          path: /call-mock
+                          description: A call no consumed adapter serves, answered by its mock.
+                          operations:
+                            queue:
+                              method: POST
+                              call: nowhere.queue
+                              outputParameters:
+                                - type: object
+                                  properties:
+                                    state:
+                                      type: string
+                                      value: queued
+                              responses:
+                                "202":
+                                  description: Queued
+                                  when: "output.value.state == 'queued'"
+                        steps-mock:
+                          path: /steps-mock
+                          description: Steps that all skip, answered by the mock outputs.
+                          operations:
+                            apply:
+                              method: POST
+                              inputParameters:
+                                run: { in: query, type: string, description: Run the step }
+                              steps:
+                                - name: apply
+                                  type: call
+                                  what: rules.apply-command
+                                  onlyIf: run
+                                  with:
+                                    command: ship
+                              outputParameters:
+                                state:
+                                  type: string
+                                  value: dry-run
+                              responses:
+                                "202":
+                                  description: Nothing ran
+                                  when: "output.state == 'dry-run'"
+                        mock-create:
+                          path: /mock-creates
+                          description: A mock that creates.
+                          operations:
+                            create:
+                              method: POST
+                              outputParameters:
+                                id:
+                                  type: string
+                                  value: c9
+                                href:
+                                  type: string
+                                  value: /commands/c9
+                              responses:
+                                "201":
+                                  description: Created
+                                  headers:
+                                    Location:
+                                      mapping: $.href
                         state:
                           path: /states/{state}
                           description: Creates a command, unless the rules are reloading.
@@ -518,6 +646,71 @@ class SqlResponseSelectionIntegrationTest {
         } finally {
             TelemetryBootstrap.reset();
         }
+    }
+
+    @Test
+    void stepsModeWithoutMappingsShouldSelectFromTheStepOutputsAndOutcomes() throws Exception {
+        HttpResponse<String> refused = send("POST", "/raw-step-commands/refuse");
+        assertEquals(422, refused.statusCode(), refused.body());
+        assertEquals("unknown sku",
+                JSON.readTree(refused.body()).get("errors").get(1).asString(), refused.body());
+
+        HttpResponse<String> accepted = send("POST", "/raw-step-commands/ship");
+        assertEquals(200, accepted.statusCode(), accepted.body());
+        assertEquals("applied ship", JSON.readTree(accepted.body()).get("rows").get(0)
+                .get("result").asString(), accepted.body());
+    }
+
+    @Test
+    void refModeThroughAPassThroughFlowShouldSelectFromTheOperationOutput() throws Exception {
+        HttpResponse<String> refused = send("POST", "/raw-flow-commands/refuse");
+        assertEquals(422, refused.statusCode(), refused.body());
+        JsonNode body = JSON.readTree(refused.body());
+        assertEquals("quantity must be positive", body.get("errors").get(0).asString(),
+                refused.body());
+        assertFalse(body.has("ok"), refused.body());
+
+        HttpResponse<String> accepted = send("POST", "/raw-flow-commands/ship");
+        assertEquals(200, accepted.statusCode(), accepted.body());
+        assertEquals("applied ship", JSON.readTree(accepted.body()).get("result").asString(),
+                accepted.body());
+    }
+
+    @Test
+    void aMockFlowShouldSelectFromItsOutput() throws Exception {
+        HttpResponse<String> queued = send("POST", "/queue");
+
+        assertEquals(202, queued.statusCode(), queued.body());
+        assertEquals("queued", JSON.readTree(queued.body()).get("state").asString(),
+                queued.body());
+    }
+
+    @Test
+    void theCallModeMockShouldSelectFromItsOutput() throws Exception {
+        HttpResponse<String> queued = send("POST", "/call-mock");
+
+        // The mock of an unnamed output answers it under "value", as it does without selection
+        assertEquals(202, queued.statusCode(), queued.body());
+        assertEquals("queued", JSON.readTree(queued.body()).path("value").path("state")
+                .asString(), queued.body());
+    }
+
+    @Test
+    void stepsThatAllSkipShouldSelectFromTheMockOutput() throws Exception {
+        HttpResponse<String> dryRun = send("POST", "/steps-mock");
+
+        assertEquals(202, dryRun.statusCode(), dryRun.body());
+        assertEquals("dry-run", JSON.readTree(dryRun.body()).get("state").asString(),
+                dryRun.body());
+    }
+
+    @Test
+    void aMockOperationShouldSetLocationFromAMappingOfItsOutput() throws Exception {
+        HttpResponse<String> created = send("POST", "/mock-creates");
+
+        assertEquals(201, created.statusCode(), created.body());
+        assertEquals(Optional.of("/commands/c9"), created.headers().firstValue("Location"));
+        assertEquals("c9", JSON.readTree(created.body()).get("id").asString(), created.body());
     }
 
     private static String encode(String value) {
