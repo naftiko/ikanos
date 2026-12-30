@@ -1068,6 +1068,12 @@ class AgentSchedulesTest {
         narrowed.fireDue();
 
         assertTrue(stores.schedules().get(id).isPresent());
+        String bobs = create(BOB, "Q-2", "{\"everyMs\": 7200000}");
+        String alices = create(ALICE, "Q-3", "{\"everyMs\": 7200000}");
+        assertFalse(narrowed.cancel(alices, BOB, Set.of(), true));
+        assertTrue(narrowed.cancel(alices, ALICE, Set.of(), false),
+                "Its owner still cancels it, from any adapter");
+        assertTrue(narrowed.cancelByOperator(bobs));
         clock.plus(AgentSchedules.PURGE_AFTER.plus(Duration.ofMinutes(1)));
         assertEquals(1, narrowed.purge());
     }

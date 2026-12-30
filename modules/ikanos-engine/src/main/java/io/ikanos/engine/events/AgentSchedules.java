@@ -654,12 +654,15 @@ public final class AgentSchedules {
         if (schedule == null || (!all && !own)) {
             return false;
         }
-        if (!known(flows).contains(schedule.flow())) {
+        // One of the caller's own on a flow that takes schedules no more never runs again, and
+        // no adapter schedules that flow: it goes from any of them
+        boolean left = own && !targets.containsKey(schedule.flow());
+        if (!left && !known(flows).contains(schedule.flow())) {
             if (own) {
                 // Only its owner learns that it is there: it is not to be taken for cancelled
                 throw new RefusedException("This schedule is yours and still active, but it runs"
                         + " flow '" + schedule.flow() + "', which no scheduling tool of this"
-                        + " server runs: cancel it on the server that schedules that flow");
+                        + " server runs: cancel it where you created it, or ask an operator");
             }
             return false;
         }
@@ -741,14 +744,14 @@ public final class AgentSchedules {
     }
 
     /**
-     * Cancels a schedule as an operator asks.
+     * Cancels a schedule as an operator asks, one of a flow that takes schedules no more too.
      *
      * @return whether it was there
      */
     boolean cancelByOperator(String id) {
         StoredSchedule schedule = id == null || id.length() > 255 ? null
                 : store.get(id).orElse(null);
-        if (schedule == null || !targets.containsKey(schedule.flow()) || !store.delete(id)) {
+        if (schedule == null || !store.delete(id)) {
             return false;
         }
         audit("cancelled", schedule, "by=operator");
