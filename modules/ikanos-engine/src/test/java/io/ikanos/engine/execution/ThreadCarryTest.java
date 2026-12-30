@@ -16,15 +16,19 @@ package io.ikanos.engine.execution;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
+import com.jayway.jsonpath.JsonPath;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.validation.LinearRegex;
 
 /** The request state a track carries onto its own thread (#1169). */
 public class ThreadCarryTest {
@@ -65,5 +69,25 @@ public class ThreadCarryTest {
         assertFalse(OperationStepExecutor.keepsUpstreamErrorBodies());
         assertTrue(AggregateFlow.callChain().isEmpty());
         assertNull(MDC.get("trace_id"));
+    }
+
+    @Test
+    void runShouldChargeTheMatchesOfAnotherThreadToTheCapturedRegexBudget() throws Exception {
+        ThreadCarry carry;
+        // A budget smaller than one match of the pattern on the value below (#1462)
+        try (LinearRegex.Budget run = LinearRegex.budget(10)) {
+            carry = ThreadCarry.capture();
+        }
+        String value = "a".repeat(100);
+
+        ExecutionException failed;
+        try (ExecutorService other = Executors.newSingleThreadExecutor()) {
+            failed = assertThrows(ExecutionException.class, () -> other.submit(() -> carry.run(
+                    () -> JsonPath.parse(List.of(value)).read("$[?(@ =~ /a*/)]"))).get());
+            assertNull(other.submit(LinearRegex::current).get());
+        }
+
+        assertTrue(failed.getCause() instanceof LinearRegex.LimitException,
+                String.valueOf(failed.getCause()));
     }
 }
