@@ -53,6 +53,7 @@ import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.durable.store.JournalEntry;
 import io.ikanos.durable.store.Lease;
 import io.ikanos.durable.store.PayloadCodec;
+import io.ikanos.durable.store.SignalInbox;
 import io.ikanos.durable.store.StoreFeature;
 import io.ikanos.durable.store.Stores;
 
@@ -142,6 +143,14 @@ public final class JournaledRunner implements Runner {
     /** How long a lease lasts unless renewed. */
     public Duration leaseFor() {
         return leaseFor;
+    }
+
+    /**
+     * The inbox of this runner's store, for the entries the engine keeps under IDs of its own,
+     * which name no execution. An execution's updates go through {@link #deliver}.
+     */
+    public SignalInbox inbox() {
+        return stores.inbox();
     }
 
     /** Stops renewing leases; the runs still in progress lose theirs once they expire. */
