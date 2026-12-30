@@ -271,18 +271,7 @@ public class McpServerAdapter extends ServerAdapter {
 
         // Code mode: checked last, once every exclusion it reads is known (elicitation, tasks,
         // files, app-only tools)
-        this.codeMode = io.ikanos.engine.exposes.mcp.codemode.CodeMode.of(
-                new io.ikanos.engine.exposes.mcp.codemode.CodeMode.Endpoint(
-                        serverSpec.getNamespace(), serverSpec, List.copyOf(tools),
-                        toolHandler::toolSpec, serverSpec::resolveToolHints,
-                        name -> mayElicit(name) || isTaskTool(name) || takesFiles(name)
-                                || McpAppsMetadata.isAppOnly(toolHandler.toolSpec(name) != null
-                                        ? toolHandler.toolSpec(name).getUi() : null),
-                        this::requirementFor,
-                        (name, arguments) -> io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler
-                                .callTool(this, name, arguments),
-                        capability.getBindings() != null ? capability.getBindings() : Map.of(),
-                        ToolSearchProviders.find()),
+        this.codeMode = io.ikanos.engine.exposes.mcp.codemode.CodeMode.of(codeModeEndpoint(),
                 capability.getCodeModeFlag() != null ? capability.getCodeModeFlag()
                         : io.ikanos.engine.exposes.mcp.codemode.CodeModeFlag.of(List.of(),
                                 null));
@@ -292,6 +281,28 @@ public class McpServerAdapter extends ServerAdapter {
         } else {
             initHttpTransport(serverSpec);
         }
+    }
+
+    /**
+     * What this adapter offers code mode: its tools, their declarations and hints, the tools no
+     * flow may call (those that may ask for input, run as a task, take a file or are app-only),
+     * the authorization of each, and the front door a flow calls them through. Embedded code
+     * mode reads it too, for the tools of each adapter it exposes.
+     */
+    public io.ikanos.engine.exposes.mcp.codemode.CodeMode.Endpoint codeModeEndpoint() {
+        McpServerSpec serverSpec = getMcpServerSpec();
+        Map<String, Object> bindings = getCapability().getBindings();
+        return new io.ikanos.engine.exposes.mcp.codemode.CodeMode.Endpoint(
+                serverSpec.getNamespace(), serverSpec, List.copyOf(tools),
+                toolHandler::toolSpec, serverSpec::resolveToolHints,
+                name -> mayElicit(name) || isTaskTool(name) || takesFiles(name)
+                        || McpAppsMetadata.isAppOnly(toolHandler.toolSpec(name) != null
+                                ? toolHandler.toolSpec(name).getUi() : null),
+                this::requirementFor,
+                (name, arguments) -> io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler
+                        .callTool(this, name, arguments),
+                bindings != null ? bindings : Map.of(),
+                ToolSearchProviders.find());
     }
 
     /** @return code mode on this endpoint, or {@code null} when it does not declare it on */

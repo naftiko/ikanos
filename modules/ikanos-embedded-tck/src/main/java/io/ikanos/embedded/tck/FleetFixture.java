@@ -90,6 +90,7 @@ public final class FleetFixture implements AutoCloseable {
         upstream = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         upstream.createContext("/ships", exchange -> respond(exchange, 200, SHIPS_JSON));
         upstream.createContext("/inspections", exchange -> respond(exchange, 503, REGISTRY_ERROR));
+        upstream.createContext("/renames", exchange -> respond(exchange, 200, "{\"renamed\":true}"));
         upstream.start();
         viewDir = Files.createTempDirectory("fleet-view-");
         Files.writeString(viewDir.resolve("index.html"), "<html><body>Fleet</body></html>");

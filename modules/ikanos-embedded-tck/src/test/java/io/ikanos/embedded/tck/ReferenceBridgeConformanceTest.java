@@ -40,28 +40,37 @@ class ReferenceBridgeConformanceTest extends EmbeddedBridgeConformanceTest {
                 .exposeNamespaces(exposeNamespaces)
                 .toolNamePrefix(toolNamePrefix)
                 .build();
+        return over(catalog.tools());
+    }
+
+    @Override
+    protected EmbeddedBridge codeModeBridge(List<EmbeddedTool> tools) {
+        return over(tools);
+    }
+
+    private static EmbeddedBridge over(List<EmbeddedTool> tools) {
         return new EmbeddedBridge() {
 
             @Override
             public List<String> toolNames() {
-                return catalog.tools().stream().map(EmbeddedTool::exposedName).toList();
+                return tools.stream().map(EmbeddedTool::exposedName).toList();
             }
 
             @Override
             public String description(String exposedName) {
-                return catalog.tool(exposedName).orElseThrow().mcpTool().description();
+                return tool(exposedName).mcpTool().description();
             }
 
             @Override
             public ToolHints hints(String exposedName) {
-                return catalog.tool(exposedName).orElseThrow().hints();
+                return tool(exposedName).hints();
             }
 
             @Override
             public BridgeResult call(String exposedName, String jsonArguments) {
                 Map<String, Object> arguments = IkanosMappers.json().readValue(jsonArguments,
                         new TypeReference<Map<String, Object>>() {});
-                ToolOutcome outcome = catalog.tool(exposedName).orElseThrow().call(arguments);
+                ToolOutcome outcome = tool(exposedName).call(arguments);
                 return switch (outcome) {
                     case ToolOutcome.Success success ->
                         new BridgeResult.Text(text(success.result()));
@@ -69,6 +78,11 @@ class ReferenceBridgeConformanceTest extends EmbeddedBridgeConformanceTest {
                         new BridgeResult.VisibleError(text(error.result()));
                     case ToolOutcome.Failure failure -> new BridgeResult.Failure(failure.message());
                 };
+            }
+
+            private EmbeddedTool tool(String exposedName) {
+                return tools.stream().filter(t -> t.exposedName().equals(exposedName)).findFirst()
+                        .orElseThrow();
             }
         };
     }
