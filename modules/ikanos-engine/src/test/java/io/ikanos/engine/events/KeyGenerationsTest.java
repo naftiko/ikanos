@@ -50,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import io.ikanos.durable.ExecutionId;
@@ -247,6 +248,11 @@ class KeyGenerationsTest {
         assertEquals(4, generations(stores));
     }
 
+    @Test
+    void theNumbersShouldSortBeforeTheBuffersTheGaugesList() {
+        assertTrue(KeyGenerations.PREFIX.compareTo(StatefulTriggers.BUFFER_PREFIX) < 0);
+    }
+
     // Crashes
 
     @ParameterizedTest
@@ -359,6 +365,70 @@ class KeyGenerationsTest {
         assertTrue(stores.index().find(id(8)).isPresent());
         assertEquals(1, generations(stores));
         assertFalse(executions.start(trigger, event("repeat"), false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3, 7})
+    void aNumberLostBeforeARemovalShouldNotStartTheKeyAgain(int lost) {
+        Stores stores = MemoryStoreProvider.openStores(clock);
+        startTimes(replica(stores, "a"), lost - 1);
+        TriggeredExecutions crashing = replica(watchInbox(stores, method -> {
+            // The number of the generation itself, not the one of the generation before it
+            if (method.equals("deliver") && stores.index().find(id(lost)).isPresent()) {
+                throw new Killed();
+            }
+        }, null), "a");
+        assertThrows(Killed.class, () -> crashing.start(trigger, event("lost"), false));
+        assertTrue(stores.index().find(id(lost)).isPresent());
+
+        TriggeredExecutions next = replica(stores, "a");
+        remove(1, lost - 1);
+        assertFalse(next.start(trigger, event("repeat"), false));
+        clock.advance(TTL);
+        assertTrue(next.start(trigger, event("next"), false));
+        assertTrue(stores.index().find(id(lost + 1)).isPresent());
+        assertEquals(2, generations(stores));
+    }
+
+    @Test
+    void aStartShouldWaitForTheNumberOfTheGenerationBeforeIt() {
+        Stores stores = MemoryStoreProvider.openStores(clock);
+        startTimes(replica(stores, "a"), 1);
+        TriggeredExecutions refused = replica(watchInbox(stores, method -> {
+            if (method.equals("deliver")) {
+                throw new IllegalStateException("unreachable");
+            }
+        }, null), "a");
+        assertThrows(IllegalStateException.class,
+                () -> refused.start(trigger, event("e2"), false));
+        assertEquals(1, generations(stores));
+        assertTrue(replica(stores, "a").start(trigger, event("e2"), false));
+    }
+
+    // The event log
+
+    @Test
+    void anEventDroppedAsARepeatShouldStayOneWhenTheLogIsReadAgain() {
+        Stores stores = MemoryStoreProvider.openStores(clock);
+        TriggeredExecutions executions = replica(stores, "a");
+        Instant first = clock.instant();
+        assertTrue(executions.startLogged(trigger, event("e1"), first));
+        clock.advance(Duration.ofSeconds(50));
+        Instant second = clock.instant();
+        assertFalse(executions.startLogged(trigger, event("e2"), second));
+        clock.advance(Duration.ofSeconds(15));
+        Instant third = clock.instant();
+
+        // Read from the start by the next process, the key's first lifetime over
+        TriggeredExecutions next = replica(stores, "a");
+        assertFalse(next.startLogged(trigger, event("e1"), first));
+        assertFalse(next.startLogged(trigger, event("e2"), second));
+        assertEquals(1, generations(stores));
+        assertTrue(next.startLogged(trigger, event("e3"), third));
+        // And again, with a second generation
+        assertFalse(next.startLogged(trigger, event("e2"), second));
+        assertFalse(next.startLogged(trigger, event("e3"), third));
+        assertEquals(2, generations(stores));
     }
 
     @Test

@@ -1589,7 +1589,7 @@ public final class EventsRuntime {
                             case DROPPED -> {
                             }
                         }
-                    } else if (executions.start(trigger, event, true)) {
+                    } else if (executions.startLogged(trigger, event, logged.recordedAt())) {
                         started++;
                     } else {
                         repeated++;

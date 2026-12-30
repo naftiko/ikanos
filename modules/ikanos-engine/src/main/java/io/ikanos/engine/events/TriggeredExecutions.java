@@ -284,6 +284,20 @@ final class TriggeredExecutions {
      * @return whether an execution was started
      */
     boolean start(FlowTrigger trigger, EventEnvelope event, boolean checked) {
+        return start(trigger, event, checked, null);
+    }
+
+    /**
+     * Starts the trigger's flow for an event of the event log, as {@link #start} does, unless its
+     * key was kept when the event was recorded: the log is read again after a restart, and by
+     * each replica, and an event dropped as a repeat stays one however late it is read.
+     */
+    boolean startLogged(FlowTrigger trigger, EventEnvelope event, Instant recordedAt) {
+        return start(trigger, event, true, recordedAt);
+    }
+
+    private boolean start(FlowTrigger trigger, EventEnvelope event, boolean checked,
+            Instant recordedAt) {
         if (draining.get()) {
             throw new IllegalStateException("The capability is stopping: no execution starts");
         }
@@ -294,7 +308,7 @@ final class TriggeredExecutions {
         if (runner == null) {
             return startDirect(trigger, key, ttl, event, inputs, lane);
         }
-        return startRecorded(trigger, key, ttl, event, inputs, lane, List.of());
+        return startRecorded(trigger, key, ttl, event, inputs, lane, List.of(), recordedAt);
     }
 
     /**
@@ -341,6 +355,16 @@ final class TriggeredExecutions {
     private boolean startRecorded(FlowTrigger trigger, String key, Duration ttl,
             EventEnvelope event, Map<String, Object> inputs, String lane,
             List<String> collected) {
+        return startRecorded(trigger, key, ttl, event, inputs, lane, collected, null);
+    }
+
+    /**
+     * @param recordedAt when the event was recorded in the event log, the time at which its key
+     *        is looked at, or {@code null} for now
+     */
+    private boolean startRecorded(FlowTrigger trigger, String key, Duration ttl,
+            EventEnvelope event, Map<String, Object> inputs, String lane,
+            List<String> collected, Instant recordedAt) {
         ObjectNode input = MAPPER.createObjectNode();
         input.set(EVENT, event.toJson());
         input.set(INPUTS, MAPPER.valueToTree(inputs));
@@ -358,7 +382,8 @@ final class TriggeredExecutions {
             // repeat
             Optional<ExecutionRecord> recorded = runner.record(id);
             boolean complete = recorded.isPresent() && runner.input(id).isPresent();
-            if (complete && recorded.get().createdAt().plus(ttl).isAfter(clock.instant())) {
+            if (complete && recorded.get().createdAt().plus(ttl)
+                    .isAfter(recordedAt == null ? clock.instant() : recordedAt)) {
                 if (latest != UNREAD && generation > latest) {
                     // Its start stopped before its number was recorded
                     recordGeneration(trigger, base, generation);
@@ -374,6 +399,14 @@ final class TriggeredExecutions {
                 // it: an ID that started once is never started again
                 continue;
             }
+            if (generation - 1 > latest) {
+                // The one before started, and its number is not recorded: the first, or one whose
+                // process stopped. Recorded now, and failing the start when it cannot be, so the
+                // number is one behind at most, and the one before is never started again once
+                // retention removes it
+                latest = generation - 1;
+                generations.record(base, latest);
+            }
             boolean started;
             boolean busy = false;
             try {
@@ -386,8 +419,8 @@ final class TriggeredExecutions {
             }
             if (started) {
                 submitInLane(id, trigger, lane);
-                // Last, and never failing the start, which is recorded: a number left behind
-                // costs the next start a longer look
+                // Last, and never failing the start, which is recorded: the next one looks one
+                // further, and records it
                 recordGeneration(trigger, base, generation);
                 return true;
             }
@@ -416,7 +449,7 @@ final class TriggeredExecutions {
                 }
                 continue;
             }
-            if (created.plus(ttl).isAfter(now)) {
+            if (created.plus(ttl).isAfter(recordedAt == null ? now : recordedAt)) {
                 return false;
             }
         }

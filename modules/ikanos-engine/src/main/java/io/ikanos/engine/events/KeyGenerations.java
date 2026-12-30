@@ -23,17 +23,22 @@ import io.ikanos.durable.store.SignalInbox;
  * The latest generation each key started, so that a start finds it without looking at the ones
  * before, and so that the count goes on once retention removed them.
  *
- * <p>Each is an entry of the store's {@link SignalInbox} under {@code generation:<base ID>}, whose
+ * <p>Each is an entry of the store's {@link SignalInbox} under {@code again:<base ID>}, whose
  * path is the number: delivered once the generation is recorded, the lower ones acknowledged
  * after it. The latest is the greatest pending number, whatever order replicas write theirs in.
  * It is a lower bound, never ahead of what started: a process that stops between recording an
- * execution and its number leaves the number behind, and the next start looks on from there. A
- * key that started one generation only has no entry.</p>
+ * execution and its number leaves it one behind, and the next start looks at the one after it,
+ * then records it before it starts another. A key that started one generation only has no
+ * entry.</p>
  */
 final class KeyGenerations {
 
-    /** What the inbox entries of a key's generations start with, before its base ID. */
-    static final String PREFIX = "generation:";
+    /**
+     * What the inbox entries of a key's generations start with, before its base ID. It sorts
+     * before {@link StatefulTriggers#BUFFER_PREFIX}: the gauges list the buffers every minute
+     * from that prefix on, and the entries kept here never lie in their way.
+     */
+    static final String PREFIX = "again:";
 
     private final SignalInbox inbox;
 
