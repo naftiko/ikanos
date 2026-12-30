@@ -3575,8 +3575,10 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void schedulableRulesShouldLeaveWhatAnotherFileDeclaresAlone() {
         for (String document : List.of("rules/polychro-schedulable-imported.yaml",
-                "rules/polychro-schedulable-aggregates.yaml")) {
+                "rules/polychro-schedulable-aggregates.yaml",
+                "rules/polychro-schedulable-exposes.yaml")) {
             for (String rule : List.of("ikanos-schedulable-tool-target",
+                    "ikanos-schedulable-list-cancel", "ikanos-oauth2-scopes-not-enforced",
                     "ikanos-schedulable-needs-durability")) {
                 assertFiresOn(document, rule, List.of());
             }

@@ -104,6 +104,12 @@ public final class AgentSchedules {
     /** The scheduled times walked to find the latest one missed; past it, the last found. */
     static final int MAX_MISSED = 100_000;
 
+    /**
+     * The times missed that are looked up, from the latest back, for one that did start before
+     * its move failed.
+     */
+    static final int MAX_STARTED_BEFORE = 20;
+
     /** The most bytes of inputs a schedule keeps. */
     static final int MAX_INPUT_BYTES = 64 * 1024;
 
@@ -868,11 +874,17 @@ public final class AgentSchedules {
         // The latest time that has come: those before it were missed, and fire as this one
         Instant scheduledAt = schedule.nextAt();
         long missed = 0;
+        // The times before it, the newest first, as far back as a start is looked for
+        java.util.ArrayDeque<Instant> before = new java.util.ArrayDeque<>();
         Instant next = null;
         if (times != null) {
             next = times.next(scheduledAt).orElse(null);
             while (next != null && !next.isAfter(now) && !next.isAfter(schedule.expiresAt())
                     && missed < MAX_MISSED) {
+                before.addFirst(scheduledAt);
+                if (before.size() > MAX_STARTED_BEFORE) {
+                    before.removeLast();
+                }
                 scheduledAt = next;
                 missed++;
                 next = times.next(scheduledAt).orElse(null);
@@ -888,13 +900,14 @@ public final class AgentSchedules {
             }
             return;
         }
-        if (missed > 0 && starter.wasStarted(target.trigger(),
-                eventId(schedule, schedule.nextAt()))) {
+        Instant started = before.stream().filter(time -> starter.wasStarted(target.trigger(),
+                eventId(schedule, time))).findFirst().orElse(null);
+        if (started != null) {
             // Started before a move that failed: moved past it alone, so that it is not counted
             // as missed, and the next read takes the times after it
-            audit("fired", schedule, "scheduledAt=" + schedule.nextAt() + " status=" + REPEATED);
-            store.advance(schedule.id(), schedule.nextAt(),
-                    times.next(schedule.nextAt()).orElseThrow(), schedule.nextAt(), REPEATED);
+            audit("fired", schedule, "scheduledAt=" + started + " status=" + REPEATED);
+            store.advance(schedule.id(), schedule.nextAt(), times.next(started).orElseThrow(),
+                    started, REPEATED);
             return;
         }
         boolean last = next == null || next.isAfter(schedule.expiresAt());

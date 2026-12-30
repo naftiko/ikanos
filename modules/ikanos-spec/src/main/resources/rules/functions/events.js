@@ -1504,7 +1504,9 @@ function checkSchedulable(document, check, results) {
             });
           }
           const target = all.get(tool.schedule);
-          if (!target && imported.has(tool.schedule.split(".")[0])) {
+          // A standalone `exposes` file, or an imported aggregate: the flow is declared elsewhere
+          if (!target && (!isObject(document.capability)
+              || imported.has(tool.schedule.split(".")[0]))) {
             return;
           }
           if (!target || !isObject(target.flow.schedulable)) {

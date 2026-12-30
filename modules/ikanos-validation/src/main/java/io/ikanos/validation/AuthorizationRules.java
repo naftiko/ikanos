@@ -93,7 +93,7 @@ public class AuthorizationRules {
         if (declared.values().stream().anyMatch(AuthorizationSpec::requiresClaims)
                 || !(adapter.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2)
                 || oauth2.getScopes() == null || oauth2.getScopes().isEmpty()
-                || oauth2.getScopes().equals(schedulesAdminScope(adapter))) {
+                || schedulesAdminScope(adapter).containsAll(oauth2.getScopes())) {
             return null;
         }
         return adapter.getType().toUpperCase(Locale.ROOT) + " adapter '"

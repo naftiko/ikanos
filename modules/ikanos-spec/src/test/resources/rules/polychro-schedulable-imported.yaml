@@ -17,6 +17,7 @@ capability:
         type: oauth2
         authorizationServerUri: "https://idp.shipyard.example"
         resource: "https://sales.shipyard.example/mcp"
+        scopes: ["schedules:admin"]
       tools:
         schedule-quote-check:
           description: Check a quote's reply later, once or on a schedule.
@@ -24,3 +25,4 @@ capability:
       schedules:
         list: list-schedules
         cancel: cancel-schedule
+        adminScope: "schedules:admin"

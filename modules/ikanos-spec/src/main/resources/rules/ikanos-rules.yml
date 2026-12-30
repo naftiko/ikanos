@@ -3408,7 +3408,8 @@ rules:
       An MCP tool with `schedule` creates schedules on an aggregate flow, as
       `namespace.flow`. The flow must declare `schedulable`: its author
       decides whether callers may schedule it, and within which bounds. A flow
-      of an imported aggregate is not seen here and is left alone. The tool
+      of an imported aggregate, or any flow in a standalone `exposes` file, is
+      not seen here and is left alone. The tool
       never declares `hints.readOnly: true`: creating a schedule writes.
     severity: error
     recommended: true

@@ -78,7 +78,11 @@ function checkAdapter(adapter, adapterPath, check) {
   const isOAuth2 = authentication && authentication.type === "oauth2";
 
   if (check === "unenforced") {
-    const scopes = isOAuth2 && authentication.scopes;
+    // `schedules.adminScope` reads a scope and requires it on no call: listing it promises nothing
+    const adminScope = adapter.schedules && typeof adapter.schedules === "object"
+      ? adapter.schedules.adminScope : undefined;
+    const scopes = isOAuth2 && Array.isArray(authentication.scopes)
+      && authentication.scopes.filter((scope) => scope !== adminScope);
     if (Array.isArray(scopes) && scopes.length > 0
         && !declared.some(({ authorization }) => requiresClaims(authorization))) {
       return [{

@@ -1,0 +1,20 @@
+# A standalone exposes file: the capability that imports it declares the flow.
+ikanos: "1.0.0-beta12"
+exposes:
+  - type: mcp
+    namespace: sales-agent
+    address: localhost
+    port: 3001
+    authentication:
+      type: oauth2
+      authorizationServerUri: "https://idp.shipyard.example"
+      resource: "https://sales.shipyard.example/mcp"
+      scopes: ["schedules:admin"]
+    tools:
+      schedule-quote-check:
+        description: Check a quote's reply later, once or on a schedule.
+        schedule: shop.check-quote-reply
+    schedules:
+      list: list-schedules
+      cancel: cancel-schedule
+      adminScope: "schedules:admin"
