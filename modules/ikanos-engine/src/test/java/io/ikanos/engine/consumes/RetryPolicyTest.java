@@ -55,6 +55,30 @@ class RetryPolicyTest {
         assertTrue(RetryPolicy.covers(new StubResult(1000, new ConnectException("refused"))));
     }
 
+    /** What Restlet's client throws when a handshake fails, the TLS error left out. */
+    @Test
+    void failedInHandshakeShouldRecognizeAConnectionLostBeforeItWasEstablished() {
+        assertTrue(RetryPolicy.failedInHandshake(new IOException(connectFailure(
+                "Unable to establish the connection: java.io.IOException: Connection closed by"
+                        + " peer", new IOException("Connection closed by peer")))));
+        assertTrue(RetryPolicy.failedInHandshake(connectFailure(
+                "Unable to establish the connection: timed out", null)));
+
+        assertFalse(RetryPolicy.failedInHandshake(connectFailure(
+                "Unable to establish the connection: refused", new IOException("proxy"))));
+        assertFalse(RetryPolicy.failedInHandshake(connectFailure(
+                "Unable to connect to localhost:1: timed out", null)));
+        assertFalse(RetryPolicy.failedInHandshake(new ConnectException()));
+        assertFalse(RetryPolicy.failedInHandshake(new IOException("Connection closed by peer")));
+        assertFalse(RetryPolicy.failedInHandshake(null));
+    }
+
+    private static ConnectException connectFailure(String message, Throwable cause) {
+        ConnectException failure = new ConnectException(message);
+        failure.initCause(cause);
+        return failure;
+    }
+
     @Test
     void isTlsFailureShouldEndOnACauseChainWithoutTlsError() {
         assertFalse(RetryPolicy.isTlsFailure(null));

@@ -262,8 +262,32 @@ class HttpInvocationRetryTest {
     @Test
     void invokeShouldSendAgainAfterADroppedTlsConnection() throws Exception {
         TestPki authority = TestPki.authority("Test CA");
-        TestPki.Issued server = authority.server();
         TestPki.Issued client = authority.client("ikanos-client");
+        ConsumedMtlsAuthenticationSpec mtls = new ConsumedMtlsAuthenticationSpec();
+        mtls.setClientCertificate(client.certificatePem());
+        mtls.setClientPrivateKey(client.keyPem().toCharArray());
+        mtls.setServerCertificateAuthorities(authority.authority().certificatePem());
+        serveOverTls(authority.server(), mtls);
+        answer(DROP, DROP, OK);
+
+        ConsumedResult result = call("GET", null).invoke();
+
+        assertEquals(200, result.status(), String.valueOf(result.failureCause()));
+        assertEquals(3, received.size());
+    }
+
+    @Test
+    void invokeShouldNotTryAgainAServerWhoseCertificateIsNotTrusted() throws Exception {
+        serveOverTls(TestPki.authority("Unknown CA").server(), null);
+        answer(OK);
+
+        assertTrue(call("GET", null).invoke().noResponseReceived());
+        assertEquals(0, timing.slept());
+        assertEquals(1, open.size());
+    }
+
+    private void serveOverTls(TestPki.Issued server, ConsumedMtlsAuthenticationSpec mtls)
+            throws Exception {
         KeyStore store = KeyStore.getInstance("PKCS12");
         store.load(null, null);
         store.setKeyEntry("server", server.keys().getPrivate(), new char[0],
@@ -276,21 +300,11 @@ class HttpInvocationRetryTest {
         upstream.close();
         upstream = context.getServerSocketFactory().createServerSocket(0);
         scheme = "https";
-        ConsumedMtlsAuthenticationSpec mtls = new ConsumedMtlsAuthenticationSpec();
-        mtls.setClientCertificate(client.certificatePem());
-        mtls.setClientPrivateKey(client.keyPem().toCharArray());
-        mtls.setServerCertificateAuthorities(authority.authority().certificatePem());
         adapter.stop();
         adapter = new HttpClientAdapter(null, new HttpClientSpec("aria",
                 "https://localhost:" + upstream.getLocalPort(), mtls));
         adapter.setRetryPolicy(timing.policy(3));
         adapter.start();
-        answer(DROP, DROP, OK);
-
-        ConsumedResult result = call("GET", null).invoke();
-
-        assertEquals(200, result.status(), String.valueOf(result.failureCause()));
-        assertEquals(3, received.size());
     }
 
     @Test

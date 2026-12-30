@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes;
 
+import java.net.ConnectException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
@@ -42,6 +43,10 @@ public final class RetryPolicy {
 
     /** How often a wait looks at whether the call is still wanted. */
     static final long WAIT_SLICE_MILLIS = 500;
+
+    /** How Restlet's client words a connection that opened and could not be used, and its loss. */
+    private static final String NOT_ESTABLISHED = "Unable to establish the connection";
+    private static final String CLOSED = "Connection closed by peer";
 
     /** Waits, as {@link Thread#sleep(long)} does. */
     @FunctionalInterface
@@ -115,7 +120,7 @@ public final class RetryPolicy {
         int status = result.status();
         if (ConsumedResult.noResponseReceived(status)) {
             return status != Status.CONNECTOR_ERROR_INTERNAL.getCode()
-                    && !isTlsFailure(result.failureCause());
+                    && !failedInHandshake(result.failureCause());
         }
         return status == 429 || status == 502 || status == 503 || status == 504;
     }
@@ -124,6 +129,31 @@ public final class RetryPolicy {
     public static boolean isTlsFailure(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof SSLException) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a call failed before its TLS handshake ended. Restlet closes a connection whose
+     * handshake fails before it reads why, so that a certificate that is not trusted reaches us
+     * as a connection "closed by peer" while it was being established, without the TLS error.
+     * A plain connection is established as soon as it is open.
+     */
+    static boolean failedInHandshake(Throwable failure) {
+        if (isTlsFailure(failure)) {
+            return true;
+        }
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ConnectException && cause.getMessage() != null
+                    && cause.getMessage().startsWith(NOT_ESTABLISHED)
+                    // Not the refusal of a proxy, which has its own cause
+                    && (cause.getCause() == null
+                            || CLOSED.equals(cause.getCause().getMessage()))) {
                 return true;
             }
             if (cause.getCause() == cause) {
