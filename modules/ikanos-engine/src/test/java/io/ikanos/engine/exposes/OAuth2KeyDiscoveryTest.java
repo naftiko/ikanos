@@ -189,7 +189,6 @@ class OAuth2KeyDiscoveryTest {
 
     @Test
     void requestDuringASlowRetryShouldGet503WithoutWaiting() throws Exception {
-        restlet.lookupWaitMillis = TimeUnit.MINUTES.toMillis(5);
         call(token(key));
         now.addAndGet(RETRY_MS);
         serveKeys(key);
@@ -205,13 +204,12 @@ class OAuth2KeyDiscoveryTest {
 
     @Test
     void requestDuringTheFirstDiscoveryShouldWaitForItsKeys() throws Exception {
-        restlet.lookupWaitMillis = TimeUnit.MINUTES.toMillis(5);
         serveKeys(key);
         CompletableFuture<Response> first = startSlowCall();
-        CompletableFuture<Response> second =
-                async(() -> call(tokenOf(key)));
+        CompletableFuture<Response> second = new CompletableFuture<>();
+        Thread waiting = Thread.ofVirtual().start(() -> second.complete(call(tokenOf(key))));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
-        while (!restlet.discoveryLock.hasQueuedThreads()) {
+        while (waiting.getState() != Thread.State.TIMED_WAITING) {
             assertTrue(System.nanoTime() < deadline, "The second request should wait");
             Thread.onSpinWait();
         }
@@ -223,17 +221,41 @@ class OAuth2KeyDiscoveryTest {
     }
 
     @Test
-    void requestShouldStopWaitingForAFirstDiscoveryThatIsTooSlow() throws Exception {
+    void requestsShouldStopWaitingForAFirstDiscoveryThatIsTooSlow() throws Exception {
         restlet.lookupWaitMillis = 1L;
         serveKeys(key);
-        CompletableFuture<Response> slow = startSlowCall();
 
-        Response during = async(() -> call(tokenOf(key)))
-                .get(60, TimeUnit.SECONDS);
+        Response first = startSlowCall().get(60, TimeUnit.SECONDS);
+        Response second = call(token(key));
         fetchReleased.countDown();
 
-        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, during.getStatus());
-        slow.get(60, TimeUnit.SECONDS);
+        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, first.getStatus());
+        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, second.getStatus());
+    }
+
+    @Test
+    void keysOfASlowDiscoveryShouldApplyWithoutWaitingForARetry() throws Exception {
+        restlet.lookupWaitMillis = 1L;
+        serveKeys(key);
+        startSlowCall().get(60, TimeUnit.SECONDS);
+        fetchReleased.countDown();
+        restlet.lookupWaitMillis = TimeUnit.MINUTES.toMillis(5);
+
+        assertEquals(Status.SUCCESS_OK, call(token(key)).getStatus());
+        assertEquals(List.of(METADATA, JWKS), fetched);
+    }
+
+    @Test
+    void cachedKeysShouldStillApplyWhenTheirRefreshIsTooSlow() throws Exception {
+        serveKeys(key);
+        call(token(key));
+        now.addAndGet(OAuth2AuthenticationRestlet.JWKS_CACHE_TTL_MS);
+        restlet.lookupWaitMillis = 1L;
+
+        Response during = startSlowCall().get(60, TimeUnit.SECONDS);
+        fetchReleased.countDown();
+
+        assertEquals(Status.SUCCESS_OK, during.getStatus());
     }
 
     @Test
@@ -279,11 +301,12 @@ class OAuth2KeyDiscoveryTest {
         assertEquals(Status.SUCCESS_OK, call(token(rotatedKey)).getStatus());
     }
 
-    @Test
-    void rotatedKeyShouldBeAcceptedWhenTheKeySetMoved() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {FAILS, "{}", "{\"keys\":[]}"})
+    void rotatedKeyShouldBeAcceptedWhenTheKeySetMoved(String oldAnswer) throws Exception {
         serveKeys(key);
         call(token(key));
-        answers.remove(JWKS);
+        answers.put(JWKS, oldAnswer);
         answers.put(METADATA, "{\"jwks_uri\":\"" + ISSUER + "/moved\"}");
         answers.put(ISSUER + "/moved", new JWKSet(rotatedKey.toPublicJWK()).toString());
         now.addAndGet(OAuth2AuthenticationRestlet.JWKS_MIN_REFRESH_MS);
@@ -423,6 +446,7 @@ class OAuth2KeyDiscoveryTest {
             }
         };
         result.clock = now::get;
+        result.lookupWaitMillis = TimeUnit.MINUTES.toMillis(5);
         return result;
     }
 }

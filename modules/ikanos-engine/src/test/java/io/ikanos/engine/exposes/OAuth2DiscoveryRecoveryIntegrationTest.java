@@ -89,6 +89,8 @@ class OAuth2DiscoveryRecoveryIntegrationTest {
                 """.formatted(VersionHelper.getSchemaVersion(), port, issuer, resource);
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         adapter = new Capability(spec).getServerAdapters().get(0);
+        // A loaded machine must not turn a lookup that works into a 503
+        oauth2().lookupWaitMillis = 60_000L;
         adapter.start();
     }
 
@@ -162,10 +164,12 @@ class OAuth2DiscoveryRecoveryIntegrationTest {
 
     /** Moves the adapter's clock past the retry interval, rather than waiting for it. */
     private void skipTheRetryInterval() {
-        OAuth2AuthenticationRestlet oauth2 =
-                assertInstanceOf(OAuth2AuthenticationRestlet.class, adapter.getHandler());
-        oauth2.clock = () -> System.currentTimeMillis()
+        oauth2().clock = () -> System.currentTimeMillis()
                 + OAuth2AuthenticationRestlet.DISCOVERY_RETRY_AFTER_SECONDS * 1000L;
+    }
+
+    private OAuth2AuthenticationRestlet oauth2() {
+        return assertInstanceOf(OAuth2AuthenticationRestlet.class, adapter.getHandler());
     }
 
     private HttpResponse<String> get(String token) throws Exception {

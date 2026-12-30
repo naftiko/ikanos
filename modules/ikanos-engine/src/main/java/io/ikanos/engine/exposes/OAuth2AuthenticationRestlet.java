@@ -17,8 +17,9 @@ import java.io.IOException;
 import java.text.ParseException;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.logging.Level;
 import org.restlet.Client;
@@ -79,9 +80,9 @@ public class OAuth2AuthenticationRestlet extends Restlet {
 
     /**
      * The {@code Retry-After}, in seconds, of a request whose token cannot be checked because the
-     * authorization server gave no keys. Discovery is tried again at most this often (#1600).
+     * authorization server gave no keys. They are looked up again at most this often (#1600).
      */
-    static final int DISCOVERY_RETRY_AFTER_SECONDS = 30;
+    static final int DISCOVERY_RETRY_AFTER_SECONDS = (int) (JWKS_MIN_REFRESH_MS / 1000);
 
     private final OAuth2AuthenticationSpec spec;
     private final Restlet next;
@@ -90,25 +91,23 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     /** The last key set read, or {@code null} before the first one. */
     private volatile CachedKeys cachedKeys;
     private volatile String discoveredJwksUri;
-    /** When the key set was last asked for, whatever the outcome; 0 when it never was. */
-    private volatile long lastJwkSetFetch;
-    /** When the last discovery ended, whatever the outcome; 0 when none did. */
-    private volatile long lastDiscovery;
-    /** Set once discovery found the {@code jwks_uri} and read keys from it. */
+    /** When the last lookup of the keys ended, whatever the outcome; 0 when none did. */
+    private volatile long lastLookup;
+    private volatile boolean lastLookupFailed;
+    /** Set once a lookup found the {@code jwks_uri} and read keys from it. */
     private volatile boolean initialized;
 
-    final ReentrantLock discoveryLock = new ReentrantLock();
-    private final ReentrantLock jwkRefreshLock = new ReentrantLock();
+    /** The lookup in progress, released when it ends, or {@code null}. */
+    private final AtomicReference<CountDownLatch> lookup = new AtomicReference<>();
 
     /**
-     * How long a request waits for a lookup that another request is making, when it cannot be
-     * answered without it: long enough for a server that works, so the first calls after a start
-     * all go through, and short enough that a slow one does not hold every request (#1600).
+     * How long a request waits for a lookup of the keys: long enough for a server that works, and
+     * well under the listener's idle timeout, past which the caller would get a 500 (#1600).
      */
-    long lookupWaitMillis = 2_000L;
+    volatile long lookupWaitMillis = 10_000L;
 
     /** What the intervals between lookups are counted with; replaced by tests. */
-    LongSupplier clock = System::currentTimeMillis;
+    volatile LongSupplier clock = System::currentTimeMillis;
 
     public OAuth2AuthenticationRestlet(OAuth2AuthenticationSpec spec, Restlet next) {
         this(spec, next, null);
@@ -128,7 +127,8 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         }
 
         if(jwkSet != null) {
-            this.cachedKeys = new CachedKeys(jwkSet, System.currentTimeMillis());
+            this.lastLookup = System.currentTimeMillis();
+            this.cachedKeys = new CachedKeys(jwkSet, lastLookup);
             this.initialized = true;
         }
     }
@@ -245,7 +245,7 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         CachedKeys cached = getCachedOrFetchJwkSet();
         JWK key = hasKeys(cached) ? findKey(cached.keys(), kid) : null;
         if (key == null) {
-            cached = refreshJwkSet(lookupWaitMillis);
+            cached = refreshJwkSet();
             key = hasKeys(cached) ? findKey(cached.keys(), kid) : null;
         }
 
@@ -296,7 +296,7 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     }
 
     /**
-     * Answers {@code 503} with {@code Retry-After} and no challenge: the token could not be checked,
+     * Answers {@code 503} with {@code Retry-After} and no challenge: the token was not checked,
      * so the request does not go through, but the client should keep a token that may be valid.
      * Restlet only writes {@code Retry-After} as a date.
      */
@@ -381,47 +381,117 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     // ─── AS Metadata & JWKS Discovery ───────────────────────────────────────────
 
     /**
-     * Discovers the {@code jwks_uri} and reads the keys, until that succeeds once. A failed attempt,
-     * whatever the reason, is made again from the metadata on, at most every
-     * {@value #DISCOVERY_RETRY_AFTER_SECONDS} seconds counted from when it ended (#1600). One request
-     * makes the attempt: the others wait for the first one ever, for a short time, and never for a
-     * later one.
+     * Looks the keys up until that succeeds once. A failed lookup, whatever the reason, is made
+     * again at most every {@value #JWKS_MIN_REFRESH_MS} ms, counted from when it ended (#1600).
      */
     void ensureInitialized() {
-        if (initialized || discoveredRecently()) {
-            return;
-        }
-        if (!acquire(discoveryLock, lastDiscovery == 0L ? lookupWaitMillis : 0L)) {
-            return;
-        }
-        try {
-            if (initialized || discoveredRecently()) {
-                return;
-            }
-            try {
-                discoverAsMetadata();
-                if (discoveredJwksUri != null) {
-                    fetchAndCacheJwkSet(discoveredJwksUri);
-                }
-                if (hasKeys(cachedKeys)) {
-                    initialized = true;
-                } else {
-                    Context.getCurrentLogger().log(Level.WARNING,
-                            "No keys from the authorization server {0} (jwks_uri: {1})",
-                            new Object[] {spec.getAuthorizationServerUri(), discoveredJwksUri});
-                }
-            } catch (Exception e) {
-                Context.getCurrentLogger().log(Level.WARNING, "AS metadata discovery failed", e);
-            } finally {
-                lastDiscovery = currentTimeMillis();
-            }
-        } finally {
-            discoveryLock.unlock();
+        if (!initialized) {
+            lookUpKeys();
         }
     }
 
-    private boolean discoveredRecently() {
-        return isWithin(lastDiscovery, DISCOVERY_RETRY_AFTER_SECONDS * 1000L);
+    /**
+     * Has the keys looked up, unless that was done less than {@value #JWKS_MIN_REFRESH_MS} ms ago,
+     * and waits for it at most {@link #lookupWaitMillis}. One lookup runs at a time, on a thread of
+     * its own, so a slow server never holds a request longer than that and its late answer still
+     * counts. While the server fails, only the request that starts a lookup waits for it.
+     */
+    private void lookUpKeys() {
+        if (isWithin(lastLookup, JWKS_MIN_REFRESH_MS)) {
+            return;
+        }
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch running = lookup.compareAndExchange(null, started);
+        if (running != null) {
+            if (!lastLookupFailed) {
+                await(running);
+            }
+            return;
+        }
+        if (isWithin(lastLookup, JWKS_MIN_REFRESH_MS)) {
+            // Another one ended between the two checks
+            endLookup(started);
+            return;
+        }
+        Context context = Context.getCurrent();
+        try {
+            Thread.ofVirtual().name("ikanos-oauth2-keys").start(() -> {
+                try {
+                    Context.setCurrent(context);
+                    readKeys();
+                } finally {
+                    endLookup(started);
+                }
+            });
+        } catch (RuntimeException | Error e) {
+            endLookup(started);
+            throw e;
+        }
+        await(started);
+    }
+
+    private void endLookup(CountDownLatch ended) {
+        lookup.set(null);
+        ended.countDown();
+    }
+
+    private void await(CountDownLatch running) {
+        try {
+            running.await(lookupWaitMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Reads the keys at the known {@code jwks_uri}. Without one, or if it gives no key, reads the
+     * metadata, which may name another one now, and the keys from there.
+     */
+    private void readKeys() {
+        boolean read = false;
+        try {
+            String knownUri = discoveredJwksUri;
+            read = knownUri != null && readKeySet(knownUri);
+            if (!read) {
+                discoverAsMetadata();
+                String jwksUri = discoveredJwksUri;
+                read = jwksUri != null && !jwksUri.equals(knownUri) && readKeySet(jwksUri);
+            }
+        } catch (Exception e) {
+            Context.getCurrentLogger().log(Level.WARNING, "AS metadata discovery failed", e);
+        } finally {
+            if (read) {
+                initialized = true;
+            } else {
+                Context.getCurrentLogger().log(Level.WARNING,
+                        "No keys from the authorization server {0} (jwks_uri: {1})",
+                        new Object[] {spec.getAuthorizationServerUri(), discoveredJwksUri});
+            }
+            lastLookupFailed = !read;
+            // Last, as it is what lets other requests go on; keys just read are as recent as it
+            lastLookup = read ? cachedKeys.readAt() : currentTimeMillis();
+        }
+    }
+
+    /**
+     * Reads a key set and caches it. An empty one replaces the cached keys too: the server no
+     * longer vouches for them.
+     *
+     * @return whether it holds a key
+     */
+    private boolean readKeySet(String jwksUri) {
+        try {
+            String body = fetchUri(jwksUri);
+            if (body == null) {
+                return false;
+            }
+            CachedKeys keys = new CachedKeys(JWKSet.parse(body), currentTimeMillis());
+            cachedKeys = keys;
+            return hasKeys(keys);
+        } catch (IOException | ParseException | RuntimeException e) {
+            Context.getCurrentLogger().log(Level.WARNING, "Failed to read the JWKS", e);
+            return false;
+        }
     }
 
     /** The time lookups are counted with. */
@@ -436,16 +506,6 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     private boolean isWithin(long since, long millis) {
         long elapsed = currentTimeMillis() - since;
         return since != 0L && elapsed >= 0L && elapsed < millis;
-    }
-
-    /** Takes the lock, waiting at most {@code waitMillis} for the request that holds it. */
-    private static boolean acquire(ReentrantLock lock, long waitMillis) {
-        try {
-            return lock.tryLock(waitMillis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
     }
 
     void discoverAsMetadata() throws IOException {
@@ -475,86 +535,23 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     }
 
     /**
-     * The cached keys, asked for again once they are older than the cache allows. While that
-     * fails, or while another request is asking, the cached ones still apply.
+     * The cached keys, looked up again once they are older than the cache allows. While that
+     * fails, or takes too long, the cached ones still apply.
      */
     CachedKeys getCachedOrFetchJwkSet() {
         CachedKeys cached = cachedKeys;
         if (cached == null || isWithin(cached.readAt(), JWKS_CACHE_TTL_MS)) {
             return cached;
         }
-        return refreshJwkSet(0L);
+        return refreshJwkSet();
     }
 
-    /**
-     * Asks for the keys again, at most every {@value #JWKS_MIN_REFRESH_MS} ms whether that succeeds
-     * or not, and returns the cached ones. When the {@code jwks_uri} doesn't answer with keys, the
-     * metadata is read again in case it names another one now. Only {@link #ensureInitialized}
-     * reads the first keys.
-     *
-     * @param waitMillis how long to wait for another request that is already asking
-     */
-    CachedKeys refreshJwkSet(long waitMillis) {
-        if (!initialized || discoveredJwksUri == null
-                || isWithin(lastJwkSetFetch, JWKS_MIN_REFRESH_MS)
-                || !acquire(jwkRefreshLock, waitMillis)) {
-            return cachedKeys;
-        }
-        try {
-            if (!isWithin(lastJwkSetFetch, JWKS_MIN_REFRESH_MS)) {
-                String jwksUri = discoveredJwksUri;
-                if (!refreshedFrom(jwksUri)) {
-                    try {
-                        discoverAsMetadata();
-                    } finally {
-                        lastJwkSetFetch = currentTimeMillis();
-                    }
-                    if (!jwksUri.equals(discoveredJwksUri)) {
-                        fetchAndCacheJwkSet(discoveredJwksUri);
-                    }
-                }
-            }
-        } catch (IOException e) {
-            Context.getCurrentLogger().log(Level.WARNING, "JWKS refresh failed", e);
-        } finally {
-            jwkRefreshLock.unlock();
+    /** The cached keys, looked up again unless that was just done or never succeeded yet. */
+    CachedKeys refreshJwkSet() {
+        if (initialized) {
+            lookUpKeys();
         }
         return cachedKeys;
-    }
-
-    private boolean refreshedFrom(String jwksUri) {
-        try {
-            return fetchAndCacheJwkSet(jwksUri);
-        } catch (IOException e) {
-            Context.getCurrentLogger().log(Level.WARNING, "JWKS refresh failed", e);
-            return false;
-        }
-    }
-
-    /**
-     * Reads the key set and caches it. An empty one replaces the cached keys too: the server no
-     * longer vouches for them.
-     *
-     * @return whether a key set was read
-     */
-    boolean fetchAndCacheJwkSet(String jwksUri) throws IOException {
-        JWKSet fetched = null;
-        try {
-            String body = fetchUri(jwksUri);
-            if (body != null) {
-                fetched = JWKSet.parse(body);
-            }
-        } catch (ParseException | RuntimeException e) {
-            throw new IOException("Failed to parse JWKS", e);
-        } finally {
-            // The same time for both: keys just read are as recent as the last attempt
-            long readAt = currentTimeMillis();
-            if (fetched != null) {
-                cachedKeys = new CachedKeys(fetched, readAt);
-            }
-            lastJwkSetFetch = readAt;
-        }
-        return fetched != null;
     }
 
     /**
