@@ -89,6 +89,20 @@ public final class ToolSearchCatalog {
     public ToolSearchCatalog(McpServerSpec serverSpec, List<McpSchema.Tool> tools,
             Map<String, String> labels, Map<String, List<String>> tags,
             Optional<ToolSearchIndexFactory> provider) {
+        this(serverSpec, tools, labels, tags, provider, true);
+    }
+
+    /**
+     * Builds and validates the catalog, with or without client selection of deferred mode.
+     *
+     * @param clientSelection whether a request may select deferred mode with
+     *        {@code ?toolSearch=deferred}: never on an endpoint in code mode, whose own
+     *        {@code search-tools} replaces it
+     * @see #ToolSearchCatalog(McpServerSpec, List, Map, Map, Optional)
+     */
+    public ToolSearchCatalog(McpServerSpec serverSpec, List<McpSchema.Tool> tools,
+            Map<String, String> labels, Map<String, List<String>> tags,
+            Optional<ToolSearchIndexFactory> provider, boolean clientSelection) {
         McpToolSearchSpec spec = serverSpec.getToolSearch();
         this.namespace = serverSpec.getNamespace();
         this.declared = spec != null;
@@ -106,7 +120,8 @@ public final class ToolSearchCatalog {
         tools.forEach(tool -> byName.put(tool.name(), tool));
         this.toolsByName = Collections.unmodifiableMap(byName);
 
-        this.clientSelectable = validate(effective) && effective.clientSelectableOrDefault();
+        this.clientSelectable = validate(effective) && clientSelection
+                && effective.clientSelectableOrDefault();
 
         Set<String> pinnedNames = new LinkedHashSet<>(effective.getAlwaysListed());
         if (!effective.deferDestructiveOrDefault()) {

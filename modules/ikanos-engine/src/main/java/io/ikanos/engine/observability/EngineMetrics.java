@@ -49,6 +49,10 @@ public class EngineMetrics {
     private final LongCounter toolSearchTotal;
     private final DoubleHistogram toolSearchDuration;
     private final LongCounter toolSearchCalls;
+    private final LongUpDownCounter codeModeEnabled;
+    private final LongCounter codeModeRuns;
+    private final DoubleHistogram codeModeRunDuration;
+    private final LongCounter codeModeRefusals;
     private final LongCounter oauth2TokenRequests;
     private final LongCounter oauth2RetriesOn401;
     private final LongCounter oauth2RefreshTokenRotations;
@@ -110,6 +114,28 @@ public class EngineMetrics {
                 .setDescription("Tools called through the call meta-tool of deferred mode; "
                         + "compared with ikanos.mcp.tool_search.total, the share of searches "
                         + "that led to a call")
+                .build();
+
+        this.codeModeEnabled = meter.upDownCounterBuilder("ikanos.code_mode.enabled")
+                .setDescription("1 while the code mode flag of the capability is on, else 0")
+                .build();
+
+        this.codeModeRuns = meter.counterBuilder("ikanos.code_mode.runs.total")
+                .setDescription("Flows run through run-flow, by outcome: success, error (a step"
+                        + " or tool failed), stopped (a budget or the kill switch stopped it),"
+                        + " declined (the caller declined its approval) or dry_run")
+                .build();
+
+        this.codeModeRunDuration = meter.histogramBuilder(
+                "ikanos.code_mode.run.duration.seconds")
+                .setDescription("Duration of the flows run through run-flow, in seconds")
+                .setUnit("s")
+                .build();
+
+        this.codeModeRefusals = meter.counterBuilder("ikanos.code_mode.refusals.total")
+                .setDescription("Flows refused before they ran, by the stage that refused them:"
+                        + " gate, limit, size, parse, allowlist, references, expressions, cost,"
+                        + " inputs or approval")
                 .build();
 
         this.oauth2TokenRequests = meter.counterBuilder("ikanos.oauth2.token.requests")
@@ -237,6 +263,45 @@ public class EngineMetrics {
         if (!enabled) return;
         toolSearchCalls.add(1, nonNull(Attributes.of(
                 nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))));
+    }
+
+    /**
+     * Record a change of the code mode flag.
+     *
+     * @param on the new state
+     */
+    public void recordCodeModeEnabled(boolean on) {
+        if (!enabled) return;
+        codeModeEnabled.add(on ? 1 : -1);
+    }
+
+    /**
+     * Record one flow run through run-flow.
+     *
+     * @param namespace the MCP endpoint namespace
+     * @param outcome success, error, stopped, declined or dry_run
+     * @param durationSec how long the run took
+     */
+    public void recordCodeModeRun(String namespace, String outcome, double durationSec) {
+        if (!enabled) return;
+        Attributes attrs = nonNull(Attributes.of(
+                nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace),
+                stringKey("outcome"), nonNull(outcome)));
+        codeModeRuns.add(1, attrs);
+        codeModeRunDuration.record(durationSec, attrs);
+    }
+
+    /**
+     * Record one flow refused before it ran.
+     *
+     * @param namespace the MCP endpoint namespace
+     * @param stage the stage that refused it
+     */
+    public void recordCodeModeRefusal(String namespace, String stage) {
+        if (!enabled) return;
+        codeModeRefusals.add(1, nonNull(Attributes.of(
+                nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace),
+                stringKey("stage"), nonNull(stage))));
     }
 
     /**

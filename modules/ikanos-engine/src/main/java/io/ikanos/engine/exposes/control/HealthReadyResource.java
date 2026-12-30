@@ -71,6 +71,11 @@ public class HealthReadyResource extends ServerResource {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("status", allReady ? "UP" : "DEGRADED");
         root.set("adapters", adaptersNode);
+        ObjectNode codeMode = CodeModeResource.summaryOrNull(capability);
+        if (codeMode != null) {
+            // Whether agents may run flows: a detail, not a readiness condition
+            root.putObject("codeMode").put("enabled", codeMode.path("enabled").asBoolean());
+        }
 
         setStatus(allReady ? Status.SUCCESS_OK : Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
         return new StringRepresentation(root.toString(), MediaType.APPLICATION_JSON);

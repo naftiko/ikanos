@@ -186,14 +186,18 @@ final class RestletMcpServer {
         server.getInterceptors().add(requestContext(catalog));
         server.setApplicationRequestStates(uploadStates(adapter));
         server.getInterceptors().add(staticResourceReads(adapter.getResourceHandler()));
-        server.getToolFilters().add(toolFilter(servesDeferred(catalog) ? catalog : null,
-                adapter.getToolTags()));
+        server.getToolFilters().add(codeModeFilter(adapter.getCodeMode(),
+                toolFilter(servesDeferred(catalog) ? catalog : null, adapter.getToolTags())));
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
         server.getToolFilters().add(filesFilter(adapter));
         McpCallHandler calls = dispatcher.getMethodHandler(ToolsCallHandler.METHOD_NAME);
         // The meta-tools of deferred tool search come first, as tools/list writes them, and are
         // listed only to a request in that mode (see toolFilter); the handler answers their calls
         List<io.modelcontextprotocol.spec.McpSchema.Tool> registered = new ArrayList<>();
+        // The meta-tools of code mode come first, as tools/list writes them
+        if (adapter.getCodeMode() != null) {
+            registered.addAll(adapter.getCodeMode().metaTools());
+        }
         if (servesDeferred(catalog)) {
             registered.addAll(catalog.metaTools());
         }
@@ -761,6 +765,21 @@ final class RestletMcpServer {
             return Mono.just(!meta
                     && request.acceptsTags(tags.getOrDefault(tool.name(), List.of())));
         };
+    }
+
+    /**
+     * Lists the tools as {@code ToolsListHandler} does on an endpoint in code mode: its
+     * meta-tools always, whatever the tags; in {@code code} mode nothing else; in
+     * {@code hybrid} mode the other tools as {@code tags} lists them. Without code mode, as
+     * {@code tags} lists them.
+     */
+    static McpToolFilter codeModeFilter(io.ikanos.engine.exposes.mcp.codemode.CodeMode codeMode,
+            McpToolFilter tags) {
+        if (codeMode == null) {
+            return tags;
+        }
+        return (context, tool) -> codeMode.isMetaTool(tool.name()) ? Mono.just(true)
+                : codeMode.isCodeOnly() ? Mono.just(false) : tags.isVisible(context, tool);
     }
 
     /** The names of the tools whose MCP Apps {@code visibility} leaves out {@code model}. */
