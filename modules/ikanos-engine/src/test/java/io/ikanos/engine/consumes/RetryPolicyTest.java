@@ -56,6 +56,8 @@ class RetryPolicyTest {
         Throwable failure = new IOException("closed", new SSLHandshakeException("refused"));
 
         assertFalse(RetryPolicy.covers(answer(new StubResult(1001, failure))));
+        // As gRPC reports it: UNAVAILABLE
+        assertFalse(RetryPolicy.covers(new RetryPolicy.Answer(503, null, failure)));
         assertTrue(RetryPolicy.covers(answer(new StubResult(1000, new ConnectException("refused")))));
     }
 

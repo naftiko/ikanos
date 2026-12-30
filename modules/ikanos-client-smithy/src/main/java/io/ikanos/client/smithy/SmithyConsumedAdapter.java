@@ -89,6 +89,8 @@ import software.amazon.smithy.model.shapes.UnionShape;
 import software.amazon.smithy.model.traits.DefaultTrait;
 import software.amazon.smithy.model.traits.ErrorTrait;
 import software.amazon.smithy.model.traits.HttpErrorTrait;
+import software.amazon.smithy.model.traits.IdempotencyTokenTrait;
+import software.amazon.smithy.model.traits.IdempotentTrait;
 import software.amazon.smithy.model.traits.ReadonlyTrait;
 import software.amazon.smithy.model.traits.RequiredTrait;
 import software.amazon.smithy.model.traits.StreamingTrait;
@@ -101,6 +103,7 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedInvocation.ClientSpanDescriptor;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.consumes.contract.ContractClientAdapter;
 import io.ikanos.engine.consumes.contract.ContractInvocation;
 import io.ikanos.engine.consumes.contract.ContractRequest;
@@ -582,7 +585,7 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             DynamicClient.Builder builder = DynamicClient.builder().model(model)
                     .serviceId(service.getId()).protocol(protocol)
                     .transport(new SmithyClientAdapter(created)).endpoint(baseUri)
-                    // One attempt per call, within timeoutMs, as for the other consumes types
+                    // One attempt per call, within timeoutMs: the engine retries, as for the other types
                     .retryStrategy(RetryStrategy.noRetries());
             if (sigV4 != null) {
                 AwsCredentialsIdentity identity = sigV4.sessionToken() != null
@@ -605,6 +608,11 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             created.stop();
             throw e;
         }
+    }
+
+    @Override
+    protected boolean isStopped() {
+        return client == null;
     }
 
     @Override
@@ -697,9 +705,25 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         attributes.put(ATTR_RPC_SERVICE, service.getId().toString());
         attributes.put(ATTR_RPC_METHOD, method);
         attributes.put(ATTR_PROTOCOL, protocolId.toString());
-        return new ContractInvocation(getNamespace(), operation.view(),
+        return new ContractInvocation(this, idempotent(operation, request.tree()), operation.view(),
                 new ClientSpanDescriptor(method, baseUri), attributes,
                 () -> execute(operation, input));
+    }
+
+    /**
+     * Whether a call may be repeated. An {@code @idempotent} operation whose input has an
+     * {@code @idempotencyToken} is only so when the call fills it: left out, each send would have a
+     * token of its own, and the service would run each.
+     */
+    private boolean idempotent(Operation operation, JsonNode tree) {
+        boolean tokenLeftOut = false;
+        for (MemberShape member : model.expectShape(operation.shape().getInputShape(),
+                StructureShape.class).members()) {
+            tokenLeftOut |= member.hasTrait(IdempotencyTokenTrait.class)
+                    && !tree.hasNonNull(member.getMemberName());
+        }
+        return idempotent(operation.spec(), operation.shape().hasTrait(ReadonlyTrait.class),
+                operation.shape().hasTrait(IdempotentTrait.class) && !tokenLeftOut);
     }
 
     /** The input structure, typed by its schema; a value of the wrong type is refused here. */
@@ -1092,21 +1116,25 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
     static ContractResult failure(Operation operation, CallHeaders call, int timeout,
             RuntimeException e) {
         if (e instanceof ModeledException modeled) {
-            return modeledFailure(operation, modeled);
+            return modeledFailure(operation, modeled).answered(call.answer());
         }
         if (e instanceof TransportSocketTimeout) {
             return timedOut(operation, timeout, e);
         }
         if (e instanceof TransportException) {
+            // Also what smithy-java throws for an answer it cannot read, which was an answer
+            RetryPolicy.Answer answer = call.answer() != null ? call.answer()
+                    : new RetryPolicy.Answer(0, null, e);
             return ContractResult.failure(operation.view(), 0, "No Smithy response was received",
-                    e, null);
+                    e, null).answered(answer);
         }
         if (e instanceof CallException) {
             int status = call.status() > 0 ? call.status() : 502;
             String reason = e.getMessage() != null && !e.getMessage().isBlank()
                     ? bounded(e.getMessage(), MAX_REASON)
                     : "The Smithy service answered " + status;
-            return ContractResult.failure(operation.view(), status, reason, e, null);
+            return ContractResult.failure(operation.view(), status, reason, e, null)
+                    .answered(call.answer());
         }
         int status = call.status() > 0 ? 502 : 0;
         return ContractResult.failure(operation.view(), status,
@@ -1115,7 +1143,8 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
 
     static ContractResult timedOut(Operation operation, int timeout, Throwable e) {
         return ContractResult.failure(operation.view(), 504,
-                "The Smithy call timed out after " + timeout + " ms", e, null);
+                "The Smithy call timed out after " + timeout + " ms", e, null)
+                .answered(new RetryPolicy.Answer(504, null, e));
     }
 
     static ContractResult modeledFailure(Operation operation, ModeledException e) {
@@ -1155,6 +1184,7 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         private final Map<String, String> headers;
         private final CallStreams streams;
         private volatile int status;
+        private volatile String retryAfter;
 
         CallHeaders(Map<String, String> headers, CallStreams streams) {
             this.headers = headers;
@@ -1163,6 +1193,11 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
 
         int status() {
             return status;
+        }
+
+        /** @return the service's answer, or {@code null} when none came */
+        RetryPolicy.Answer answer() {
+            return status > 0 ? new RetryPolicy.Answer(status, retryAfter, null) : null;
         }
 
         @Override
@@ -1184,6 +1219,7 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         @Override
         public void readAfterTransmit(ResponseHook<?, ?, ?, ?> hook) {
             if (hook.response() instanceof HttpResponse response) {
+                retryAfter = response.headers().firstValue("Retry-After");
                 status = response.statusCode();
             }
         }

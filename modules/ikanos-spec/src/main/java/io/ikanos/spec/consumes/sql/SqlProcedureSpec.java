@@ -40,6 +40,7 @@ public class SqlProcedureSpec extends OperationSpec {
     private final AtomicReference<String> statement = new AtomicReference<>();
     private final AtomicReference<String> storedProcedure = new AtomicReference<>();
     private final AtomicReference<Boolean> readOnly = new AtomicReference<>();
+    private final AtomicReference<Boolean> idempotent = new AtomicReference<>();
     private final Map<String, SqlOutParameterSpec> outParameters =
             Collections.synchronizedMap(new LinkedHashMap<>());
     private final AtomicReference<Integer> timeoutMs = new AtomicReference<>();
@@ -85,6 +86,21 @@ public class SqlProcedureSpec extends OperationSpec {
 
     public void setReadOnly(Boolean readOnly) {
         this.readOnly.set(readOnly);
+    }
+
+    /**
+     * Whether running the procedure twice has the effect of running it once: a call that a restart
+     * cut off is then run again on resume.
+     *
+     * @return the declared value, or {@code null} when absent: not idempotent
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getIdempotent() {
+        return idempotent.get();
+    }
+
+    public void setIdempotent(Boolean idempotent) {
+        this.idempotent.set(idempotent);
     }
 
     /** @return stored-procedure {@code OUT} and {@code INOUT} parameters, keyed by name */

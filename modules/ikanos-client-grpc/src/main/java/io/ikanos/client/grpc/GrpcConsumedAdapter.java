@@ -71,6 +71,7 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedInvocation.ClientSpanDescriptor;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.consumes.contract.ContractClientAdapter;
 import io.ikanos.engine.consumes.contract.ContractInvocation;
 import io.ikanos.engine.consumes.contract.ContractRequest;
@@ -154,6 +155,9 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
     /** The metadata key of the bearer token of an {@code oauth2} adapter. */
     static final Metadata.Key<String> AUTHORIZATION =
             Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
+
+    private static final Metadata.Key<String> RETRY_AFTER =
+            Metadata.Key.of("retry-after", Metadata.ASCII_STRING_MARSHALLER);
 
     /** One procedure, ready to call. */
     record Procedure(String name, GrpcProcedureSpec spec, MethodDescriptor method,
@@ -588,6 +592,11 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
     }
 
     @Override
+    protected boolean isStopped() {
+        return channelAdapter == null;
+    }
+
+    @Override
     public synchronized void stop() throws Exception {
         GrpcClientAdapter adapter = channelAdapter;
         channelAdapter = null;
@@ -708,7 +717,10 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         attributes.put(ATTR_RPC_SYSTEM, "grpc");
         attributes.put(ATTR_RPC_SERVICE, service.getFullName());
         attributes.put(ATTR_RPC_METHOD, procedure.method().getName());
-        return new ContractInvocation(getNamespace(), procedure.view(),
+        boolean idempotent = idempotent(procedure.spec(), noSideEffects(procedure.method()),
+                procedure.method().getOptions().getIdempotencyLevel()
+                        == IdempotencyLevel.IDEMPOTENT);
+        return new ContractInvocation(this, idempotent, procedure.view(),
                 new ClientSpanDescriptor(service.getFullName() + "/" + procedure.method().getName(),
                         endpoint),
                 attributes, () -> execute(procedure, message));
@@ -932,7 +944,33 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         String reason = description != null && !description.isBlank()
                 ? bounded(description, MAX_REASON)
                 : "gRPC status " + status.getCode().name();
-        return ContractResult.failure(view, code, reason, cause, status.getCode().name());
+        ContractResult failure = ContractResult.failure(view, code, reason, cause,
+                status.getCode().name());
+        return isMessageTooLarge(status) ? failure
+                : failure.answered(new RetryPolicy.Answer(code, retryAfter(cause), cause));
+    }
+
+    /**
+     * Whether a message is over a size limit, of grpc-java here or of the server: the same
+     * {@code RESOURCE_EXHAUSTED} as an upstream that is busy, told apart by its description only,
+     * as grpc-java words it, or grpc-go and gRPC C++. The next attempt would end the same way.
+     */
+    static boolean isMessageTooLarge(Status status) {
+        String description = status.getDescription();
+        return status.getCode() == Status.Code.RESOURCE_EXHAUSTED && description != null
+                && (description.contains("message exceeds maximum size")
+                        || description.contains("message too large")
+                        || description.contains("message larger than max"));
+    }
+
+    /**
+     * The {@code Retry-After} in the trailers of the failure, where grpc-java also keeps the
+     * headers of an HTTP answer that is not a gRPC one, as a proxy sends.
+     */
+    private static String retryAfter(Throwable cause) {
+        Metadata trailers = cause instanceof StatusRuntimeException failure
+                ? failure.getTrailers() : null;
+        return trailers != null ? trailers.get(RETRY_AFTER) : null;
     }
 
     /** The AIP-193 mapping of a gRPC status to HTTP, with 0 when no connection was made. */

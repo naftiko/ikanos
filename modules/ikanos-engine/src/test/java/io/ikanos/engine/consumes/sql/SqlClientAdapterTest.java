@@ -313,6 +313,16 @@ class SqlClientAdapterTest {
     }
 
     @Test
+    void aProcedureShouldOnlyBeIdempotentWhenItSaysSo() throws Exception {
+        started(GET_CUSTOMER);
+        Map<String, Object> input = Map.of("customer-id", "c1");
+
+        assertFalse(adapter.prepare("get-customer", input).idempotent());
+        started(GET_CUSTOMER.replace("  statement:", "  idempotent: true\n  statement:"));
+        assertTrue(adapter.prepare("get-customer", input).idempotent());
+    }
+
+    @Test
     void prepareShouldReturnNullForAnUndeclaredProcedure() throws Exception {
         started(GET_CUSTOMER);
 

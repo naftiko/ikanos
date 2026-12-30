@@ -37,6 +37,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.restlet.Context;
 import org.restlet.data.Protocol;
 import io.ikanos.Capability;
@@ -83,6 +85,11 @@ class ContractClientAdapterTest {
         }
 
         @Override
+        protected boolean isStopped() {
+            return false;
+        }
+
+        @Override
         public void start() {
             // nothing to start
         }
@@ -91,6 +98,20 @@ class ContractClientAdapterTest {
         public void stop() {
             // nothing to stop
         }
+    }
+
+    /** Declared {@code idempotent}, declared {@code readOnly}, contract reads, contract repeats. */
+    @ParameterizedTest
+    @CsvSource({", , true, false, true", ", , false, false, false", ", , false, true, true",
+        ", false, true, false, false", ", false, false, true, true", ", true, false, false, true",
+        "false, true, true, true, false", "true, false, false, false, true"})
+    void idempotentShouldFollowTheDeclarationThenTheContract(Boolean idempotent, Boolean readOnly,
+            boolean contractReadOnly, boolean contractIdempotent, boolean expected) {
+        GrpcProcedureSpec procedure = procedure("get-order", readOnly);
+        procedure.setIdempotent(idempotent);
+
+        assertEquals(expected, ContractClientAdapter.idempotent(procedure, contractReadOnly,
+                contractIdempotent));
     }
 
     @BeforeEach

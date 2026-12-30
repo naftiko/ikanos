@@ -78,7 +78,7 @@ public abstract class ConsumedInvocation {
 
             @Override
             public RetryPolicy.Answer answerOf(ConsumedResult result) {
-                return RetryPolicy.Answer.of(result);
+                return ConsumedInvocation.this.answerOf(result);
             }
 
             @Override
@@ -170,6 +170,15 @@ public abstract class ConsumedInvocation {
      */
     protected boolean prepareToRetry() {
         return true;
+    }
+
+    /**
+     * The upstream's answer behind a result, which decides whether the call is sent again:
+     * by default its status, or {@code null} when it needs no other attempt. A protocol whose
+     * status may stand for something else than the upstream's answer says what that was.
+     */
+    protected RetryPolicy.Answer answerOf(ConsumedResult result) {
+        return RetryPolicy.Answer.of(result);
     }
 
     /** Whether the adapter was stopped, so that nothing more may be sent. */

@@ -26,8 +26,8 @@ import io.ikanos.spec.OperationSpec;
  *
  * <p>Besides the fields of {@link OperationSpec} ({@code title}, {@code tags},
  * {@code description}, typed {@code inputParameters} whose {@code wireName} is a dotted path into
- * the request, {@code outputParameters}), it carries {@code readOnly}, derived from the contract
- * when absent, and {@code timeoutMs}.</p>
+ * the request, {@code outputParameters}), it carries {@code readOnly} and
+ * {@code idempotent}, derived from the contract when absent, and {@code timeoutMs}.</p>
  */
 public abstract class ContractOperationSpec extends OperationSpec {
 
@@ -35,6 +35,7 @@ public abstract class ContractOperationSpec extends OperationSpec {
     public static final int DEFAULT_TIMEOUT_MS = 30_000;
 
     private final AtomicReference<Boolean> readOnly = new AtomicReference<>();
+    private final AtomicReference<Boolean> idempotent = new AtomicReference<>();
     private final AtomicReference<Integer> timeoutMs = new AtomicReference<>();
 
     /** @return the declared {@code readOnly}, or {@code null} to derive it from the contract */
@@ -45,6 +46,21 @@ public abstract class ContractOperationSpec extends OperationSpec {
 
     public void setReadOnly(Boolean readOnly) {
         this.readOnly.set(readOnly);
+    }
+
+    /**
+     * Whether sending the operation twice has the effect of sending it once: such a call may be
+     * sent again after a failure ({@code resiliency.retry}) or a restart cut it off.
+     *
+     * @return the declared value, or {@code null} to derive it from the contract
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getIdempotent() {
+        return idempotent.get();
+    }
+
+    public void setIdempotent(Boolean idempotent) {
+        this.idempotent.set(idempotent);
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

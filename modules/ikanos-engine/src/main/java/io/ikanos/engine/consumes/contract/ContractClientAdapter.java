@@ -33,6 +33,7 @@ import io.ikanos.engine.execution.ClientState;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedOperationView;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
@@ -81,6 +82,9 @@ public abstract class ContractClientAdapter extends ClientAdapter {
     private final Map<String, Tunnel> tunnels;
     private final Map<String, String> staticHeaders;
 
+    /** The {@code resiliency.retry} of the adapter (#384), or {@code null} to send calls once. */
+    private volatile RetryPolicy retryPolicy;
+
     /** The token manager of an {@code oauth2} adapter, or {@code null}: see initTokenManager. */
     private volatile OAuth2TokenManager tokens;
 
@@ -91,6 +95,7 @@ public abstract class ContractClientAdapter extends ClientAdapter {
             Map<String, Tunnel> tunnels) {
         super(capability, spec);
         this.tunnels = tunnels != null ? tunnels : Map.of();
+        this.retryPolicy = RetryPolicy.of(spec.getNamespace(), spec.getResiliency());
         Map<String, String> headers = new LinkedHashMap<>();
         for (InputParameterSpec header : spec.getInputParameters()) {
             if (header.getIn() != null && !"header".equals(header.getIn())) {
@@ -106,6 +111,37 @@ public abstract class ContractClientAdapter extends ClientAdapter {
     /** @return the spec of this adapter */
     public ContractClientSpec getContractSpec() {
         return (ContractClientSpec) getSpec();
+    }
+
+    /** @return when a failed call is sent again, or {@code null} to send each call once */
+    protected RetryPolicy getRetryPolicy() {
+        return retryPolicy;
+    }
+
+    /** For the tests, which replace the policy's clock and wait. Set before the start. */
+    public void setRetryPolicy(RetryPolicy policy) {
+        this.retryPolicy = policy;
+    }
+
+    /** Whether the adapter was stopped, so that nothing more may be sent. */
+    protected abstract boolean isStopped();
+
+    /**
+     * Whether sending a call twice has the effect of sending it once: the operation's
+     * {@code idempotent}, else what it declares or its contract says. An operation that only reads
+     * does, unless it declares {@code readOnly: false}.
+     *
+     * @param operation the operation
+     * @param contractReadOnly whether the contract says the call only reads
+     * @param contractIdempotent whether the contract says that a call that writes may be repeated
+     */
+    protected static boolean idempotent(ContractOperationSpec operation, boolean contractReadOnly,
+            boolean contractIdempotent) {
+        if (operation.getIdempotent() != null) {
+            return operation.getIdempotent();
+        }
+        return contractIdempotent || (operation.getReadOnly() != null ? operation.getReadOnly()
+                : contractReadOnly);
     }
 
     /** @return {@code consumes type <type> '<namespace>'}, for messages */

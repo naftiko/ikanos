@@ -22,13 +22,15 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Outcome;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 
 /**
  * One prepared call of a contract-described consumed adapter: the adapter supplies the call, the
  * span name and target, and the protocol's span attributes ({@code rpc.system},
- * {@code rpc.service}, {@code rpc.method}, ...). The call runs once, inside the client span.
+ * {@code rpc.service}, {@code rpc.method}, ...). The call runs inside the client span,
+ * once per attempt.
  */
 public class ContractInvocation extends ConsumedInvocation {
 
@@ -41,18 +43,23 @@ public class ContractInvocation extends ConsumedInvocation {
     private final ClientSpanDescriptor descriptor;
     private final Map<AttributeKey<String>, String> attributes;
     private final Callable<ConsumedResult> call;
+    private final ContractClientAdapter adapter;
+    private final boolean idempotent;
 
     /**
-     * @param namespace the adapter's namespace
+     * @param adapter the adapter that prepared the call
+     * @param idempotent whether sending the call twice has the effect of sending it once
      * @param operation the operation's output declarations
      * @param descriptor the client span's operation and target
      * @param attributes the protocol's span attributes
-     * @param call the call, run once
+     * @param call sends the call, once per attempt
      */
-    public ContractInvocation(String namespace, ConsumedOperationView operation,
-            ClientSpanDescriptor descriptor, Map<AttributeKey<String>, String> attributes,
-            Callable<ConsumedResult> call) {
-        this.namespace = namespace;
+    public ContractInvocation(ContractClientAdapter adapter, boolean idempotent,
+            ConsumedOperationView operation, ClientSpanDescriptor descriptor,
+            Map<AttributeKey<String>, String> attributes, Callable<ConsumedResult> call) {
+        this.adapter = adapter;
+        this.idempotent = idempotent;
+        this.namespace = adapter.getNamespace();
         this.operation = operation;
         this.descriptor = descriptor;
         this.attributes = attributes != null ? attributes : Map.of();
@@ -67,6 +74,26 @@ public class ContractInvocation extends ConsumedInvocation {
     @Override
     public ConsumedOperationView operation() {
         return operation;
+    }
+
+    @Override
+    public boolean idempotent() {
+        return idempotent;
+    }
+
+    @Override
+    protected RetryPolicy retryPolicy() {
+        return adapter.getRetryPolicy();
+    }
+
+    @Override
+    protected boolean isStopped() {
+        return adapter.isStopped();
+    }
+
+    @Override
+    protected RetryPolicy.Answer answerOf(ConsumedResult result) {
+        return result instanceof ContractResult contract ? contract.answer() : null;
     }
 
     @Override

@@ -20,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Outcome;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException;
 import io.ikanos.spec.util.IkanosMappers;
 
@@ -39,10 +40,12 @@ public final class ContractResult implements ConsumedResult {
     private final String reason;
     private final Throwable cause;
     private final String nativeCode;
+    private final RetryPolicy.Answer answer;
     private volatile String text;
 
     private ContractResult(ConsumedOperationView operation, JsonNode document,
-            boolean nativeDocument, int status, String reason, Throwable cause, String nativeCode) {
+            boolean nativeDocument, int status, String reason, Throwable cause, String nativeCode,
+            RetryPolicy.Answer answer) {
         this.operation = operation;
         this.document = document;
         this.nativeDocument = nativeDocument;
@@ -50,6 +53,7 @@ public final class ContractResult implements ConsumedResult {
         this.reason = reason;
         this.cause = cause;
         this.nativeCode = nativeCode;
+        this.answer = answer;
     }
 
     /**
@@ -60,7 +64,8 @@ public final class ContractResult implements ConsumedResult {
      */
     public static ContractResult success(ConsumedOperationView operation, JsonNode document,
             boolean nativeDocument) {
-        return new ContractResult(operation, document, nativeDocument, 200, "OK", null, null);
+        return new ContractResult(operation, document, nativeDocument, 200, "OK", null, null,
+                null);
     }
 
     /**
@@ -73,7 +78,25 @@ public final class ContractResult implements ConsumedResult {
      */
     public static ContractResult failure(ConsumedOperationView operation, int status,
             String reason, Throwable cause, String nativeCode) {
-        return new ContractResult(operation, null, false, status, reason, cause, nativeCode);
+        return new ContractResult(operation, null, false, status, reason, cause, nativeCode,
+                null);
+    }
+
+    /**
+     * This failure, with the upstream's answer behind it: without one, it is not retried, as its
+     * status may stand for something else, such as {@code 502} for a result that cannot be used.
+     *
+     * @param answer the answer, or {@code null}
+     * @return the same failure
+     */
+    public ContractResult answered(RetryPolicy.Answer answer) {
+        return new ContractResult(operation, document, nativeDocument, status, reason, cause,
+                nativeCode, answer);
+    }
+
+    /** @return the upstream's answer behind a failure, or {@code null} when it is not retried */
+    RetryPolicy.Answer answer() {
+        return answer;
     }
 
     /** @return the protocol's own code, or {@code null} */

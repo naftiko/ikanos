@@ -583,7 +583,7 @@ class GrpcConsumedAdapterTest {
     }
 
     /** A self-signed PKCS12 keystore for a server, valid for the given subject alternative names. */
-    private static Path selfSignedStore(Path dir, String san) throws Exception {
+    static Path selfSignedStore(Path dir, String san) throws Exception {
         Path store = dir.resolve("server.p12");
         Process keytool = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
@@ -596,7 +596,7 @@ class GrpcConsumedAdapterTest {
     }
 
     /** Starts the orders fixture over TLS with the key of a keystore. */
-    private static int startTls(OrdersFixture fixture, Path store) throws Exception {
+    static int startTls(OrdersFixture fixture, Path store) throws Exception {
         java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
         try (java.io.InputStream in = java.nio.file.Files.newInputStream(store)) {
             keys.load(in, "changeit".toCharArray());
