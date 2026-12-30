@@ -56,7 +56,8 @@ public class OutputParameterListOrMapDeserializer extends ValueDeserializer<List
                 try {
                     // Inject the map key as "name" into the node so that
                     // OutputParameterDeserializer can apply the value→mapping routing
-                    // for ConsumedOutputParameter (value starts with '$').
+                    // for ConsumedOutputParameter (a value that is a JSONPath: '$', or
+                    // starting with '$.' or '$[', OutputParameterSpec.isJsonPath).
                     JsonNode valueNode = entry.getValue();
                     if (valueNode.isObject() && !valueNode.has("name")) {
                         ((ObjectNode) valueNode).put("name", entry.getKey());

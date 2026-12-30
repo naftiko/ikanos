@@ -54,6 +54,7 @@ import io.ikanos.validation.InputDefaults;
 import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
@@ -264,6 +265,11 @@ public class McpClientAdapter extends ClientAdapter {
     @Override
     public boolean declaresOperation(String operationName) {
         return getMcpClientSpec().getTools().containsKey(operationName);
+    }
+
+    @Override
+    public OperationSpec operationSpec(String operationName) {
+        return getMcpClientSpec().getTools().get(operationName);
     }
 
     @Override

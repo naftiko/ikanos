@@ -46,6 +46,7 @@ import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.validation.CallerRoot;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
 import io.ikanos.spec.consumes.sql.SqlConnectionSpec;
 import io.ikanos.spec.consumes.sql.SqlOutParameterSpec;
@@ -69,7 +70,8 @@ import io.ikanos.spec.consumes.sql.SqlProcedureSpec;
  *       default), the connection and every procedure are checked at once, so a typo stops the
  *       capability; with {@code discovery: off}, {@code start()} does not wait for a connection
  *       (the pool still opens its connections in the background), and a database that is down at
- *       start-up only fails the calls that need it.</li>
+ *       start-up only fails the calls that need it. When every procedure is mocked (all its
+ *       outputs static, #1543), no pool is created and nothing is verified.</li>
  *   <li><b>Call</b> — a pooled connection is set read-only, the statement is prepared and bound,
  *       and its rows become the document of
  *       {@link SqlRowDocument}. Failures become a status mapped from the SQLState
@@ -389,7 +391,19 @@ public class SqlClientAdapter extends ClientAdapter {
         return jdbcUrl;
     }
 
-    /** @return the pool, or {@code null} before {@link #start()} and after {@link #stop()} */
+    /**
+     * Whether every declared procedure is mocked, all its outputs static (#1543): no call ever
+     * reaches the database, so {@link #start()} opens no pool. Package-private for tests.
+     */
+    boolean allProceduresMocked() {
+        return !procedures.isEmpty() && procedures.values().stream()
+                .allMatch(procedure -> procedure.spec() != null && procedure.spec().isMocked());
+    }
+
+    /**
+     * @return the pool, or {@code null} before {@link #start()}, after {@link #stop()}, and when
+     *         every procedure is mocked
+     */
     HikariDataSource dataSource() {
         return pool;
     }
@@ -397,6 +411,12 @@ public class SqlClientAdapter extends ClientAdapter {
     @Override
     public boolean declaresOperation(String operationName) {
         return procedures.containsKey(operationName);
+    }
+
+    @Override
+    public OperationSpec operationSpec(String operationName) {
+        Procedure procedure = procedures.get(operationName);
+        return procedure != null ? procedure.spec() : null;
     }
 
     @Override
@@ -813,6 +833,13 @@ public class SqlClientAdapter extends ClientAdapter {
     @Override
     public void start() throws Exception {
         if (pool != null) {
+            return;
+        }
+        if (allProceduresMocked()) {
+            // Every call is answered by its static outputs (#1543): no pool, so no connection
+            // is ever opened to the database, nor any verified
+            LOGGER.info("consumes type sql '" + getNamespace() + "' opens no connection pool:"
+                    + " every procedure is mocked");
             return;
         }
         HikariConfig config = poolConfig();

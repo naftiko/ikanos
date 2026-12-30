@@ -21,6 +21,16 @@ capability:
             - name: first-id
               type: string
               value: $.invoices[0].id
+          get-invoice:
+            method: GET
+            # Static values, not JSONPaths (#1543): a tag reads the call's inputs
+            outputParameters:
+              number:
+                type: string
+                value: '{{number}}'
+              total:
+                type: number
+                value: 42
   aggregates:
   - namespace: shop
     flows:

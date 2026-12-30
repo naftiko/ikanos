@@ -79,6 +79,7 @@ public class ValidateCommand implements Callable<Integer> {
                 System.out.println("✓ Validation successful!");
                 System.out.println("  File: " + filePath);
                 System.out.println("  Status: OK");
+                printMocked(report.mocked());
                 printWarnings(report.warnings());
                 return 0;
             } else {
@@ -109,6 +110,20 @@ public class ValidateCommand implements Callable<Integer> {
         }
     }
     
+    /**
+     * List the mocked consumed operations (#1543): every output is a static value, so a call to
+     * one sends no request.
+     */
+    private static void printMocked(List<String> mocked) {
+        if (mocked.isEmpty()) {
+            return;
+        }
+        System.out.println("\nMocked consumed operations (static outputs, no request sent):");
+        for (String operation : mocked) {
+            System.out.println("  - " + operation);
+        }
+    }
+
     /**
      * Print warnings to standard output: they do not fail the validation.
      */

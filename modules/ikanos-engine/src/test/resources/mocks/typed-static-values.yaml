@@ -1,0 +1,125 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Typed static values
+  description: Mock MCP tools, REST operations and flows that answer typed static values (#1541)
+  tags:
+  - Test
+  - Mock
+  created: '2026-12-23'
+  modified: '2026-12-23'
+capability:
+  aggregates:
+  - title: Fleet
+    namespace: fleet
+    flows:
+      plan-voyage:
+        description: Plans a voyage for a ship.
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: IMO number of the ship
+        outputParameters:
+          voyageId:
+            type: string
+            value: V-{{imo}}
+          days:
+            type: number
+            value: 3
+          confirmed:
+            type: boolean
+            value: "true"
+          legs:
+            type: array
+            value:
+            - from: NOOSL
+              to: NLRTM
+            - from: NLRTM
+              to: SGSIN
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9210
+    namespace: shipyard-tools
+    description: Mock MCP tools with typed static values.
+    tools:
+      get-ship:
+        description: Get a ship by IMO number.
+        inputParameters:
+          imo_number:
+            type: string
+            required: true
+            description: IMO number of the ship
+        outputParameters:
+          ship:
+            type: object
+            value:
+              imo: '{{imo_number}}'
+              status: active
+              crew: 12
+          tonnage:
+            type: number
+            value: 51200
+          active:
+            type: boolean
+            value: true
+          ports:
+            type: array
+            value:
+            - NOOSL
+            - NLRTM
+            - SGSIN
+      plan-voyage:
+        description: Plan a voyage.
+        ref: fleet.plan-voyage
+  - type: rest
+    address: localhost
+    port: 9211
+    namespace: shipyard-api
+    resources:
+      ships:
+        path: /ships
+        description: Ships
+        operations:
+          get-ship:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: query
+                type: string
+                description: IMO number of the ship
+            outputParameters:
+              imo:
+                type: string
+                value: '{{imo_number}}'
+              tonnage:
+                type: number
+                value: 51200
+              active:
+                type: boolean
+                value: true
+              crew:
+                type: array
+                value:
+                - name: Ana Silva
+                  role: master
+                - name: Joe Park
+                  role: engineer
+              specs:
+                type: object
+                properties:
+                  length:
+                    type: number
+                    value: "229"
+      voyages:
+        path: /voyages
+        description: Voyages
+        operations:
+          plan-voyage:
+            method: GET
+            ref: fleet.plan-voyage
+            inputParameters:
+              imo:
+                in: query
+                type: string
+                description: IMO number of the ship

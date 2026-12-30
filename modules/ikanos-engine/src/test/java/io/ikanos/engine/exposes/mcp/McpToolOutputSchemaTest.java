@@ -143,16 +143,17 @@ class McpToolOutputSchemaTest {
     }
 
     @Test
-    void forCallShouldDescribeNestedStaticValueAsString() {
+    void forCallShouldDescribeNestedStaticValueAsItsDeclaredType() {
         OutputParameterSpec source = scalar("source", "number", null);
-        source.setValue("registry");
+        source.setValue("42");
         OutputParameterSpec root = object(null, scalar("imo", "string", "$.imo"), source);
 
         Map<String, Object> sourceSchema =
                 property(properties(McpToolOutputSchema.forCall(List.of(root))), "source");
 
-        assertEquals("string", sourceSchema.get("type"),
-                "static values are always emitted as non-null text, whatever the declared type");
+        assertEquals(List.of("number", "null"), sourceSchema.get("type"),
+                "#1541: a static value is answered as its declared type, null when it does not"
+                        + " convert");
     }
 
     @Test

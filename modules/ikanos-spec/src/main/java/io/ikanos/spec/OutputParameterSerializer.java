@@ -66,8 +66,8 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
 
         // Static runtime value (MappedOutputParameter, or a named mock output). A named
         // parameter writes its mapping as "value" above: one key cannot hold both.
-        if (spec.getValue() != null && !node.has("value")) {
-            node.put("value", spec.getValue());
+        if (spec.getValueNode() != null && !node.has("value")) {
+            node.set("value", spec.getValueNode());
         }
 
         if (spec.getConstant() != null) {
@@ -205,8 +205,8 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
             node.put("mapping", spec.getMapping());
         }
 
-        if (spec.getValue() != null) {
-            node.put("value", spec.getValue());
+        if (spec.getValueNode() != null) {
+            node.set("value", spec.getValueNode());
         }
 
         if (spec.getConstant() != null) {

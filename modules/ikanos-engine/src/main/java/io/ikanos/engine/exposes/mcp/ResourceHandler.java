@@ -40,6 +40,7 @@ import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -523,6 +524,10 @@ public class ResourceHandler {
             return readFlow(spec, uri, flow, flowInputs(flow, parameters));
         }
 
+        if (isMock(spec)) {
+            return List.of(readMock(spec, uri, parameters));
+        }
+
         ConsumedResult found =
                 stepExecutor.execute(spec.getCall(), spec.getSteps(), parameters,
                         "Resource '" + spec.getName() + "'");
@@ -547,6 +552,30 @@ public class ResourceHandler {
         String mimeType = spec.getMimeType() != null ? spec.getMimeType() : "application/json";
         return List.of(ResourceContent.text(uri, mimeType, text)
                 .withFreshness(freshness(spec, found)));
+    }
+
+    /**
+     * Whether a dynamic resource is a mock (#1542): no {@code call}, {@code steps}, {@code ref}
+     * or {@code location}, and output parameters, as for an MCP tool. Its reads answer the JSON
+     * its static values build, without any upstream call.
+     */
+    static boolean isMock(McpServerResourceSpec spec) {
+        return spec.getCall() == null && spec.getRef() == null && !spec.isStatic()
+                && (spec.getSteps() == null || spec.getSteps().isEmpty())
+                && spec.getOutputParameters() != null && !spec.getOutputParameters().isEmpty();
+    }
+
+    /**
+     * Read a mock resource: the JSON object its output parameters build, typed, with Mustache
+     * resolved against the URI template variables and {@code with} values (#1542).
+     */
+    private static ResourceContent readMock(McpServerResourceSpec spec, String uri,
+            Map<String, Object> parameters) throws IOException {
+        ObjectMapper mapper = IkanosMappers.json();
+        JsonNode mock = Resolver.buildMockData(spec.getOutputParameters(), mapper, parameters);
+        String mimeType = spec.getMimeType() != null ? spec.getMimeType() : "application/json";
+        return ResourceContent.text(uri, mimeType,
+                mapper.writeValueAsString(mock != null ? mock : mapper.createObjectNode()));
     }
 
     /**
