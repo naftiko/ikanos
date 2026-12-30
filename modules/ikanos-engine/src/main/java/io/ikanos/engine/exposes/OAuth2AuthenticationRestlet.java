@@ -242,10 +242,11 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     boolean verifySignature(SignedJWT jwt) throws JOSEException, KeysUnavailableException {
         String kid = jwt.getHeader().getKeyID();
 
-        CachedKeys cached = getCachedOrFetchJwkSet();
+        long deadline = lookupDeadline();
+        CachedKeys cached = getCachedOrFetchJwkSet(deadline);
         JWK key = hasKeys(cached) ? findKey(cached.keys(), kid) : null;
         if (key == null) {
-            cached = refreshJwkSet();
+            cached = refreshJwkSet(true, deadline);
             key = hasKeys(cached) ? findKey(cached.keys(), kid) : null;
         }
 
@@ -386,25 +387,32 @@ public class OAuth2AuthenticationRestlet extends Restlet {
      */
     void ensureInitialized() {
         if (!initialized) {
-            lookUpKeys();
+            lookUpKeys(true, lookupDeadline());
         }
+    }
+
+    /** Until when a request may wait for lookups, on the {@link System#nanoTime} scale. */
+    private long lookupDeadline() {
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lookupWaitMillis);
     }
 
     /**
      * Has the keys looked up, unless that was done less than {@value #JWKS_MIN_REFRESH_MS} ms ago,
-     * and waits for it at most {@link #lookupWaitMillis}. One lookup runs at a time, on a thread of
-     * its own, so a slow server never holds a request longer than that and its late answer still
-     * counts. While the server fails, only the request that starts a lookup waits for it.
+     * and waits for it until {@code deadline}. One lookup runs at a time, on a thread of its own,
+     * so a slow server never holds a request longer than that and its late answer still counts.
+     * Once a lookup failed, only the request that starts the next one waits for it.
+     *
+     * @param joinRunning whether to wait for a lookup that another request started
      */
-    private void lookUpKeys() {
+    private void lookUpKeys(boolean joinRunning, long deadline) {
         if (isWithin(lastLookup, JWKS_MIN_REFRESH_MS)) {
             return;
         }
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch running = lookup.compareAndExchange(null, started);
         if (running != null) {
-            if (!lastLookupFailed) {
-                await(running);
+            if (joinRunning && !lastLookupFailed) {
+                await(running, deadline);
             }
             return;
         }
@@ -427,7 +435,7 @@ public class OAuth2AuthenticationRestlet extends Restlet {
             endLookup(started);
             throw e;
         }
-        await(started);
+        await(started, deadline);
     }
 
     private void endLookup(CountDownLatch ended) {
@@ -435,9 +443,9 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         ended.countDown();
     }
 
-    private void await(CountDownLatch running) {
+    private static void await(CountDownLatch running, long deadline) {
         try {
-            running.await(lookupWaitMillis, TimeUnit.MILLISECONDS);
+            running.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -536,20 +544,22 @@ public class OAuth2AuthenticationRestlet extends Restlet {
 
     /**
      * The cached keys, looked up again once they are older than the cache allows. While that
-     * fails, or takes too long, the cached ones still apply.
+     * fails, or takes too long, the cached ones still apply. A request that finds the lookup running
+     * uses them at once, unless they are more than twice that old, as after a time without calls:
+     * the server may have withdrawn them long ago.
      */
-    CachedKeys getCachedOrFetchJwkSet() {
+    CachedKeys getCachedOrFetchJwkSet(long deadline) {
         CachedKeys cached = cachedKeys;
         if (cached == null || isWithin(cached.readAt(), JWKS_CACHE_TTL_MS)) {
             return cached;
         }
-        return refreshJwkSet();
+        return refreshJwkSet(!isWithin(cached.readAt(), 2 * JWKS_CACHE_TTL_MS), deadline);
     }
 
     /** The cached keys, looked up again unless that was just done or never succeeded yet. */
-    CachedKeys refreshJwkSet() {
+    CachedKeys refreshJwkSet(boolean joinRunning, long deadline) {
         if (initialized) {
-            lookUpKeys();
+            lookUpKeys(joinRunning, deadline);
         }
         return cachedKeys;
     }

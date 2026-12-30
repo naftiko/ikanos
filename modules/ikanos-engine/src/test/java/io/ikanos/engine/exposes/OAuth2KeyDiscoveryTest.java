@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -269,6 +270,37 @@ class OAuth2KeyDiscoveryTest {
         assertEquals(Status.SUCCESS_OK, call(token(key)).getStatus());
         assertEquals(List.of(METADATA, JWKS, JWKS, METADATA, OIDC), fetched,
                 "A failed refresh is throttled too");
+    }
+
+    @Test
+    void cachedKeysShouldApplyAtOnceWhileAnotherRequestRefreshesThem() throws Exception {
+        serveKeys(key);
+        call(token(key));
+        now.addAndGet(OAuth2AuthenticationRestlet.JWKS_CACHE_TTL_MS);
+        CompletableFuture<Response> slow = startSlowCall();
+
+        Response during = async(() -> call(tokenOf(key))).get(60, TimeUnit.SECONDS);
+        assertFalse(slow.isDone(), "The refresh should still be running");
+        fetchReleased.countDown();
+
+        assertEquals(Status.SUCCESS_OK, during.getStatus());
+        assertEquals(Status.SUCCESS_OK, slow.get(60, TimeUnit.SECONDS).getStatus());
+    }
+
+    @Test
+    void longExpiredKeysShouldNotApplyBeforeTheirRefreshEnds() throws Exception {
+        serveKeys(key);
+        call(token(key));
+        serveKeys(rotatedKey);
+        now.addAndGet(2 * OAuth2AuthenticationRestlet.JWKS_CACHE_TTL_MS);
+        CompletableFuture<Response> slow = startSlowCall();
+        CompletableFuture<Response> during = async(() -> call(tokenOf(key)));
+        fetchReleased.countDown();
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED,
+                slow.get(60, TimeUnit.SECONDS).getStatus());
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED,
+                during.get(60, TimeUnit.SECONDS).getStatus());
     }
 
     @Test
