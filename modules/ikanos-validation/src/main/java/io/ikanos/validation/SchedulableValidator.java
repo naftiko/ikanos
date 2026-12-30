@@ -154,9 +154,11 @@ public final class SchedulableValidator {
                                 ? "Cancels one of the schedules this server lists, by its"
                                         + " scheduleId, even one another caller created: it runs"
                                         + " no more."
-                                : "Cancels one of the schedules you created, by its scheduleId:"
+                                : "Cancels one of the schedules you created, on the flows this server's"
+                                        + " scheduling tools run, by its scheduleId:"
                                         + " it runs no more.")
-                                + " Cancelling a schedule that is already gone succeeds."
+                                + " Cancelling a schedule that is already gone succeeds; one of yours on a flow"
+                                + " of another server is an error."
                                 + (schedules.getAdminScope() == null ? ""
                                         : " For an administrator, it cancels any caller's"
                                                 + " schedule: check 'own' in the list first."));

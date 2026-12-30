@@ -211,7 +211,8 @@ final class ScheduleTools {
                         + "' is required: the scheduleId of the schedule to cancel", true);
             }
             schedules.cancel(scheduleId, principal, flows, all);
-            // The same answer whether it was there, gone already or another caller's
+            // The same answer whether it was there, gone already or another caller's; one of the
+            // caller's own that this server cannot cancel is refused above
             ObjectNode cancelled = IkanosMappers.json().createObjectNode();
             cancelled.put(SchedulableValidator.SCHEDULE_ID, scheduleId);
             cancelled.put("active", false);

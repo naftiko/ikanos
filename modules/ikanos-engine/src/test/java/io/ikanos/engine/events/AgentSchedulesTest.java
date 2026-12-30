@@ -686,7 +686,13 @@ class AgentSchedulesTest {
     void cancelShouldNotReachAScheduleOfAFlowItIsNotAskedFor() {
         String mine = create(ALICE, "Q-1", "{\"everyMs\": 7200000}");
 
-        assertFalse(replica.schedules.cancel(mine, ALICE, Set.of(OTHER_FLOW), true));
+        String message = assertThrows(RefusedException.class, () -> replica.schedules.cancel(
+                mine, ALICE, Set.of(OTHER_FLOW), false)).getMessage();
+        assertTrue(message.contains("still active") && message.contains(FLOW), message);
+        for (boolean all : List.of(true, false)) {
+            assertFalse(replica.schedules.cancel(mine, BOB, Set.of(OTHER_FLOW), all),
+                    "Nobody else learns that it is there");
+        }
         assertTrue(stores.schedules().get(mine).isPresent());
     }
 

@@ -643,17 +643,24 @@ public final class AgentSchedules {
      * another caller's schedules.
      *
      * @return whether a schedule was removed
+     * @throws RefusedException when it is {@code principal}'s and still to run, on another flow
      */
     public boolean cancel(String id, Principal principal, Collection<String> flows, boolean all) {
         if (id == null || id.length() > 255) {
             return false;
         }
         StoredSchedule schedule = store.get(id).orElse(null);
-        if (schedule == null || !known(flows).contains(schedule.flow())) {
+        boolean own = schedule != null && schedule.owner().equals(principal.owner());
+        if (schedule == null || (!all && !own)) {
             return false;
         }
-        boolean own = schedule.owner().equals(principal.owner());
-        if (!all && !own) {
+        if (!known(flows).contains(schedule.flow())) {
+            if (own) {
+                // Only its owner learns that it is there: it is not to be taken for cancelled
+                throw new RefusedException("This schedule is yours and still active, but it runs"
+                        + " flow '" + schedule.flow() + "', which no scheduling tool of this"
+                        + " server runs: cancel it on the server that schedules that flow");
+            }
             return false;
         }
         if (!store.delete(id)) {
