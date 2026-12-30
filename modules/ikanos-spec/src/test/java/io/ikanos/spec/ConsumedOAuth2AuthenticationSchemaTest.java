@@ -441,6 +441,7 @@ class ConsumedOAuth2AuthenticationSchemaTest {
     @Test
     void referenceExamplesShouldValidateAgainstSchema() throws Exception {
         for (String resource : List.of("schemas/examples/capability-oauth2-login.yml",
+                "schemas/examples/capability-oauth2-token-exchange.yml",
                 "schemas/examples/capability-enterprise-authorization.yml")) {
             try (InputStream in = ConsumedOAuth2AuthenticationSchemaTest.class.getClassLoader()
                     .getResourceAsStream(resource)) {
