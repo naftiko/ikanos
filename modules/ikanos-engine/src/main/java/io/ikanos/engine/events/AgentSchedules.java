@@ -749,6 +749,11 @@ public final class AgentSchedules {
      * @return whether it was there
      */
     boolean cancelByOperator(String id) {
+        return cancelByOperator(store, id);
+    }
+
+    /** The same on a store whose schedules no flow of the capability takes any more. */
+    static boolean cancelByOperator(ScheduleStore store, String id) {
         StoredSchedule schedule = id == null || id.length() > 255 ? null
                 : store.get(id).orElse(null);
         if (schedule == null || !store.delete(id)) {

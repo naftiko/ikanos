@@ -1143,8 +1143,9 @@ public final class EventsRuntime {
      * @throws java.util.NoSuchElementException when there is no such schedule
      */
     public ObjectNode cancelSchedule(String scheduleId) {
-        AgentSchedules created = agentSchedules;
-        if (created == null || !created.cancelByOperator(scheduleId)) {
+        // Of a flow that takes schedules no more too, even when none does: those stay until a day
+        // after their expiry, and nobody else could remove them
+        if (scheduleStore == null || !AgentSchedules.cancelByOperator(scheduleStore, scheduleId)) {
             throw new java.util.NoSuchElementException("No schedule '"
                     + AgentSchedules.printable(scheduleId) + "'");
         }

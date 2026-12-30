@@ -575,6 +575,31 @@ class ScheduleToolsIntegrationTest {
         assertEquals(0, listed("alice").size());
     }
 
+    @Test
+    void theControlPortShouldCancelAScheduleOnceNoFlowTakesAnyMore() throws Exception {
+        start();
+        String id = create("alice", "Q-1", IN_A_WEEK);
+        capability.stop();
+        String clock = document(local(), STEP)
+                .replaceAll("(?s) +schedulable:.*?(?= +inputParameters:\\R +quoteId: \\{ type)",
+                        "          on: { schedule: { everyMs: 86400000 } }\n")
+                .replace("required: true", "default: Q-0")
+                .replaceAll("(?s) +tools:\\R.*?(?= +- type: control)", """
+                              tools:
+                                read-quote:
+                                  description: Reads a quote.
+                                  call: quotes.get-quote
+                        """);
+        capability = new Capability(IkanosMappers.yaml().readValue(clock, IkanosSpec.class));
+        capability.start();
+
+        assertEquals(0, JSON.readTree(control("GET", "/events/schedules").body())
+                .path("schedules").valueStream()
+                .filter(schedule -> schedule.has("scheduleId")).count());
+        assertEquals(200, control("POST", "/events/schedules/" + id + "/cancel").statusCode());
+        assertEquals(404, control("POST", "/events/schedules/" + id + "/cancel").statusCode());
+    }
+
     // ── A restart, and a run ──
 
     @Test
