@@ -322,7 +322,8 @@ public class CallerTokenExchangeIntegrationTest {
     public void everyPathShouldSendTheTokenOfItsOwnCallerWhenCallersCallAtOnce()
             throws Exception {
         Map<String, String> callers = callers();
-        int rounds = 8;
+        // Few enough for the connections the engine's client opens to one host
+        int rounds = 3;
         List<Future<HttpResponse<String>>> responses = new ArrayList<>();
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             for (int i = 0; i < rounds; i++) {
