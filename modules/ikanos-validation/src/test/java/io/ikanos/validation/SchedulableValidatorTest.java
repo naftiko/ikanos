@@ -512,6 +512,18 @@ class SchedulableValidatorTest {
     }
 
     @Test
+    void checkShouldRefuseATokenBesideAForwardedIdentity() {
+        String both = AUTHENTICATION + SCOPES + "      trust:\n        mode: forwarded\n";
+        assertOneError("cannot tell a caller's token from the gateway's own", AUTHENTICATION,
+                both);
+        assertOneError("Keep one of the two", AUTHENTICATION, both);
+        assertEquals(List.of(), errors(AUTHENTICATION, both, "cancel: cancel-schedule", SHARED));
+        assertOneError("does not go with 'trust'", AUTHENTICATION, both,
+                "cancel: cancel-schedule",
+                SHARED + "\n        adminScope: \"schedules:admin\"");
+    }
+
+    @Test
     void checkShouldRefuseAnAdapterWithScheduleToolsAndNoSchedulesForBothReasons() {
         List<String> errors = errors(AUTHENTICATION, "", """
                       schedules:

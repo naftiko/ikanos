@@ -551,7 +551,12 @@ public final class SchedulableValidator {
                     + " creates one: give a tool 'schedule: <namespace>.<flow>', or remove"
                     + " 'schedules'.");
         }
-        if (schedules.getAdminScope() != null && !validatesTokens(mcp)) {
+        if (schedules.getAdminScope() != null && validatesTokens(mcp) && trustsForwarded(mcp)) {
+            findings.errors().add("The schedules.adminScope of " + lower(adapter)
+                    + " does not go with 'trust' with mode 'forwarded': the scopes may be those"
+                    + " of the gateway's own token, which would make each of its callers an"
+                    + " administrator.");
+        } else if (schedules.getAdminScope() != null && !validatesTokens(mcp)) {
             findings.errors().add("The schedules.adminScope of " + lower(adapter)
                     + " needs 'authentication: oauth2', over HTTP: a scope is read from the"
                     + " caller's validated token.");
@@ -576,9 +581,14 @@ public final class SchedulableValidator {
             findings.errors().add(adapter + " lets callers create, list and cancel schedules, but "
                     + whyUnnamed(mcp) + ": all of them would be one owner, so each would see and"
                     + " cancel the others' schedules, inputs included, and they would share one"
-                    + " maxPerPrincipal. Declare 'authentication: oauth2' on the adapter, over"
-                    + " HTTP, or 'trust' with mode 'forwarded' behind a gateway that names the"
-                    + " caller. If a single agent uses this adapter, or its callers may manage"
+                    + " maxPerPrincipal. " + (validatesTokens(mcp)
+                            ? "Keep one of the two: remove 'trust' when each caller sends their"
+                                    + " own token, or authenticate the gateway another way, such"
+                                    + " as 'bearer', when it forwards the caller."
+                            : "Declare 'authentication: oauth2' on the adapter, over HTTP, or"
+                                    + " 'trust' with mode 'forwarded' behind a gateway that names"
+                                    + " the caller.")
+                    + " If a single agent uses this adapter, or its callers may manage"
                     + " each other's schedules, declare 'schedules.sharedOwner: true'.");
         } else if (named && shared) {
             findings.errors().add(adapter + " declares 'schedules.sharedOwner: true', but its"
@@ -595,16 +605,26 @@ public final class SchedulableValidator {
     /**
      * Whether the adapter learns who is calling: from a validated token, or from a trusted
      * gateway. A {@code basic}, {@code digest}, {@code bearer} or {@code apikey} credential is
-     * one the callers share.
+     * one the callers share. An adapter with both does not: the token may be the gateway's own,
+     * the same for all its callers, or the caller's, passed on, and nothing says which.
      */
     static boolean namesCallers(McpServerSpec mcp) {
-        return validatesTokens(mcp) || (!mcp.isStdio() && mcp.getTrust() != null
-                && McpTrustSpec.MODE_FORWARDED.equals(mcp.getTrust().getMode()));
+        return validatesTokens(mcp) != trustsForwarded(mcp);
+    }
+
+    /** Whether a trusted gateway forwards who is calling: stdio has none. */
+    private static boolean trustsForwarded(McpServerSpec mcp) {
+        return !mcp.isStdio() && mcp.getTrust() != null
+                && McpTrustSpec.MODE_FORWARDED.equals(mcp.getTrust().getMode());
     }
 
     private static String whyUnnamed(McpServerSpec mcp) {
         if (mcp.isStdio()) {
             return "its transport, stdio, authenticates nobody";
+        }
+        if (validatesTokens(mcp)) {
+            return "with both 'authentication: oauth2' and 'trust' with mode 'forwarded', it"
+                    + " cannot tell a caller's token from the gateway's own";
         }
         return mcp.getAuthentication() == null ? "it declares no authentication that names them"
                 : "its authentication, '" + mcp.getAuthentication().getType() + "', is one"

@@ -1333,16 +1333,28 @@ function validatesTokens(adapter) {
     && adapter.authentication.type === "oauth2";
 }
 
-/** Whether an MCP adapter learns who is calling, from a token or from a trusted gateway. */
+/** Whether a trusted gateway forwards who is calling an MCP adapter: stdio has none. */
+function trustsForwarded(adapter) {
+  return adapter.transport !== "stdio" && isObject(adapter.trust)
+    && adapter.trust.mode === "forwarded";
+}
+
+/**
+ * Whether an MCP adapter learns who is calling, from a token or from a trusted gateway. With both,
+ * the token may be the gateway's own, the same for all its callers.
+ */
 function namesCallers(adapter) {
-  return validatesTokens(adapter) || (adapter.transport !== "stdio" && isObject(adapter.trust)
-    && adapter.trust.mode === "forwarded");
+  return validatesTokens(adapter) !== trustsForwarded(adapter);
 }
 
 /** Why an MCP adapter cannot tell its callers apart. */
 function whyUnnamed(adapter) {
   if (adapter.transport === "stdio") {
     return "its transport, stdio, authenticates nobody";
+  }
+  if (validatesTokens(adapter)) {
+    return "with both 'authentication: oauth2' and 'trust' with mode 'forwarded', it cannot tell a "
+      + "caller's token from the gateway's own";
   }
   return isObject(adapter.authentication)
     ? "its authentication, '" + adapter.authentication.type
@@ -1549,7 +1561,15 @@ function checkSchedulable(document, check, results) {
               });
             }
           });
-          if (typeof schedules.adminScope === "string" && !validatesTokens(adapter)) {
+          if (typeof schedules.adminScope === "string" && validatesTokens(adapter)
+              && trustsForwarded(adapter)) {
+            results.push({
+              message: "schedules.adminScope does not go with 'trust' with mode 'forwarded': the "
+                + "scopes may be those of the gateway's own token, which would make each of its "
+                + "callers an administrator.",
+              path: adapterPath.concat("schedules", "adminScope"),
+            });
+          } else if (typeof schedules.adminScope === "string" && !validatesTokens(adapter)) {
             results.push({
               message: "schedules.adminScope needs 'authentication: oauth2' on the adapter, over "
                 + "HTTP: a scope is read from the caller's validated token.",
@@ -1584,8 +1604,12 @@ function checkSchedulable(document, check, results) {
             message: "MCP adapter '" + adapter.namespace + "' lets callers create, list and cancel "
               + "schedules, but " + whyUnnamed(adapter) + ": all of them would be one owner, so "
               + "each would see and cancel the others' schedules, inputs included, and they would "
-              + "share one maxPerPrincipal. Declare 'authentication: oauth2' on the adapter, over "
-              + "HTTP, or 'trust' with mode 'forwarded' behind a gateway that names the caller. If "
+              + "share one maxPerPrincipal. " + (validatesTokens(adapter)
+                ? "Keep one of the two: remove 'trust' when each caller sends their own token, or "
+                  + "authenticate the gateway another way, such as 'bearer', when it forwards the "
+                  + "caller. If "
+                : "Declare 'authentication: oauth2' on the adapter, over HTTP, or 'trust' with "
+                  + "mode 'forwarded' behind a gateway that names the caller. If ")
               + "a single agent uses this adapter, or its callers may manage each other's "
               + "schedules, declare 'schedules.sharedOwner: true'.",
             path: isObject(schedules) ? adapterPath.concat("schedules")

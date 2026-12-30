@@ -3426,7 +3426,8 @@ rules:
       An MCP adapter with a `schedule` tool declares `schedules.list` and
       `schedules.cancel`, the names of two generated tools, distinct from
       each other and from the tools it declares. `schedules.adminScope`
-      needs `authentication: oauth2`, over HTTP, and is listed in its `scopes`.
+      needs `authentication: oauth2`, over HTTP, and is listed in its `scopes`. It does
+      not go with `trust.mode: forwarded`.
     severity: error
     recommended: true
     given: "$"
@@ -3442,7 +3443,8 @@ rules:
       with schedule tools must tell its callers apart: with
       `authentication: oauth2` over HTTP, or `trust.mode: forwarded` behind a
       gateway that names them. Under `bearer`, `apikey`, `basic`, `digest`,
-      no authentication or `transport: stdio`, every caller would see and
+      no authentication or `transport: stdio`, or with both `oauth2` and
+      `forwarded` (the token may be the gateway's own), every caller would see and
       cancel the others' schedules, inputs included: the capability does not
       start. When a single agent uses the adapter, or its callers may manage
       each other's schedules, declare `schedules.sharedOwner: true`, which an

@@ -3605,7 +3605,11 @@ public class IkanosPolychroRulesetTest {
                 exposes + "0].schedules", exposes + "1].schedules", exposes + "2].schedules",
                 exposes + "3].schedules", exposes + "4].schedules", exposes + "5].schedules",
                 exposes + "6].tools.schedule-check.schedule",
-                exposes + "7].schedules.sharedOwner", exposes + "8].schedules.sharedOwner"));
+                exposes + "7].schedules.sharedOwner", exposes + "8].schedules.sharedOwner",
+                exposes + "9].schedules"));
+        assertFiresOn("rules/polychro-schedulable-unnamed-callers.yaml",
+            "ikanos-schedulable-list-cancel", List.of(
+                exposes + "6].tools.schedule-check.schedule", exposes + "9].schedules.adminScope"));
     }
 
     @Test

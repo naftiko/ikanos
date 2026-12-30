@@ -135,6 +135,27 @@ capability:
         list: list-schedules
         cancel: cancel-schedule
         sharedOwner: true
+    - type: mcp
+      namespace: gateway-with-a-token
+      address: localhost
+      port: 3010
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
+        scopes: ["schedules:admin"]
+      trust:
+        mode: forwarded
+        agentIdentityHeader: X-Agent-Id
+        trustedNetworks: ["10.20.0.0/16"]
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        adminScope: "schedules:admin"
     - type: control
       address: localhost
       port: 9090
