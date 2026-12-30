@@ -50,7 +50,6 @@ import org.restlet.ext.mcp.McpInterceptor;
 import org.restlet.ext.mcp.McpRequestContext;
 import org.restlet.ext.mcp.McpSubscription;
 import reactor.core.publisher.Mono;
-import reactor.core.publisher.SignalType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -103,9 +102,9 @@ import tools.jackson.databind.node.ObjectNode;
  * that watch it, however many there are, so the store sees about one read per task and interval,
  * not one per stream.</p>
  *
- * <p>On stdio, where a stream has no connection to close, the server also tells the client that
- * it ended a stream, with {@code notifications/cancelled} naming the listen request, as MCP
- * 2026-07-28 requires ({@link StdioListenEnds}): Restlet's stdio connector does not.</p>
+ * <p>On stdio, where a stream has no connection to close, Restlet's stdio connector tells the
+ * client that the server ended a stream, with {@code notifications/cancelled} naming the listen
+ * request, as MCP 2026-07-28 requires (restlet-framework-java#1811).</p>
  */
 final class McpTaskNotifications {
 
@@ -187,8 +186,6 @@ final class McpTaskNotifications {
     /** The time, in nanoseconds, that dates the reads the streams share. */
     private final LongSupplier clock;
     private final SharedReads reads = new SharedReads();
-    /** Tells a stdio client that a stream ended, or {@code null} over HTTP. */
-    private final StdioListenEnds stdioEnds;
     /**
      * Removes the change listener, which is registered only while a stream is open, so a task
      * change costs no lookup of its task ID when nobody listens. Guarded by {@link #streams}.
@@ -213,7 +210,6 @@ final class McpTaskNotifications {
     McpTaskNotifications(McpTaskService tasks, McpChangeBroadcaster changes,
             ProtocolDispatcher dispatcher, boolean http, String namespace, LongSupplier clock) {
         this.clock = clock;
-        this.stdioEnds = http ? null : new StdioListenEnds();
         this.tasks = tasks;
         this.changes = changes;
         this.dispatcher = dispatcher;
@@ -281,9 +277,6 @@ final class McpTaskNotifications {
                                     "Invalid Request: " + e.getMessage(), null)));
                 }
                 context.attributes().put(STREAM, stream);
-                if (stdioEnds != null) {
-                    stdioEnds.expect(request.id());
-                }
                 if (stream.agreed.isEmpty()) {
                     // Nothing to send: acknowledged, then ended at once, gracefully
                     context.setStreamExpiry(Instant.EPOCH);
@@ -291,15 +284,7 @@ final class McpTaskNotifications {
                     tokenExpiry(transport).ifPresent(context::setStreamExpiry);
                     context.setStreamCheck(stream::mayDeliver);
                 }
-                return chain.proceed(message, context).doFinally(signal -> {
-                    stream.close();
-                    if (stdioEnds != null) {
-                        // Answered by the server: told to the client. Cancelled by the client, or
-                        // failed: there is nothing to tell.
-                        stdioEnds.finished(request.id(), signal == SignalType.ON_COMPLETE
-                                ? stream.endReason() : null);
-                    }
-                });
+                return chain.proceed(message, context).doFinally(signal -> stream.close());
             });
         };
     }
@@ -432,7 +417,7 @@ final class McpTaskNotifications {
         if (streams.isEmpty()) {
             return;
         }
-        streams.forEach(stream -> stream.end("The server is stopping"));
+        streams.forEach(TaskStream::end);
         long deadline = System.nanoTime() + timeout.toNanos();
         try {
             while (!streams.isEmpty() && System.nanoTime() < deadline) {
@@ -448,16 +433,6 @@ final class McpTaskNotifications {
     /** The number of reads the streams made of the store, for the tests. */
     long storeReads() {
         return reads.performed();
-    }
-
-    /** The output stdio is served on, which tells the client of the streams that ended. */
-    java.io.OutputStream stdioOutput(java.io.OutputStream output) {
-        return stdioEnds.wrap(output);
-    }
-
-    /** Hands the stdio connector's stream to the one that writes {@code notifications/cancelled}. */
-    void stdioTransport(org.restlet.util.StreamTransport transport) {
-        stdioEnds.bind(transport);
     }
 
     /** The number of open streams, for the tests. */
@@ -718,8 +693,6 @@ final class McpTaskNotifications {
         /** The tasks whose final state was sent, or that can no longer be read. */
         private final Set<String> ended = ConcurrentHashMap.newKeySet();
         private final AtomicBoolean ticking = new AtomicBoolean();
-        /** Why the server ended the stream, once it did; told to a stdio client. */
-        private volatile String endReason;
         /** Guarded by this stream's monitor. */
         private ScheduledFuture<?> ticker;
 
@@ -730,15 +703,6 @@ final class McpTaskNotifications {
             agreed.forEach(taskId -> entries.add(new AgreedTask(this, taskId)));
             this.elements = List.copyOf(entries);
             this.rescan = tasks.isShared() ? RESCAN_INTERVAL : LOCAL_RESCAN_INTERVAL;
-            if (agreed.isEmpty()) {
-                this.endReason = "The subscription names no task of this caller";
-            }
-        }
-
-        /** Why the server ended the stream, for a stdio client; never {@code null}. */
-        String endReason() {
-            String reason = endReason;
-            return reason != null ? reason : "Every task of the subscription has ended";
         }
 
         /**
@@ -941,15 +905,7 @@ final class McpTaskNotifications {
 
         /** Ends the stream: its check refuses the end marker published for it, or any change. */
         void end() {
-            end(null);
-        }
-
-        /** As {@link #end()}, saying why to a stdio client. */
-        void end(String reason) {
             if (!ending) {
-                if (reason != null && endReason == null) {
-                    endReason = reason;
-                }
                 ending = true;
                 changes.broadcast(new EndOfStream(this));
             }

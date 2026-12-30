@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -146,7 +147,7 @@ class McpTaskNotificationsStdioIntegrationTest {
         assertTrue(end.has("result"), "Every task ended: the request is answered");
         assertEquals("complete", end.path("result").path("resultType").asString());
         awaitNoStream();
-        assertToldTheStreamEnded(listenId, "Every task of the subscription has ended");
+        assertToldTheStreamEnded(listenId);
     }
 
     @Test
@@ -157,7 +158,7 @@ class McpTaskNotificationsStdioIntegrationTest {
         JsonNode end = take(message -> message.path("id").asInt(-1) == listenId);
 
         assertEquals("complete", end.path("result").path("resultType").asString());
-        assertToldTheStreamEnded(listenId, "The subscription names no task of this caller");
+        assertToldTheStreamEnded(listenId);
     }
 
     @Test
@@ -170,7 +171,7 @@ class McpTaskNotificationsStdioIntegrationTest {
         adapter.getTaskNotifications().endAll(java.time.Duration.ofSeconds(5));
 
         take(message -> message.path("id").asInt(-1) == listenId);
-        assertToldTheStreamEnded(listenId, "The server is stopping");
+        assertToldTheStreamEnded(listenId);
     }
 
     @Test
@@ -196,14 +197,15 @@ class McpTaskNotificationsStdioIntegrationTest {
 
     /**
      * MCP 2026-07-28: the server sends exactly one {@code notifications/cancelled} naming the
-     * listen request when it ends the stream, after the closing result, which Restlet's stdio
-     * connector does not.
+     * listen request when it ends the stream, after the closing result. Restlet's stdio connector
+     * sends it (restlet-framework-java#1811), with a reason of its own wording.
      */
-    private void assertToldTheStreamEnded(int listenId, String reason) throws Exception {
+    private void assertToldTheStreamEnded(int listenId) throws Exception {
         JsonNode cancelled = take(message -> "notifications/cancelled"
                 .equals(message.path("method").asString("")));
         assertEquals(listenId, cancelled.path("params").path("requestId").asInt(-1));
-        assertEquals(reason, cancelled.path("params").path("reason").asString());
+        assertFalse(cancelled.path("params").path("reason").asString("").isBlank(),
+                cancelled.toString());
         String more = session.poll(500);
         assertTrue(more == null || !more.contains("notifications/cancelled"),
                 "Once only: " + more);
