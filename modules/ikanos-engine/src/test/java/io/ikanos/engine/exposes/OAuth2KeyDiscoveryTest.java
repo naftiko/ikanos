@@ -207,13 +207,7 @@ class OAuth2KeyDiscoveryTest {
     void requestDuringTheFirstDiscoveryShouldWaitForItsKeys() throws Exception {
         serveKeys(key);
         CompletableFuture<Response> first = startSlowCall();
-        CompletableFuture<Response> second = new CompletableFuture<>();
-        Thread waiting = Thread.ofVirtual().start(() -> second.complete(call(tokenOf(key))));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
-        while (waiting.getState() != Thread.State.TIMED_WAITING) {
-            assertTrue(System.nanoTime() < deadline, "The second request should wait");
-            Thread.onSpinWait();
-        }
+        CompletableFuture<Response> second = startWaitingCall();
         fetchReleased.countDown();
 
         assertEquals(Status.SUCCESS_OK, first.get(60, TimeUnit.SECONDS).getStatus());
@@ -294,7 +288,7 @@ class OAuth2KeyDiscoveryTest {
         serveKeys(rotatedKey);
         now.addAndGet(2 * OAuth2AuthenticationRestlet.JWKS_CACHE_TTL_MS);
         CompletableFuture<Response> slow = startSlowCall();
-        CompletableFuture<Response> during = async(() -> call(tokenOf(key)));
+        CompletableFuture<Response> during = startWaitingCall();
         fetchReleased.countDown();
 
         assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED,
@@ -399,6 +393,18 @@ class OAuth2KeyDiscoveryTest {
         CompletableFuture<Response> call = async(() -> call(tokenOf(key)));
         assertTrue(started.await(60, TimeUnit.SECONDS));
         return call;
+    }
+
+    /** A call that finds the slow one's lookup running; returns once it waits for that lookup. */
+    private CompletableFuture<Response> startWaitingCall() {
+        CompletableFuture<Response> result = new CompletableFuture<>();
+        Thread waiting = Thread.ofVirtual().start(() -> result.complete(call(tokenOf(key))));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (waiting.getState() != Thread.State.TIMED_WAITING) {
+            assertTrue(System.nanoTime() < deadline, "The request should wait for the lookup");
+            Thread.onSpinWait();
+        }
+        return result;
     }
 
     /** On a thread of its own: a blocked call must not take the pool thread the next one needs. */
