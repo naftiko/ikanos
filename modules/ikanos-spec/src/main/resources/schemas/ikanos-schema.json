@@ -5841,7 +5841,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 10000,
-          "description": "The most schedules of this flow one caller may hold at a time, counted per MCP adapter: a caller who reaches the flow through two adapters holds as many through each. One more is refused until one is cancelled, has run (`at`) or has expired."
+          "description": "The most schedules of this flow one caller may hold at a time, counted over all the MCP adapters of the capability when the caller's token names its issuer and a subject (`sub`), and per adapter for any other caller: a token with a `client_id` and no `sub`, or an identity a gateway forwards. The callers of an adapter with `schedules.sharedOwner: true` hold that many together. One more is refused until one is cancelled, has run (`at`) or has expired."
         },
         "maxLifetimeMs": {
           "type": "integer",
@@ -5871,7 +5871,7 @@
     },
     "McpSchedules": {
       "type": "object",
-      "description": "The tools through which a caller manages the schedules it created with this adapter's `schedule` tools. Required as soon as one tool declares `schedule`: an agent that can create a schedule must be able to see and cancel it. Both tools are generated: `list` takes no argument and returns the caller's schedules (`scheduleId`, `flow`, `form`, `nextAt`, `expiresAt`, `createdAt`, their `inputs`, and the last run's time and status); `cancel` takes `scheduleId` and answers the same whether the schedule was still there, already gone or another caller's. A caller only ever sees and cancels its own schedules, unless its token carries `adminScope`. A caller is who the adapter's authentication names (the issuer and `sub`, or `client_id`, of an `oauth2` token); under an authentication that names nobody, every caller shares one set of schedules.",
+      "description": "The tools through which a caller manages the schedules it created with this adapter's `schedule` tools. Required as soon as one tool declares `schedule`: an agent that can create a schedule must be able to see and cancel it. Both tools are generated: `list` takes no argument and returns the caller's schedules (`scheduleId`, `flow`, `form`, `nextAt`, `expiresAt`, `createdAt`, their `inputs`, and the last run's time and status); `cancel` takes `scheduleId` and answers the same whether the schedule was still there, already gone or another caller's. A caller only ever sees and cancels its own schedules, unless its token carries `adminScope`. The adapter must therefore tell its callers apart, with `authentication: oauth2` over HTTP or `trust.mode: forwarded`: any other authentication, none at all, or `transport: stdio` is refused, unless `sharedOwner` is `true`. The same issuer and `sub` is the same caller on every adapter of the capability, so they see and cancel here the schedules they created through another adapter, on the flows this adapter's tools schedule. A caller known by `client_id` only, or by the identity a gateway forwards, has its own schedules on each adapter.\n\n**Example**:\n```yaml\n- type: mcp\n  namespace: sales-agent\n  port: 3001\n  authentication:\n    type: oauth2\n    authorizationServerUri: https://idp.example.com\n    resource: https://sales.example.com/mcp\n  tools:\n    schedule-quote-check:\n      description: Check a quote's reply later, once or on a schedule.\n      schedule: sales.check-quote-reply\n  schedules:\n    list: list-schedules\n    cancel: cancel-schedule\n```",
       "properties": {
         "list": {
           "$ref": "#/$defs/McpToolName",
@@ -5885,7 +5885,12 @@
           "type": "string",
           "minLength": 1,
           "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$",
-          "description": "A scope that lets a caller list and cancel every schedule on the flows this adapter's tools schedule, whoever created it; such a list carries who created each schedule, not the other callers' inputs. Needs `authentication: oauth2` on the adapter. Without it, nobody acts on another caller's schedules through MCP; operators use the control port."
+          "description": "A scope that lets a caller list and cancel every schedule on the flows this adapter's tools schedule, whoever created it; such a list carries who created each schedule, not the other callers' inputs. Needs `authentication: oauth2` on the adapter, over HTTP. Without it, nobody acts on another caller's schedules through MCP; operators use the control port."
+        },
+        "sharedOwner": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether all the callers of this adapter own their schedules together. `true` is what lets an adapter that cannot tell its callers apart (`bearer`, `apikey`, `basic`, `digest`, no authentication, or `transport: stdio`) expose schedule tools: each caller then sees and cancels every schedule created through this adapter, inputs included, and they share one `maxPerPrincipal`. Declare it when a single agent uses the adapter, or when its callers may manage each other's schedules. The shared schedules stay this adapter's own: the callers of another adapter reach them only with its `adminScope`. Refused on an adapter that names its callers (`oauth2` over HTTP, or `trust.mode: forwarded`)."
         }
       },
       "required": [

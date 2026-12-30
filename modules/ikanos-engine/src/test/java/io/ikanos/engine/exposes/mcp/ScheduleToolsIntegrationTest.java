@@ -166,6 +166,7 @@ class ScheduleToolsIntegrationTest {
                       address: localhost
                       port: %d
                       hints: { readOnly: true }
+                %s
                       tools:
                         schedule-quote-check:
                           description: Check a quote's reply later, once or on a schedule.
@@ -173,12 +174,29 @@ class ScheduleToolsIntegrationTest {
                       schedules:
                         list: list-schedules
                         cancel: cancel-schedule
+                %s
                     - type: control
                       address: localhost
                       port: %d
                 %s
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, step, mcpPort,
-                controlPort, durability);
+                authentication, sharedOwner, controlPort, durability);
+    }
+
+    private static final String OAUTH2 = """
+                  authentication:
+                    type: oauth2
+                    authorizationServerUri: "https://idp.example"
+                    resource: "https://sales.example/mcp"
+            """;
+    /** The adapter's authentication: tokens that name each caller, unless a test says otherwise. */
+    private String authentication = OAUTH2;
+    private String sharedOwner = "";
+
+    /** Makes the adapter one whose callers share an owner, before it is loaded. */
+    private void shareTheOwner() {
+        authentication = "";
+        sharedOwner = "        sharedOwner: true\n";
     }
 
     private static final String STEP = """
@@ -212,6 +230,25 @@ class ScheduleToolsIntegrationTest {
     private McpServerAdapter adapter() {
         return (McpServerAdapter) capability.getServerAdapters().stream()
                 .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
+    }
+
+    /** The owner of the schedules of {@code subject}, which names no adapter. */
+    private static String scheduleOwner(String subject) {
+        return "[\"issuer\",\"https://idp.example\",\"sub\",\"" + subject + "\"]";
+    }
+
+    /** Calls a tool as a caller that neither a token nor a gateway names. */
+    private McpSchema.CallToolResult callUnnamed(String tool, Map<String, Object> arguments) {
+        return McpCallContext.as(AgentIdentityResolver.anonymousOwner("sales-agent"),
+                () -> CallerClaims.runAs(null, false, () -> handle(tool, arguments)));
+    }
+
+    private McpSchema.CallToolResult handle(String tool, Map<String, Object> arguments) {
+        try {
+            return adapter().getToolHandler().handleToolCall(tool, arguments);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** The owner the transport binds a request of {@code subject} to, as for a task. */
@@ -404,7 +441,7 @@ class ScheduleToolsIntegrationTest {
         StoredSchedule stored = capability.getDurability().stores().schedules().get(id)
                 .orElseThrow();
 
-        assertEquals(owner("alice"), stored.owner());
+        assertEquals(scheduleOwner("alice"), stored.owner());
         assertEquals("alice", stored.subject());
         assertEquals("desk", stored.clientId());
         String everything = String.join("\n", stored.id(), stored.flow(), stored.owner(),
@@ -436,32 +473,47 @@ class ScheduleToolsIntegrationTest {
     }
 
     @Test
-    void callersTheAuthenticationDoesNotNameShouldShareOneSetOfSchedules() throws Exception {
+    void callersOfAnAdapterWithASharedOwnerShouldShareOneSetOfSchedules() throws Exception {
+        shareTheOwner();
         start();
-        String shared = AgentIdentityResolver.anonymousOwner("sales-agent");
-        java.util.function.BiFunction<String, Map<String, Object>, McpSchema.CallToolResult>
-                unnamed = (tool, arguments) -> McpCallContext.as(shared,
-                        () -> CallerClaims.runAs(null, false, () -> {
-                            try {
-                                return adapter().getToolHandler().handleToolCall(tool,
-                                        arguments);
-                            } catch (Exception e) {
-                                throw new IllegalStateException(e);
-                            }
-                        }));
 
-        String id = content(unnamed.apply(CREATE, arguments("Q-1", IN_A_WEEK)))
+        String id = content(callUnnamed(CREATE, arguments("Q-1", IN_A_WEEK)))
                 .path("scheduleId").asString();
 
-        // Under bearer, apikey or no authentication every caller is this one owner, which the
-        // load warns of: a second such caller sees the schedule, and a named caller does not
-        assertEquals(id, content(unnamed.apply(LIST, Map.of())).path("schedules").get(0)
+        assertEquals(id, content(callUnnamed(LIST, Map.of())).path("schedules").get(0)
                 .path("scheduleId").asString());
-        assertEquals(0, listed("alice").size());
         StoredSchedule stored = capability.getDurability().stores().schedules().get(id)
                 .orElseThrow();
-        assertEquals(shared, stored.owner());
+        assertEquals("[\"adapter\",\"sales-agent\",\"shared\"]", stored.owner());
         assertEquals(null, stored.subject());
+    }
+
+    @Test
+    void aCallerNothingNamesShouldBeRefusedWhereTheOwnerIsNotShared() throws Exception {
+        start();
+        String alices = create("alice", "Q-1", IN_A_WEEK);
+
+        for (McpSchema.CallToolResult result : List.of(
+                callUnnamed(CREATE, arguments("Q-1", IN_A_WEEK)), callUnnamed(LIST, Map.of()),
+                callUnnamed(CANCEL, Map.of("scheduleId", alices)))) {
+            assertTrue(error(result).contains("who is calling"), error(result));
+        }
+        assertEquals(1, listed("alice").size());
+    }
+
+    @Test
+    void theClaimsAnEmbeddingApplicationValidatedShouldNameTheOwner() throws Exception {
+        start();
+        String alices = create("alice", "Q-1", IN_A_WEEK);
+
+        // An application that embeds the engine binds the claims, with no transport around (#1126)
+        JsonNode own = content(CallerClaims.runAs(CallerClaims.of(claims("alice")),
+                () -> handle(LIST, Map.of())));
+        JsonNode others = content(CallerClaims.runAs(CallerClaims.of(claims("bob")),
+                () -> handle(LIST, Map.of())));
+
+        assertEquals(alices, own.path("schedules").get(0).path("scheduleId").asString());
+        assertEquals(0, others.path("schedules").size());
     }
 
     @Test
@@ -563,6 +615,17 @@ class ScheduleToolsIntegrationTest {
                 () -> load("      durability:\n        mode: memory\n", STEP));
 
         assertTrue(refused.getMessage().contains("durability mode 'memory'"),
+                refused.getMessage());
+    }
+
+    @Test
+    void theLoadShouldRefuseScheduleToolsOnAnAdapterThatNamesNoCaller() throws Exception {
+        authentication = "";
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> load(local(), STEP));
+
+        assertTrue(refused.getMessage().contains("schedules.sharedOwner: true"),
                 refused.getMessage());
     }
 

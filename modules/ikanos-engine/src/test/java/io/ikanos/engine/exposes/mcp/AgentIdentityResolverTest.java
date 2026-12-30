@@ -340,6 +340,23 @@ class AgentIdentityResolverTest {
     }
 
     @Test
+    void forwardedIdentityOfShouldReadAForwardedOwnerOnly() {
+        Request request = request("10.0.3.7");
+        request.getHeaders().add("X-Agent-Id", "agent-42");
+        JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer("forwarded").subject("alice")
+                .build();
+
+        assertEquals("agent-42", AgentIdentityResolver.forwardedIdentityOf(
+                ownerOf(forwarded(), request)));
+        assertNull(AgentIdentityResolver.forwardedIdentityOf(
+                ownerOf(null, authenticated(claims, "token"))));
+        assertNull(AgentIdentityResolver.forwardedIdentityOf(
+                AgentIdentityResolver.anonymousOwner("forwarded")));
+        assertNull(AgentIdentityResolver.forwardedIdentityOf(McpCallContext.ANONYMOUS));
+        assertNull(AgentIdentityResolver.forwardedIdentityOf(null));
+    }
+
+    @Test
     void constructorShouldRejectInvalidTrustedNetwork() {
         McpTrustSpec trust = forwarded();
         trust.setTrustedNetworks(List.of("010.0.0.0/8"));

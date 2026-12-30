@@ -1316,6 +1316,29 @@ function mcpAdapters(document, visit) {
   scan(document.capability && document.capability.exposes, ["capability", "exposes"]);
 }
 
+/** Whether an MCP adapter validates OAuth 2.1 tokens: stdio runs no authentication. */
+function validatesTokens(adapter) {
+  return adapter.transport !== "stdio" && isObject(adapter.authentication)
+    && adapter.authentication.type === "oauth2";
+}
+
+/** Whether an MCP adapter learns who is calling, from a token or from a trusted gateway. */
+function namesCallers(adapter) {
+  return validatesTokens(adapter) || (adapter.transport !== "stdio" && isObject(adapter.trust)
+    && adapter.trust.mode === "forwarded");
+}
+
+/** Why an MCP adapter cannot tell its callers apart. */
+function whyUnnamed(adapter) {
+  if (adapter.transport === "stdio") {
+    return "its transport, stdio, authenticates nobody";
+  }
+  return isObject(adapter.authentication)
+    ? "its authentication, '" + adapter.authentication.type
+      + "', is one credential that names no caller"
+    : "it declares no authentication that names them";
+}
+
 function controlDurability(document) {
   const scan = (exposes) => entries(exposes).map(({ value }) => value)
     .find((adapter) => isObject(adapter) && adapter.type === "control");
@@ -1422,7 +1445,7 @@ function checkSchedulable(document, check, results) {
       });
     });
   } else if (check === "schedulable-tool-target" || check === "schedulable-list-cancel"
-      || check === "schedulable-confirm-unsafe") {
+      || check === "schedulable-needs-named-caller" || check === "schedulable-confirm-unsafe") {
     const targets = callTargets(document);
     mcpAdapters(document, (adapter, adapterPath) => {
       const creating = entries(adapter.tools)
@@ -1470,11 +1493,10 @@ function checkSchedulable(document, check, results) {
               });
             }
           });
-          if (typeof schedules.adminScope === "string" && !(isObject(adapter.authentication)
-              && adapter.authentication.type === "oauth2")) {
+          if (typeof schedules.adminScope === "string" && !validatesTokens(adapter)) {
             results.push({
-              message: "schedules.adminScope needs 'authentication: oauth2' on the adapter: a "
-                + "scope is read from the caller's validated token.",
+              message: "schedules.adminScope needs 'authentication: oauth2' on the adapter, over "
+                + "HTTP: a scope is read from the caller's validated token.",
               path: adapterPath.concat("schedules", "adminScope"),
             });
           }
@@ -1485,6 +1507,33 @@ function checkSchedulable(document, check, results) {
               path: adapterPath.concat("schedules"),
             });
           }
+        }
+      } else if (check === "schedulable-needs-named-caller") {
+        const schedules = adapter.schedules;
+        if (creating.length === 0 && !isObject(schedules)) {
+          return;
+        }
+        const shared = isObject(schedules) && schedules.sharedOwner === true;
+        const named = namesCallers(adapter);
+        if (!named && !shared) {
+          results.push({
+            message: "MCP adapter '" + adapter.namespace + "' lets callers create, list and cancel "
+              + "schedules, but " + whyUnnamed(adapter) + ": all of them would be one owner, so "
+              + "each would see and cancel the others' schedules, inputs included, and they would "
+              + "share one maxPerPrincipal. Declare 'authentication: oauth2' on the adapter, over "
+              + "HTTP, or 'trust' with mode 'forwarded' behind a gateway that names the caller. If "
+              + "a single agent uses this adapter, or its callers may manage each other's "
+              + "schedules, declare 'schedules.sharedOwner: true'.",
+            path: isObject(schedules) ? adapterPath.concat("schedules")
+              : adapterPath.concat("tools", creating[0].key, "schedule"),
+          });
+        } else if (named && shared) {
+          results.push({
+            message: "MCP adapter '" + adapter.namespace + "' declares 'schedules.sharedOwner: "
+              + "true', but its authentication names each caller, who owns their own schedules. "
+              + "Remove 'sharedOwner': it is for an adapter that cannot tell its callers apart.",
+            path: adapterPath.concat("schedules", "sharedOwner"),
+          });
         }
       } else {
         creating.forEach(({ key, value: tool }) => {

@@ -33,6 +33,7 @@ import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.engine.util.CidrRange;
 import io.ikanos.spec.exposes.mcp.McpTrustSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 
@@ -198,6 +199,19 @@ public class AgentIdentityResolver {
     /** The owner of a request to the adapter {@code namespace} that names no caller. */
     public static String anonymousOwner(String namespace) {
         return owner(namespace, McpCallContext.ANONYMOUS);
+    }
+
+    /**
+     * The identity a trusted gateway forwarded, when that is what {@link #ownerOf} made
+     * {@code owner} of; {@code null} for any other owner.
+     */
+    static String forwardedIdentityOf(String owner) {
+        if (owner == null || !owner.startsWith("[")) {
+            return null;
+        }
+        JsonNode parts = MAPPER.readTree(owner);
+        return parts.size() == 3 && AgentIdentity.SOURCE_FORWARDED.equals(parts.get(1).asString())
+                ? parts.get(2).asString() : null;
     }
 
     private static String owner(String namespace, String kind, String... parts) {

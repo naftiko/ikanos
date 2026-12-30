@@ -421,11 +421,12 @@ function inputsOf(unit, sets) {
 /**
  * Whether an MCP tool calls the consumed operation of its name, as
  * `mcp-tool-inferred-call.js` and the engine (`InferredToolCallResolver`) read
- * it: none of `call`, `steps`, `ref` or mock outputs (a map, or a list of
+ * it: none of `call`, `steps`, `ref`, `schedule` or mock outputs (a map, or a list of
  * static values only).
  */
 function needsInferredCall(tool) {
-  if (tool.call !== undefined || tool.steps !== undefined || tool.ref !== undefined) {
+  if (tool.call !== undefined || tool.steps !== undefined || tool.ref !== undefined
+      || tool.schedule !== undefined) {
     return false;
   }
   const outputs = tool.outputParameters;

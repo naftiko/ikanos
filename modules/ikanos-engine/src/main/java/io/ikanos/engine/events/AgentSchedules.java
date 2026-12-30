@@ -56,8 +56,8 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p><b>What is kept.</b> A schedule is a {@link StoredSchedule}: its flow, its form, its next
  * time and expiry, who created it, and the flow's inputs, encoded by the journal's codec and
- * sealed under the capability's sealing key. Who created it is the owner the engine binds a
- * caller's state to, plus the subject and client of the caller's validated token, for audit. No
+ * sealed under the capability's sealing key. Who created it is the owner {@code ScheduleOwners}
+ * makes of the caller, plus the subject and client of their validated token, for audit. No
  * credential of the caller is ever part of a schedule: a scheduled run has no caller, and its
  * upstream calls use the consumed adapters' own credentials.</p>
  *
@@ -150,7 +150,7 @@ public final class AgentSchedules {
     /**
      * Who creates, lists or cancels schedules.
      *
-     * @param owner the owner the engine binds the caller's state to
+     * @param owner the owner of the caller's schedules, as {@code ScheduleOwners} makes it
      * @param subject the subject of the caller's validated token, or {@code null}
      * @param clientId the client of the caller's validated token, or {@code null}
      */

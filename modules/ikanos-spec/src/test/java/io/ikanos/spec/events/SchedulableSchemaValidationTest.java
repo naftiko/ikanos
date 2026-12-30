@@ -195,6 +195,42 @@ class SchedulableSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldTakeASharedOwnerThatIsABoolean() throws Exception {
+        List<Error> errors = validate(SCHEDULABLE, TOOL, SCHEDULES.replace(
+                "adminScope: \"schedules:admin\"", "sharedOwner: true"));
+
+        assertTrue(errors.isEmpty(), errors.toString());
+        assertFalse(validate(SCHEDULABLE, TOOL, SCHEDULES + "        sharedOwner: everyone\n")
+                .isEmpty());
+    }
+
+    @Test
+    void specShouldShareNoOwnerUnlessDeclared() {
+        for (Map.Entry<String, Boolean> declared : Map.of("", false,
+                "        sharedOwner: false\n", false, "        sharedOwner: true\n", true)
+                .entrySet()) {
+            IkanosSpec spec = IkanosMappers.yaml().readValue(capability(SCHEDULABLE, TOOL,
+                    SCHEDULES + declared.getKey()), IkanosSpec.class);
+            McpServerSpec mcp = (McpServerSpec) spec.getCapability().getExposes().get(0);
+
+            assertEquals(declared.getValue(), mcp.getSchedules().sharesOwner());
+            assertEquals(!declared.getKey().isEmpty(), IkanosMappers.json()
+                    .writeValueAsString(spec).contains("sharedOwner"));
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("the shipped capability-mcp-schedules.yml is valid")
+    void schemaShouldAcceptTheShippedSchedulesExample() throws Exception {
+        try (InputStream in = SchedulableSchemaValidationTest.class.getClassLoader()
+                .getResourceAsStream("schemas/examples/capability-mcp-schedules.yml")) {
+            List<Error> errors = schema.validate(IkanosMappers.yaml().readTree(in));
+
+            assertTrue(errors.isEmpty(), errors.toString());
+        }
+    }
+
+    @Test
     void schemaShouldRefuseAToolNameWithADotInSchedules() throws Exception {
         assertFalse(validate(SCHEDULABLE, TOOL, SCHEDULES.replace("list-schedules",
                 "list.schedules")).isEmpty());

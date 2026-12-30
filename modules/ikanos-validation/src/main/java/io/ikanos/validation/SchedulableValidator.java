@@ -39,6 +39,7 @@ import io.ikanos.spec.exposes.mcp.McpSchedulesSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolHintsSpec;
+import io.ikanos.spec.exposes.mcp.McpTrustSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.NestedSteps;
 import io.ikanos.spec.util.OperationStepCallSpec;
@@ -454,6 +455,9 @@ public final class SchedulableValidator {
                         + " schedules.cancel.");
             }
         }
+        if (!creating.isEmpty() || schedules != null) {
+            owner(mcp, adapter, schedules != null && schedules.sharesOwner(), findings);
+        }
         if (schedules == null) {
             return;
         }
@@ -479,21 +483,56 @@ public final class SchedulableValidator {
                     + " creates one: give a tool 'schedule: <namespace>.<flow>', or remove"
                     + " 'schedules'.");
         }
-        if (!creating.isEmpty() && !(mcp.getAuthentication() instanceof OAuth2AuthenticationSpec)
-                && !(mcp.getTrust() != null
-                        && "forwarded".equals(mcp.getTrust().getMode()))) {
-            findings.warnings().add(adapter + " lets callers create schedules, but its"
-                    + " authentication names no caller (only 'oauth2', or a gateway under"
-                    + " trust 'forwarded', does): every caller is the same owner, so each"
-                    + " lists and cancels the others' schedules, with their inputs, and they"
-                    + " share one maxPerPrincipal. Declare 'authentication: oauth2' unless"
-                    + " one agent uses this adapter.");
-        }
-        if (schedules.getAdminScope() != null
-                && !(mcp.getAuthentication() instanceof OAuth2AuthenticationSpec)) {
+        if (schedules.getAdminScope() != null && !validatesTokens(mcp)) {
             findings.errors().add("The schedules.adminScope of " + lower(adapter)
-                    + " needs 'authentication: oauth2': a scope is read from the caller's"
-                    + " validated token.");
+                    + " needs 'authentication: oauth2', over HTTP: a scope is read from the"
+                    + " caller's validated token.");
         }
+    }
+
+    /**
+     * Refuses schedule tools on an adapter that cannot tell its callers apart, unless it
+     * declares that they own their schedules together, and that declaration on one that can.
+     */
+    private static void owner(McpServerSpec mcp, String adapter, boolean shared,
+            EventsValidator.Findings findings) {
+        boolean named = namesCallers(mcp);
+        if (!named && !shared) {
+            findings.errors().add(adapter + " lets callers create, list and cancel schedules, but "
+                    + whyUnnamed(mcp) + ": all of them would be one owner, so each would see and"
+                    + " cancel the others' schedules, inputs included, and they would share one"
+                    + " maxPerPrincipal. Declare 'authentication: oauth2' on the adapter, over"
+                    + " HTTP, or 'trust' with mode 'forwarded' behind a gateway that names the"
+                    + " caller. If a single agent uses this adapter, or its callers may manage"
+                    + " each other's schedules, declare 'schedules.sharedOwner: true'.");
+        } else if (named && shared) {
+            findings.errors().add(adapter + " declares 'schedules.sharedOwner: true', but its"
+                    + " authentication names each caller, who owns their own schedules. Remove"
+                    + " 'sharedOwner': it is for an adapter that cannot tell its callers apart.");
+        }
+    }
+
+    /** Whether the adapter validates OAuth 2.1 tokens: stdio runs no authentication. */
+    private static boolean validatesTokens(McpServerSpec mcp) {
+        return !mcp.isStdio() && mcp.getAuthentication() instanceof OAuth2AuthenticationSpec;
+    }
+
+    /**
+     * Whether the adapter learns who is calling: from a validated token, or from a trusted
+     * gateway. A {@code basic}, {@code digest}, {@code bearer} or {@code apikey} credential is
+     * one the callers share.
+     */
+    static boolean namesCallers(McpServerSpec mcp) {
+        return validatesTokens(mcp) || (!mcp.isStdio() && mcp.getTrust() != null
+                && McpTrustSpec.MODE_FORWARDED.equals(mcp.getTrust().getMode()));
+    }
+
+    private static String whyUnnamed(McpServerSpec mcp) {
+        if (mcp.isStdio()) {
+            return "its transport, stdio, authenticates nobody";
+        }
+        return mcp.getAuthentication() == null ? "it declares no authentication that names them"
+                : "its authentication, '" + mcp.getAuthentication().getType() + "', is one"
+                        + " credential that names no caller";
     }
 }

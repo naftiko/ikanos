@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -379,25 +380,117 @@ class SchedulableValidatorTest {
     void checkShouldRefuseAnAdminScopeWithoutOAuth2() {
         assertOneError("schedules.adminScope of the mcp adapter 'sales-agent' needs"
                 + " 'authentication: oauth2'", "cancel: cancel-schedule",
-                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"",
+                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"\n"
+                        + "        sharedOwner: true", AUTHENTICATION, "");
+    }
+
+    // ── Who the callers are ──
+
+    private static final String BASIC = "      authentication: { type: basic, username: desk,"
+            + " password: \"{{PASSWORD}}\" }\n";
+    private static final String DIGEST = BASIC.replace("basic", "digest");
+    private static final String BEARER = "      authentication: { type: bearer,"
+            + " token: \"{{TOKEN}}\" }\n";
+    private static final String API_KEY = "      authentication: { type: apikey, key: X-Key,"
+            + " value: \"{{KEY}}\", placement: header }\n";
+    /** Every authentication that names no caller, with what the error says of it. */
+    private static final Map<String, String> UNNAMED = Map.of("", "declares no authentication",
+            BASIC, "'basic'", DIGEST, "'digest'", BEARER, "'bearer'", API_KEY, "'apikey'",
+            BEARER.replace("type: bearer,", "type: bearer, required: false,"), "'bearer'",
+            "      trust: { mode: none }\n", "declares no authentication");
+    private static final String SHARED = "cancel: cancel-schedule\n        sharedOwner: true";
+
+    /** {@link #DOCUMENT} with its MCP adapter over stdio, its authentication left as it is. */
+    private static final String[] STDIO = {"      address: localhost\n      port: 3001\n",
+        "      transport: stdio\n"};
+
+    @Test
+    void checkShouldRefuseScheduleToolsWhenTheAuthenticationNamesNoCaller() {
+        UNNAMED.forEach((authentication, why) -> {
+            List<String> errors = errors(AUTHENTICATION, authentication);
+
+            assertEquals(1, errors.size(), errors.toString());
+            assertTrue(errors.get(0).contains(why), errors.get(0));
+            assertTrue(errors.get(0).contains("The mcp adapter 'sales-agent'"), errors.get(0));
+            assertTrue(errors.get(0).contains("Declare 'authentication: oauth2'"), errors.get(0));
+            assertTrue(errors.get(0).contains("declare 'schedules.sharedOwner: true'"),
+                    errors.get(0));
+        });
+    }
+
+    @Test
+    void checkShouldAcceptAnAuthenticationThatNamesNoCallerWithASharedOwner() {
+        UNNAMED.keySet().forEach(authentication -> {
+            EventsValidator.Findings findings = EventsValidator.check(spec(AUTHENTICATION,
+                    authentication, "cancel: cancel-schedule", SHARED));
+
+            assertEquals(List.of(), findings.errors(), authentication);
+            assertEquals(List.of(), findings.warnings(), authentication);
+        });
+    }
+
+    @Test
+    void checkShouldRefuseScheduleToolsOverStdioEvenBesideOAuth2() {
+        // stdio runs no authentication, whatever the adapter declares
+        assertOneError("its transport, stdio, authenticates nobody", STDIO);
+        assertEquals(List.of(), errors(STDIO[0], STDIO[1], "cancel: cancel-schedule", SHARED));
+    }
+
+    @Test
+    void checkShouldRefuseAnAdminScopeOverStdio() {
+        assertOneError("schedules.adminScope", STDIO[0], STDIO[1], "cancel: cancel-schedule",
+                SHARED + "\n        adminScope: \"schedules:admin\"");
+    }
+
+    @Test
+    void checkShouldTakeASharedOwnerOfFalseForNone() {
+        String declined = "cancel: cancel-schedule\n        sharedOwner: false";
+
+        assertEquals(List.of(), errors("cancel: cancel-schedule", declined));
+        assertOneError("schedules.sharedOwner: true", "cancel: cancel-schedule", declined,
                 AUTHENTICATION, "");
     }
 
     @Test
-    void checkShouldWarnOfAnAdapterWhoseCallersShareTheirSchedules() {
-        EventsValidator.Findings findings = EventsValidator.check(spec(AUTHENTICATION, ""));
-
-        assertEquals(List.of(), findings.errors());
-        assertEquals(1, findings.warnings().size(), findings.warnings().toString());
-        assertTrue(findings.warnings().get(0).contains("its authentication names no caller"));
+    void checkShouldRefuseASharedOwnerWhereTheAuthenticationNamesEachCaller() {
+        assertOneError("Remove 'sharedOwner'", "cancel: cancel-schedule", SHARED);
+        assertOneError("Remove 'sharedOwner'", "cancel: cancel-schedule", SHARED,
+                AUTHENTICATION, "      trust:\n        mode: forwarded\n");
     }
 
     @Test
-    void checkShouldNotWarnOfAnAdapterBehindAGatewayThatNamesTheCaller() {
-        EventsValidator.Findings findings = EventsValidator.check(spec(AUTHENTICATION,
-                "      trust:\n        mode: forwarded\n"));
+    void checkShouldAcceptAnAdapterBehindAGatewayThatNamesTheCaller() {
+        for (String authentication : List.of("", BEARER)) {
+            assertEquals(List.of(), errors(AUTHENTICATION,
+                    authentication + "      trust:\n        mode: forwarded\n"));
+        }
+    }
 
-        assertEquals(List.of(), findings.warnings());
+    @Test
+    void checkShouldRefuseAnAdapterWithScheduleToolsAndNoSchedulesForBothReasons() {
+        List<String> errors = errors(AUTHENTICATION, "", """
+                      schedules:
+                        list: list-schedules
+                        cancel: cancel-schedule
+                """, "");
+
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.stream().anyMatch(error -> error.contains("sharedOwner")));
+    }
+
+    @Test
+    void checkShouldLeaveAnAdapterWithoutScheduleToolsAlone() {
+        assertEquals(List.of(), errors("    - type: control\n", """
+                    - type: mcp
+                      namespace: public-agent
+                      address: localhost
+                      port: 3002
+                      tools:
+                        read-quote:
+                          description: Reads a quote.
+                          ref: sales.quote-as-caller
+                    - type: control
+                """));
     }
 
     @Test

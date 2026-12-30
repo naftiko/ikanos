@@ -28,6 +28,7 @@ capability:
       schedules:
         list: list-schedules
         cancel: cancel-schedule
+        sharedOwner: true
     - type: control
       address: localhost
       port: 9090

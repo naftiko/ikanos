@@ -24,6 +24,7 @@ import io.ikanos.engine.events.AgentSchedules;
 import io.ikanos.engine.events.EventsRuntime;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.ScheduleOwners;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
@@ -45,18 +46,14 @@ import tools.jackson.databind.node.ObjectNode;
  * declare {@code schedulable}: a tool with {@code schedule: <namespace>.<flow>} creates one, and
  * the two tools the adapter's {@code schedules} names list and cancel them.
  *
- * <p>A schedule belongs to the owner the engine binds a caller's state to
- * ({@link McpCallContext#principal}), the same that owns the caller's tasks: the caller the
- * authentication names, for this adapter. The subject and the client of the validated token are
- * recorded beside it for audit. The token itself is never read here, and nothing of it is kept.
+ * <p>A schedule belongs to the caller the authentication names ({@link ScheduleOwners}): one
+ * owner on every adapter for a known issuer and subject, unlike a task, which belongs to one
+ * adapter. The subject and the client of the validated token are recorded beside it for audit.
+ * The token itself is never read here, and nothing of it is kept.
  * A caller lists and cancels its own schedules only, unless its token carries the adapter's
  * {@code schedules.adminScope}.</p>
  */
 final class ScheduleTools {
-
-    private static final String GUEST = "guest";
-    private static final String TOKEN = "token";
-    private static final String FORWARDED = "forwarded";
 
     private ScheduleTools() {
     }
@@ -200,7 +197,7 @@ final class ScheduleTools {
             return ToolHandler.textResult("Schedules are not available on this server", true);
         }
         try {
-            AgentSchedules.Principal principal = principal();
+            AgentSchedules.Principal principal = principal(server);
             if (tool.getSchedule() != null) {
                 return create(schedules, tool, principal, arguments);
             }
@@ -246,55 +243,20 @@ final class ScheduleTools {
     }
 
     /**
-     * Who is calling, as schedules are owned: the owner the transport bound this request to,
-     * and the subject and client of its validated token, when it has one.
+     * Who is calling, as schedules are owned ({@link ScheduleOwners}): from the claims of the
+     * caller's validated token, or the identity a trusted gateway forwarded.
      *
-     * @throws AgentSchedules.RefusedException for a caller no schedule can belong to: one let
-     *         through without a credential, or whose token names neither a subject nor a client
+     * @throws AgentSchedules.RefusedException for a caller no schedule can belong to
      */
-    static AgentSchedules.Principal principal() {
-        String owner = McpCallContext.principal();
-        String kind = kindOf(owner);
-        if (CallerClaims.isAnonymous() || GUEST.equals(kind)) {
-            throw new AgentSchedules.RefusedException("Schedules need a caller: this request"
-                    + " carries no credential");
-        }
-        if (TOKEN.equals(kind)) {
-            throw new AgentSchedules.RefusedException("Schedules need a caller that outlives"
-                    + " its token: this token names neither a subject (sub) nor a client"
-                    + " (client_id)");
-        }
-        Map<String, Object> claims = CallerClaims.currentValidatedClaims();
-        String subject = claims == null ? null : text(claims.get("sub"));
-        String clientId = claims == null ? null : text(claims.get("client_id"));
-        if (claims == null && FORWARDED.equals(kind)) {
-            // The identity a trusted gateway forwarded, which is what owns the schedule
-            subject = partOf(owner, 2);
-        }
-        return new AgentSchedules.Principal(owner, subject, clientId);
-    }
-
-    private static String text(Object claim) {
-        return claim instanceof String value ? value : null;
-    }
-
-    /** The kind of an owner {@link AgentIdentityResolver#ownerOf} made, or {@code null}. */
-    static String kindOf(String owner) {
-        return partOf(owner, 1);
-    }
-
-    /** A part of an owner {@link AgentIdentityResolver#ownerOf} made, or {@code null}. */
-    private static String partOf(String owner, int index) {
-        if (owner == null || !owner.startsWith("[")) {
-            return null;
-        }
-        try {
-            JsonNode parts = IkanosMappers.json().readTree(owner);
-            return parts.isArray() && parts.size() > index && parts.get(index).isString()
-                    ? parts.get(index).asString() : null;
-        } catch (RuntimeException e) {
-            return null;
-        }
+    static AgentSchedules.Principal principal(McpServerSpec server) {
+        String transportOwner = McpCallContext.principal();
+        boolean guest = CallerClaims.isAnonymous()
+                || AgentIdentityResolver.guestOwner(server.getNamespace()).equals(transportOwner);
+        McpSchedulesSpec schedules = server.getSchedules();
+        return ScheduleOwners.resolve(server.getNamespace(),
+                schedules != null && schedules.sharesOwner(),
+                new ScheduleOwners.Caller(guest, CallerClaims.currentValidatedClaims(),
+                        AgentIdentityResolver.forwardedIdentityOf(transportOwner)));
     }
 
     /** Whether the caller's validated token carries the adapter's {@code schedules.adminScope}. */

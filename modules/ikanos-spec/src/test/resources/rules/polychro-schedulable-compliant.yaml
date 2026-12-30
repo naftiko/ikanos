@@ -72,6 +72,10 @@ capability:
       namespace: sales-agent
       address: localhost
       port: 3001
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
       tools:
         schedule-quote-check:
           description: Check a quote's reply later, once or on a schedule.
@@ -84,6 +88,32 @@ capability:
       schedules:
         list: list-schedules
         cancel: cancel-schedule
+    - type: mcp
+      namespace: sales-gateway
+      address: localhost
+      port: 3002
+      trust:
+        mode: forwarded
+        agentIdentityHeader: X-Agent-Id
+        trustedNetworks: ["10.20.0.0/16"]
+      tools:
+        schedule-quote-check:
+          description: Check a quote's reply later, once or on a schedule.
+          schedule: sales.check-quote-reply
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: mcp
+      namespace: sales-local
+      transport: stdio
+      tools:
+        schedule-quote-check:
+          description: Check a quote's reply later, once or on a schedule.
+          schedule: sales.check-quote-reply
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        sharedOwner: true
     - type: control
       address: localhost
       port: 9090

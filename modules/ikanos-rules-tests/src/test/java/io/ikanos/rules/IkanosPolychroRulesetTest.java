@@ -3582,6 +3582,24 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void schedulableNeedsNamedCallerRuleShouldFireOnCallersNobodyNamesAndNeedlessSharing() {
+        String exposes = "$.capability.exposes[";
+        assertFiresOn("rules/polychro-schedulable-unnamed-callers.yaml",
+            "ikanos-schedulable-needs-named-caller", List.of(
+                exposes + "0].schedules", exposes + "1].schedules", exposes + "2].schedules",
+                exposes + "3].schedules", exposes + "4].schedules", exposes + "5].schedules",
+                exposes + "6].tools.schedule-check.schedule",
+                exposes + "7].schedules.sharedOwner", exposes + "8].schedules.sharedOwner"));
+    }
+
+    @Test
+    public void schedulableRulesShouldPassTheShippedSchedulesExample() {
+        LintResult result = lint(
+            "src/main/resources/schemas/examples/capability-mcp-schedules.yml", "warn");
+        assertEquals(0, result.exitCode(), result.output());
+    }
+
+    @Test
     public void schedulableConfirmUnsafeRuleShouldWarnOnAnUnsafeFlowWithoutConfirmation() {
         assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-confirm-unsafe", List.of(
             "$.capability.exposes[0].tools.schedule-reminder"));
@@ -3592,6 +3610,8 @@ public class IkanosPolychroRulesetTest {
         String output = lintFixtureAtSeverity("rules/polychro-schedulable-compliant.yaml", "info")
             .output();
         assertFalse(output.contains("ikanos-schedulable-"), output);
+        assertFalse(output.contains("ikanos-mcp-tool-inferred-call"),
+            "A schedule tool calls no consumed operation: " + output);
     }
 
     @Test

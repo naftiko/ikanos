@@ -18,7 +18,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 /**
  * The generated tools through which a caller manages the schedules it created with an MCP
  * adapter's {@code schedule} tools ({@code schedules}): {@code list} and {@code cancel} name them,
- * and {@code adminScope} is the scope that lets a caller act on every schedule of the adapter.
+ * {@code adminScope} is the scope that lets a caller act on every schedule of the adapter, and
+ * {@code sharedOwner} says that all the callers of an adapter that cannot tell them apart own
+ * their schedules together.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class McpSchedulesSpec {
@@ -26,6 +28,7 @@ public class McpSchedulesSpec {
     private volatile String list;
     private volatile String cancel;
     private volatile String adminScope;
+    private volatile Boolean sharedOwner;
 
     /** @return the name of the tool that lists the caller's schedules */
     public String getList() { return list; }
@@ -38,4 +41,11 @@ public class McpSchedulesSpec {
     /** @return the scope that lets a caller act on every schedule, or {@code null} */
     public String getAdminScope() { return adminScope; }
     public void setAdminScope(String adminScope) { this.adminScope = adminScope; }
+
+    /** @return whether all the callers of the adapter are one owner, or {@code null} */
+    public Boolean getSharedOwner() { return sharedOwner; }
+    public void setSharedOwner(Boolean sharedOwner) { this.sharedOwner = sharedOwner; }
+
+    /** Whether all the callers of the adapter are one owner: {@code false} unless declared. */
+    public boolean sharesOwner() { return Boolean.TRUE.equals(sharedOwner); }
 }

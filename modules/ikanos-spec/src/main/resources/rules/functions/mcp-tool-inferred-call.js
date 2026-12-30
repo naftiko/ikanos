@@ -1,7 +1,7 @@
 /**
  * Spectral custom function: mcp-tool-inferred-call
  *
- * An exposed MCP tool that declares none of `call`, `steps`, `ref` or mock
+ * An exposed MCP tool that declares none of `call`, `steps`, `ref`, `schedule` or mock
  * `outputParameters` (a map, or an array of static `value`s only) calls the
  * consumed operation with the same name as the tool (#988). The candidates
  * are the operations of the consumed HTTP adapters and the tools of the
@@ -95,7 +95,8 @@ export default function mcpToolInferredCall(targetVal) {
 }
 
 function needsInferredCall(tool) {
-  if (tool.call !== undefined || tool.steps !== undefined || tool.ref !== undefined) {
+  if (tool.call !== undefined || tool.steps !== undefined || tool.ref !== undefined
+      || tool.schedule !== undefined) {
     return false;
   }
   const outputs = tool.outputParameters;

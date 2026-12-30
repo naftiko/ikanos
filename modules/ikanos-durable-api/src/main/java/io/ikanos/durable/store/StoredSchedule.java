@@ -22,7 +22,7 @@ import java.util.Objects;
  *
  * @param id the schedule's identifier, unique in the store
  * @param flow the flow it runs, as {@code namespace.flow}
- * @param owner who created it, as the engine names the owner of state bound to a caller; never a
+ * @param owner who created it, as the engine names the owner of a schedule; never a
  *        credential
  * @param subject the subject of who created it, for audit, or {@code null}
  * @param clientId the client it was created through, for audit, or {@code null}
