@@ -28,6 +28,7 @@ import io.ikanos.engine.consumes.Outcome;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.LinearRegex;
 
 /**
  * The call of one exposed tool by a step of a submitted flow, seen by the step machinery as a
@@ -77,7 +78,11 @@ final class ToolCallInvocation extends ConsumedInvocation {
 
     @Override
     protected ConsumedResult doInvoke() throws Exception {
-        JsonNode result = invoker.call(toolName, arguments);
+        JsonNode result;
+        // An authored tool keeps its own regex budgets: the run's does not charge its mappings
+        try (LinearRegex.Budget authored = LinearRegex.within(null)) {
+            result = invoker.call(toolName, arguments);
+        }
         if (result == null || !result.isObject()) {
             throw new IllegalStateException("Tool '" + toolName + "' returned no result");
         }

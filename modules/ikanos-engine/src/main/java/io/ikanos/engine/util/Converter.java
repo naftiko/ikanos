@@ -74,6 +74,7 @@ import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.validation.JsonPaths;
+import io.ikanos.validation.LinearRegex;
 
 /**
  * Utility class for converting between different data formats (XML, YAML, CSV, Protocol Buffer,
@@ -97,6 +98,11 @@ public class Converter {
     private static final Configuration JSON_PATH = Configuration.builder()
             .jsonProvider(new Jackson3JsonNodeJsonProvider(MAPPER))
             .mappingProvider(new Jackson3MappingProvider(MAPPER)).build();
+
+    static {
+        // A filter's =~ runs on re2j, in linear time, before the first read (#1462)
+        LinearRegex.ensureInstalled();
+    }
 
     /**
      * Upper bound on a single {@code colspan}/{@code rowspan}, so that an oversized attribute cannot
@@ -566,6 +572,8 @@ public class Converter {
             return MissingNode.getInstance();
         } catch (JsonPathLimitException e) {
             throw e;
+        } catch (LinearRegex.LimitException e) {
+            throw regexLimit(named, e);
         } catch (Exception e) {
             // If the path contains properties with spaces, try to fix it by converting to bracket
             // notation
@@ -580,6 +588,8 @@ public class Converter {
                         return MissingNode.getInstance();
                     } catch (JsonPathLimitException e2) {
                         throw e2;
+                    } catch (LinearRegex.LimitException e2) {
+                        throw regexLimit(named, e2);
                     } catch (Exception e2) {
                         warnOnce(fixedMapping, e2);
                         return MissingNode.getInstance();
@@ -595,6 +605,14 @@ public class Converter {
             }
             return MissingNode.getInstance();
         }
+    }
+
+    /**
+     * A value too long for a filter's regular expression fails the call as the other limits of
+     * an evaluation do (#1462), naming the mapping as authored.
+     */
+    private static JsonPathLimitException regexLimit(String named, LinearRegex.LimitException e) {
+        return new JsonPathLimitException("JSONPath mapping '" + named + "': " + e.getMessage());
     }
 
     /**
@@ -621,7 +639,8 @@ public class Converter {
                         + "' reads more than " + limits.maxNodes() + " nodes");
             }
         }
-        try {
+        // The regular expression matches of this evaluation share one budget (#1462)
+        try (LinearRegex.Budget budget = LinearRegex.budget()) {
             // append changes the array it reads: a copy keeps the caller's document as it was
             com.jayway.jsonpath.DocumentContext context = bounded(limits, named)
                     .parse(functions.appends() && root != null ? root.deepCopy() : root);

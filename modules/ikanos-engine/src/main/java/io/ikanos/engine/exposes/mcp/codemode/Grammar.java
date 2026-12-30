@@ -44,9 +44,12 @@ final class Grammar {
             A call step's outcome is outcome.<step> in guards and successCriteria, such as
             outcome.find == 'not-found': 'success', 'not-found', 'throttled', 'unreachable',
             'failure'.
+            A JSONPath filter may match a regular expression in full, in RE2 syntax (no
+            backreferences or lookarounds, short bounded repeats; flags i, m, s):
+            $.items[?(@.name =~ /ab.*/i)].
             Not allowed: script, elicit, sample, roots, references to other flows,
-            namespace.operation calls, regular expressions in JSONPath, and auth or
-            environment values. Each run is bounded in steps, tool calls, time and result size.
+            namespace.operation calls, and auth or environment values. Each run is bounded in
+            steps, tool calls, time and result size.
             Example:
               inputParameters: [{name: city, type: string, required: true}]
               steps:

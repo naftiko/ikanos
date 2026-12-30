@@ -20,13 +20,20 @@ import com.jayway.jsonpath.JsonPath;
  */
 public final class JsonPaths {
 
+    static {
+        // Every JSONPath the engine reads goes through this class or Converter: =~ runs on
+        // re2j from the first one on (#1462)
+        LinearRegex.ensureInstalled();
+    }
+
     private JsonPaths() {
     }
 
     /**
      * Why a JSONPath mapping does not compile, the way {@code Converter.jsonPathFind} would read it
      * (including its retry in bracket notation for property names with spaces), or {@code null}
-     * when it compiles.
+     * when it compiles. A regular expression of a filter ({@code =~}) must compile on re2j,
+     * which runs it in linear time (#1462): see {@link LinearRegex}.
      */
     public static String findCompileError(String mapping) {
         return findCompileError(mapping, true);
@@ -44,21 +51,24 @@ public final class JsonPaths {
         if (m.equals("$") || m.equals("$.")) {
             return null;
         }
+        JsonPath compiled;
         try {
-            JsonPath.compile(m);
-            return null;
+            compiled = JsonPath.compile(m);
+        } catch (StackOverflowError e) {
+            // Jayway and java.util.regex parse nested parentheses recursively
+            return "the JSONPath nests too deeply";
         } catch (Exception e) {
             String fixed = retryWithBrackets ? fixJsonPathWithSpaces(m) : m;
             if (!fixed.equals(m)) {
                 try {
-                    JsonPath.compile(fixed);
-                    return null;
-                } catch (Exception e2) {
+                    return LinearRegex.findError(JsonPath.compile(fixed));
+                } catch (Exception | StackOverflowError e2) {
                     // Report the error of the expression as written
                 }
             }
             return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         }
+        return LinearRegex.findError(compiled);
     }
 
     /** Most deep scans ({@code ..}) one mapping of a submitted flow may use. */
@@ -66,12 +76,12 @@ public final class JsonPaths {
 
     /**
      * Why a JSONPath of a flow submitted through code mode is refused, or {@code null} when it is
-     * accepted (#1462). On top of compiling as written (with no retry in bracket notation), it
-     * may not use a regular expression filter ({@code =~}, which runs on a backtracking engine),
-     * more than {@link #MAX_SUBMITTED_DEEP_SCANS} deep scan, or a {@code {{...}}} placeholder.
-     * These are looked for in the whole text, quoted text included: Jayway does not read a quote
-     * in a dot-notation name as one, so skipping quoted text would let them through. A literal
-     * that holds one of them belongs in the flow's {@code inputs}.
+     * accepted (#1462). On top of compiling as written (with no retry in bracket notation, and
+     * each regular expression of a filter on re2j, as in every capability), it may not use more
+     * than {@link #MAX_SUBMITTED_DEEP_SCANS} deep scan, or a {@code {{...}}} placeholder. These
+     * are looked for in the whole text, quoted text and regular expressions included: Jayway
+     * does not read a quote in a dot-notation name as one, so skipping quoted text would let
+     * them through. A literal that holds one of them belongs in the flow's {@code inputs}.
      *
      * @param mapping the JSONPath, as submitted
      * @return the reason it is refused, or {@code null}
@@ -79,9 +89,6 @@ public final class JsonPaths {
     public static String findSubmittedError(String mapping) {
         if (mapping == null || mapping.isBlank()) {
             return "the JSONPath is empty";
-        }
-        if (mapping.contains("=~")) {
-            return "regular expression filters (=~) are not accepted in a submitted flow";
         }
         if (mapping.contains("{{")) {
             return "placeholders ({{...}}) are not accepted in a submitted flow's JSONPath";
@@ -129,8 +136,10 @@ public final class JsonPaths {
      * the mapping is read as a sequence of allowed tokens (quoted strings, {@code $} and
      * {@code @}, a dot or two followed by a field name, a function of Jayway or {@code *},
      * numbers, brackets, parentheses, {@code ? : , *}, comparison and logical operators, filter
-     * words, spaces), so that free text never reaches a log through the parameterized flow. A
-     * control or line separator character is refused anywhere, quoted strings included.
+     * words, spaces, and {@code =~} followed by a regular expression, {@code /.../} and its
+     * flags), so that free text never reaches a log through the parameterized flow, which
+     * redacts quoted strings and regular expressions alike ({@link #withoutQuoted}). A control
+     * or line separator character is refused anywhere, quoted strings included.
      */
     static String findForeignText(String mapping) {
         int n = mapping.length();
@@ -150,6 +159,16 @@ public final class JsonPaths {
                     return "a quoted string is not closed";
                 }
                 i = end + 1;
+            } else if (mapping.startsWith("=~", i)) {
+                int slash = skipSpaces(mapping, i + 2);
+                if (slash >= n || mapping.charAt(slash) != '/') {
+                    return "=~ is followed by a regular expression, such as /ab.*/i";
+                }
+                int end = regexEnd(mapping, slash);
+                if (end < 0) {
+                    return "a regular expression is not closed";
+                }
+                i = end;
             } else if (c == '(' && !opensAGroup(mapping, i)) {
                 return "a ( follows a function name, a ?, an operator, a comma or another (: "
                         + unexpected(mapping, i);
@@ -224,14 +243,29 @@ public final class JsonPaths {
 
     /**
      * {@code path} with each quoted string replaced by {@code replacement} quoted, read the way
-     * {@link #findForeignText} and Jayway read quotes (JSONPath has no triple-quoted string).
+     * {@link #findForeignText} and Jayway read quotes (JSONPath has no triple-quoted string), and
+     * the pattern of each regular expression that follows {@code =~} by {@code replacement},
+     * its flags kept: {@code =~ /<value>/i}.
      */
     static String withoutQuoted(String path, String replacement) {
         StringBuilder out = new StringBuilder(path.length());
         int i = 0;
         while (i < path.length()) {
             char c = path.charAt(i);
-            if (c == '\'' || c == '"') {
+            if (path.startsWith("=~", i)) {
+                int slash = skipSpaces(path, i + 2);
+                out.append(path, i, slash);
+                i = slash;
+                if (slash < path.length() && path.charAt(slash) == '/') {
+                    int end = regexEnd(path, slash);
+                    out.append('/').append(replacement).append('/');
+                    if (end < 0) {
+                        break;
+                    }
+                    out.append(path, closingSlash(path, slash) + 1, end);
+                    i = end;
+                }
+            } else if (c == '\'' || c == '"') {
                 int end = closingQuote(path, i);
                 out.append('\'').append(replacement).append('\'');
                 if (end < 0) {
@@ -244,6 +278,48 @@ public final class JsonPaths {
             }
         }
         return out.toString();
+    }
+
+    /** The index of the first character after the spaces from {@code from}. */
+    private static int skipSpaces(String text, int from) {
+        int i = from;
+        while (i < text.length() && text.charAt(i) == ' ') {
+            i++;
+        }
+        return i;
+    }
+
+    /** The flag letters Jayway reads after a regular expression ({@code PatternFlag}). */
+    private static final String REGEX_FLAGS = "dimsuxU";
+
+    /**
+     * The index after the regular expression that opens at the slash at {@code slash} and its
+     * flags, or -1 when no slash closes it: read as Jayway reads it, up to the next slash that
+     * no backslash escapes, then the letters of its flags.
+     */
+    static int regexEnd(String text, int slash) {
+        int close = closingSlash(text, slash);
+        if (close < 0) {
+            return -1;
+        }
+        int end = close + 1;
+        while (end < text.length() && REGEX_FLAGS.indexOf(text.charAt(end)) >= 0) {
+            end++;
+        }
+        return end;
+    }
+
+    /** The index of the slash closing the one at {@code slash}, escapes skipped, or -1. */
+    private static int closingSlash(String text, int slash) {
+        for (int i = slash + 1; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == '/') {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /** The index of the quote closing the one at {@code start}, escapes skipped, or -1. */
