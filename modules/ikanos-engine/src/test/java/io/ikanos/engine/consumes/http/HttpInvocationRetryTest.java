@@ -21,9 +21,13 @@ import java.io.ByteArrayInputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,12 +36,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.restlet.Request;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
+import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.InputRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.FakeRetryTiming;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 
@@ -59,6 +65,7 @@ class HttpInvocationRetryTest {
     private final List<String> received = new CopyOnWriteArrayList<>();
     private final List<Socket> open = new CopyOnWriteArrayList<>();
     private ServerSocket upstream;
+    private String scheme = "http";
     private HttpClientAdapter adapter;
 
     @BeforeEach
@@ -132,7 +139,7 @@ class HttpInvocationRetryTest {
 
     private HttpInvocation call(String method, Representation body) {
         Request request = new Request(Method.valueOf(method),
-                "http://localhost:" + upstream.getLocalPort() + "/Patient");
+                scheme + "://localhost:" + upstream.getLocalPort() + "/Patient");
         request.setEntity(body);
         return new HttpInvocation(adapter,
                 new HttpClientOperationSpec(null, method, "op", null), request);
@@ -204,7 +211,7 @@ class HttpInvocationRetryTest {
         answer(UNAVAILABLE, OK);
         AwsSigV4AuthenticationSpec aws = new AwsSigV4AuthenticationSpec();
         aws.setAccessKeyId("AKIAIOSFODNN7EXAMPLE");
-        aws.setSecretAccessKey("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+        aws.setSecretAccessKey("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".toCharArray());
         aws.setRegion("eu-west-3");
         aws.setService(service);
         adapter.stop();
@@ -232,6 +239,52 @@ class HttpInvocationRetryTest {
                 .filter(line -> line.regionMatches(true, 0, name + ":", 0, name.length() + 1))
                 .map(line -> line.substring(name.length() + 1).trim())
                 .findFirst().orElse("");
+    }
+
+    @Test
+    void invokeShouldSendABinaryBodyAgain() throws Exception {
+        answer(UNAVAILABLE, OK);
+
+        assertEquals(200, call("PUT", new ByteArrayRepresentation(
+                "%PDF".getBytes(StandardCharsets.UTF_8), MediaType.APPLICATION_PDF)).invoke()
+                .status());
+        assertEquals(List.of("%PDF", "%PDF"), received);
+        assertEquals("application/pdf", header(1, "Content-Type"));
+    }
+
+    /** A connection lost once the handshake is done is no TLS failure. */
+    @Test
+    void invokeShouldSendAgainAfterADroppedTlsConnection() throws Exception {
+        TestPki authority = TestPki.authority("Test CA");
+        TestPki.Issued server = authority.server();
+        TestPki.Issued client = authority.client("ikanos-client");
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        store.load(null, null);
+        store.setKeyEntry("server", server.keys().getPrivate(), new char[0],
+                new Certificate[] {server.certificate()});
+        KeyManagerFactory keys =
+                KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(store, new char[0]);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keys.getKeyManagers(), null, null);
+        upstream.close();
+        upstream = context.getServerSocketFactory().createServerSocket(0);
+        scheme = "https";
+        ConsumedMtlsAuthenticationSpec mtls = new ConsumedMtlsAuthenticationSpec();
+        mtls.setClientCertificate(client.certificatePem());
+        mtls.setClientPrivateKey(client.keyPem().toCharArray());
+        mtls.setServerCertificateAuthorities(authority.authority().certificatePem());
+        adapter.stop();
+        adapter = new HttpClientAdapter(null, new HttpClientSpec("aria",
+                "https://localhost:" + upstream.getLocalPort(), mtls));
+        adapter.setRetryPolicy(timing.policy(3));
+        adapter.start();
+        answer(DROP, DROP, OK);
+
+        ConsumedResult result = call("GET", null).invoke();
+
+        assertEquals(200, result.status(), String.valueOf(result.failureCause()));
+        assertEquals(3, received.size());
     }
 
     @Test
