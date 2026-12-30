@@ -1519,8 +1519,10 @@ rules:
       name, and refuses, when the capability loads, a URL that weakens it
       (`sslmode=require`, `useSSL=false`, `encrypt=false`,
       `trustServerCertificate=true`). Remove the setting, and name the
-      certificate authority of the database if the JVM does not trust it. This
-      rule reports the literal URLs before they are deployed. It does not report
+      certificate authority of the database, as a local file, if the JVM does
+      not trust it. This rule reports the literal URLs before they are deployed.
+      It does not report a driver that is too old or a certificate authority
+      that is not a local file, which the engine refuses too, nor
       `verify-ca`, which the engine accepts for Cloud SQL (`gcpIam`) only: use
       it only with the certificate authority of a single instance. The shared
       authority of Cloud SQL signs for other customers' instances too, so with

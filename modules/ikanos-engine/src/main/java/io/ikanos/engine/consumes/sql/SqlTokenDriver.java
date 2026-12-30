@@ -29,12 +29,14 @@ import java.util.jar.JarFile;
 import java.util.jar.Manifest;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
- * The JDBC drivers a cloud login hands a token to: which versions check the server as told, and
- * which settings they may get.
+ * The JDBC drivers a cloud login hands a token to: the first version of each that gets one, and
+ * the settings it may get.
+ *
+ * <p>There is one minimum for each driver, and no older line of maintenance releases: each version
+ * reads the TLS settings in its own way, and only the minimum and the bundled version are tried
+ * with every setting that is accepted ({@code SqlTokenDriverTlsTest}).</p>
  *
  * <p>The settings are the ones that cannot change the TLS checks, the name they check, the route,
  * the credentials, the pooling or the classes loaded. A driver has hundreds of settings and adds
@@ -47,7 +49,7 @@ enum SqlTokenDriver {
      * the first with the factory that trusts what the JVM trusts.
      */
     POSTGRESQL("postgresql", 5432, List.of("org.postgresql.Driver"),
-            List.of(new Version(42, 2, 5)),
+            new Version(42, 2, 5),
             List.of("sslmode", "sslrootcert", "sslcert", "sslkey", "ApplicationName",
                     "connectTimeout", "loginTimeout", "socketTimeout", "tcpKeepAlive",
                     "currentSchema", "readOnlyMode", "escapeSyntaxCallMode", "prepareThreshold"),
@@ -55,7 +57,7 @@ enum SqlTokenDriver {
 
     /** 8.0.13 brought {@code sslMode}. An older one ignores it, and any server gets the token. */
     MYSQL("mysql", 3306, List.of("com.mysql.cj.jdbc.Driver", "com.mysql.jdbc.Driver"),
-            List.of(new Version(8, 0, 13)),
+            new Version(8, 0, 13),
             List.of("sslMode", "trustCertificateKeyStoreUrl", "trustCertificateKeyStoreType",
                     "trustCertificateKeyStorePassword", "clientCertificateKeyStoreUrl",
                     "clientCertificateKeyStoreType", "clientCertificateKeyStorePassword",
@@ -64,28 +66,25 @@ enum SqlTokenDriver {
             Map.of()),
 
     /**
-     * 3.0 brought {@code sslMode}; 2.x ignores it, and 3.0.3 cannot send a password in clear. From
-     * 3.4.0, the driver takes a certificate it cannot check when no certificate authority is
-     * named, and checks it against the password later. The token went to any such server until
-     * 3.5.3, and until 3.5.9 to one that asks for it in its greeting.
+     * From 3.4.0, the driver takes a certificate it cannot check when no certificate authority is
+     * named, and checks it against the password later. 3.5.9 is the first that never sends the
+     * password in clear to such a server. Before 3.4.0, it ignores {@code trustStore}.
      */
     MARIADB("mariadb", 3306, List.of("org.mariadb.jdbc.Driver"),
-            List.of(new Version(3, 0, 4), new Version(3, 1, 0), new Version(3, 2, 0),
-                    new Version(3, 3, 0), new Version(3, 5, 9)),
+            new Version(3, 5, 9),
             List.of("sslMode", "serverSslCert", "trustStore", "trustStoreType",
                     "trustStorePassword", "keyStore", "keyStoreType", "keyStorePassword",
                     "connectTimeout", "socketTimeout", "tcpKeepAlive", "connectionAttributes"),
             Map.of()),
 
     /**
-     * The versions that read the name of a certificate correctly (CVE-2025-59250). Before them,
-     * a certificate for another name could pass for the one of the server. The fix went into
-     * these releases, not into every later number.
+     * The first version of the current line that reads the name of a certificate correctly
+     * (CVE-2025-59250). Before it, a certificate for another name could pass for the one of the
+     * server. Older lines have that fix too, but some of them do not check the certificate
+     * authority with {@code encrypt=strict}.
      */
     SQLSERVER("sqlserver", 1433, List.of("com.microsoft.sqlserver.jdbc.SQLServerDriver"),
-            List.of(new Version(10, 2, 4), new Version(11, 2, 4), new Version(12, 2, 1),
-                    new Version(12, 4, 3), new Version(12, 6, 5), new Version(12, 8, 2),
-                    new Version(12, 10, 2), new Version(13, 2, 1)),
+            new Version(13, 2, 1),
             List.of("encrypt", "trustServerCertificate", "trustStore", "trustStoreType",
                     "trustStorePassword", "databaseName", "applicationName", "loginTimeout",
                     "socketTimeout", "connectRetryCount", "connectRetryInterval",
@@ -95,8 +94,9 @@ enum SqlTokenDriver {
     /** A released version. */
     record Version(int major, int minor, int patch) {
 
-        boolean sameLine(int otherMajor, int otherMinor) {
-            return major == otherMajor && minor == otherMinor;
+        boolean isBefore(Version other) {
+            return major != other.major ? major < other.major
+                    : minor != other.minor ? minor < other.minor : patch < other.patch;
         }
 
         @Override
@@ -111,23 +111,22 @@ enum SqlTokenDriver {
     private final String subprotocol;
     private final int defaultPort;
     private final List<String> classes;
-    private final List<Version> minimums;
+    private final Version minimum;
     private final List<String> settings;
     /** What the driver reads as a setting, to the name it is handed under. */
     private final Map<String, String> names;
 
     /**
-     * @param minimums the first good version of each line of releases, in order; a line after the
-     *     last one is good as a whole, and one that is missing is not good at all
+     * @param minimum the first version that gets a token
      * @param settings the settings accepted, as the driver writes them
      * @param synonyms other names the driver reads for them
      */
     SqlTokenDriver(String subprotocol, int defaultPort, List<String> classes,
-            List<Version> minimums, List<String> settings, Map<String, String> synonyms) {
+            Version minimum, List<String> settings, Map<String, String> synonyms) {
         this.subprotocol = subprotocol;
         this.defaultPort = defaultPort;
         this.classes = classes;
-        this.minimums = minimums;
+        this.minimum = minimum;
         this.settings = settings;
         // pgjdbc compares its settings by exact case, the others do not
         this.names = "postgresql".equals(subprotocol) ? new TreeMap<>()
@@ -144,6 +143,10 @@ enum SqlTokenDriver {
         return subprotocol;
     }
 
+    Version minimum() {
+        return minimum;
+    }
+
     int defaultPort() {
         return defaultPort;
     }
@@ -153,12 +156,18 @@ enum SqlTokenDriver {
      * @throws IllegalArgumentException when the setting is not one of those accepted
      */
     String accept(String where, String name) {
+        return accept(where, name, true);
+    }
+
+    /** @param quoted whether the error may quote the name, which could be a piece of a secret */
+    String accept(String where, String name, boolean quoted) {
         // The drivers fold case in several ways, by which some letters outside ASCII become an
         // ASCII one: such a name would not be found here, and could be by the driver
         String accepted = isAscii(name) ? names.get(name) : null;
         if (accepted == null) {
-            throw new IllegalArgumentException(where + " does not accept the '" + name
-                    + "' setting: with a token, the " + subprotocol + " driver takes only "
+            throw new IllegalArgumentException(where + " does not accept "
+                    + (quoted ? "the '" + name + "' setting" : "a setting of connection.url")
+                    + ": with a token, the " + subprotocol + " driver takes only "
                     + String.join(", ", settings));
         }
         return accepted;
@@ -175,7 +184,11 @@ enum SqlTokenDriver {
      * @throws IllegalStateException when there is none
      */
     Driver find(String url, String className) {
-        Driver found = className == null ? registered(url) : named(url, className);
+        return checked(className == null ? registered(url) : named(url, className));
+    }
+
+    /** @throws IllegalStateException when this driver does not get a token */
+    Driver checked(Driver found) {
         String type = found.getClass().getName();
         if (!classes.contains(type)) {
             throw new IllegalStateException("a token goes only to the driver of the vendor ("
@@ -229,41 +242,27 @@ enum SqlTokenDriver {
      * @return why this version does not get a token, or {@code null} when it does
      */
     String problem(int major, int minor, String full) {
-        Version last = minimums.get(minimums.size() - 1);
-        if (major > last.major() || (major == last.major() && minor > last.minor())) {
-            return null;
-        }
-        Version line = minimums.stream().filter(one -> one.sameLine(major, minor)).findFirst()
-                .orElse(null);
-        if (line == null) {
-            return tooOld(major + "." + minor);
-        }
-        if (line.patch() == 0) {
-            return null;
-        }
-        // The driver does not tell the third number, which decides here
+        // The driver does not tell the third number, and one that lost its version file may tell
+        // any (MariaDB says 5.5): the two must agree
         Matcher release = full == null ? null : RELEASE.matcher(full.trim());
-        if (release == null || !release.matches()
-                || !line.sameLine(Integer.parseInt(release.group(1)),
-                        Integer.parseInt(release.group(2)))) {
-            return "cannot read the full version of the " + subprotocol + " driver " + major + "."
-                    + minor + " in the manifest of its jar, so it gets no token: use the jar as"
-                    + " its vendor publishes it, in version " + versions();
+        if (release == null || !release.matches()) {
+            return "the " + subprotocol + " driver says it is version " + major + "." + minor
+                    + ", and the manifest of its jar gives no full version, so it gets no token: "
+                    + advice();
         }
-        return Integer.parseInt(release.group(3)) >= line.patch() ? null : tooOld(full.trim());
+        Version found = new Version(Integer.parseInt(release.group(1)),
+                Integer.parseInt(release.group(2)), Integer.parseInt(release.group(3)));
+        if (found.major() != major || found.minor() != minor) {
+            return "the " + subprotocol + " driver says it is version " + major + "." + minor
+                    + ", and the manifest of its jar says " + found + ", so it gets no token: "
+                    + advice();
+        }
+        return found.isBefore(minimum) ? "the " + subprotocol + " driver " + found
+                + " is too old to get a token: " + advice() : null;
     }
 
-    private String tooOld(String version) {
-        return "the " + subprotocol + " driver " + version + " does not check the server as a"
-                + " token needs: use version " + versions();
-    }
-
-    private String versions() {
-        Version last = minimums.get(minimums.size() - 1);
-        Stream<Version> earlier = minimums.stream().limit(minimums.size() - 1L);
-        String fixes = earlier.map(Version::toString).collect(Collectors.joining(", "));
-        return last + " or later" + (fixes.isEmpty() ? "" : ", or a later release of the same line"
-                + " as one of " + fixes);
+    private String advice() {
+        return "use the jar of its vendor, in version " + minimum + " or later";
     }
 
     /** @return the version in the manifest of the jar a class comes from, or {@code null} */

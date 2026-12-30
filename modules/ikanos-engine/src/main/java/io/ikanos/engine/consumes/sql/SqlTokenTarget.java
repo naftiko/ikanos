@@ -98,7 +98,9 @@ record SqlTokenTarget(String driver, String url, String host, int port,
         Map<String, String> properties = new TreeMap<>();
         // The URL wins over connection.properties
         declared.forEach((name, value) -> properties.put(driver.accept(where, name), value));
-        url.forEach((name, value) -> properties.put(driver.accept(where, name), value));
+        url.forEach((name, value) -> properties.put(
+                driver.accept(where, name, JdbcUrl.mayBeQuoted(connectionUrl)), value));
+        SqlTokenFiles.requireLocal(where, driver, properties);
         switch (driver) {
             case POSTGRESQL -> postgres(where, properties, certificateAuthorityOnly);
             case MYSQL -> {
@@ -185,8 +187,7 @@ record SqlTokenTarget(String driver, String url, String host, int port,
             default -> List.of("serverSslCert", "trustStore");
         };
         if (mode != null && mode.toLowerCase(Locale.ROOT).replace('_', '-').equals("verify-ca")
-                && authority.stream().allMatch(
-                        name -> properties.getOrDefault(name, "").isBlank())) {
+                && authority.stream().noneMatch(properties::containsKey)) {
             throw new IllegalArgumentException(where + " cannot check the server with " + mode
                     + " alone: name the certificate authority of the instance with "
                     + String.join(" or ", authority));

@@ -210,4 +210,86 @@ class SqlTokenTargetTest {
         assertEquals("verify-full", SqlTokenTarget.of("here", url, Map.of(), true, 30)
                 .properties().get("sslmode"));
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "postgresql | sslrootcert | /etc/ssl/ca.pem",
+        "postgresql | sslrootcert | C:\\certs\\ca.pem",
+        "postgresql | sslkey | certs/client.pk8",
+        "mysql | trustCertificateKeyStoreUrl | file:/etc/ssl/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:///C:/my%20certs/ca.p12",
+        "mysql | clientCertificateKeyStoreUrl | FILE://localhost/etc/ssl/client.p12",
+        "mariadb | serverSslCert | /etc/ssl/ca.pem",
+        "mariadb | serverSslCert | file:///etc/ssl/ca.pem",
+        "mariadb | trustStore | file:/etc/ssl/ca.p12",
+        "mariadb | keyStore | C:/certs/client.p12",
+        "mariadb | trustStoreType | pkcs12",
+        "sqlserver | trustStore | /etc/ssl/ca.jks",
+        "sqlserver | trustStoreType | JKS"})
+    void ofShouldAcceptALocalFileAsTrust(String driver, String setting, String value) {
+        assertEquals(value, target("jdbc:" + driver + "://db.example.com",
+                Map.of(setting, value)).properties().get(setting));
+    }
+
+    /** The drivers of MySQL and MariaDB open any URL, and Windows a path on another machine. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "postgresql | sslrootcert | https://evil.example.com/ca.pem",
+        "postgresql | sslrootcert | //evil.example.com/share/ca.pem",
+        "postgresql | sslcert | \\\\evil.example.com\\share\\client.pem",
+        "postgresql | sslkey | /\\evil.example.com/share/client.pk8",
+        "postgresql | sslrootcert | /??/UNC/evil.example.com/share/ca.pem",
+        "mysql | trustCertificateKeyStoreUrl | http://evil.example.com/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | url:http://evil.example.com/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | jar:file:/x.jar!/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file://evil.example.com/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:////evil.example.com/share/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:/.//evil.example.com/share/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:/a/..//evil.example.com/share/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:/%2Fevil.example.com/share/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:/%5Cevil.example.com/share/ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:\\\\evil.example.com\\share\\ca.p12",
+        "mysql | trustCertificateKeyStoreUrl | file:/%3F%3F/UNC/evil.example.com/share/ca.p12",
+        "mysql | clientCertificateKeyStoreUrl | ftp://evil.example.com/client.p12",
+        "mariadb | serverSslCert | https://evil.example.com/ca.pem",
+        "mariadb | serverSslCert | classpath:evil.example.com.pem",
+        "mariadb | trustStore | HTTP://evil.example.com/ca.p12",
+        "mariadb | keyStore | file://evil.example.com/client.p12",
+        "sqlserver | trustStore | \\\\evil.example.com\\share\\ca.jks",
+        "sqlserver | trustStore | file:/evil.example.com/ca.jks"})
+    void ofShouldRefuseTrustThatIsNotALocalFile(String driver, String setting, String value) {
+        String message = refusal("jdbc:" + driver + "://db.example.com", Map.of(setting, value));
+
+        assertTrue(message.startsWith("here needs a local file in '" + setting + "': "), message);
+        assertFalse(message.contains("evil"), message);
+    }
+
+    /** With such a type, the driver trusts the public authorities and not the file. */
+    @ParameterizedTest
+    @CsvSource({"mysql,trustCertificateKeyStoreType,''",
+        "mysql,trustCertificateKeyStoreType,Windows-ROOT", "mariadb,trustStoreType,Windows-ROOT",
+        "mariadb,keyStoreType,Windows-MY", "sqlserver,trustStoreType,KeychainStore-ROOT",
+        "sqlserver,trustStoreType,' '"})
+    void ofShouldRefuseATypeOfStoreThatIsNotAFile(String driver, String setting, String value) {
+        assertEquals("here needs the type of a file in '" + setting + "': PKCS12, JKS, BCFKS",
+                refusal("jdbc:" + driver + "://db.example.com", Map.of(setting, value)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"postgresql,sslrootcert", "mysql,trustCertificateKeyStoreUrl",
+        "mariadb,serverSslCert", "sqlserver,trustStore"})
+    void ofShouldRefuseAnEmptyNameOfAFile(String driver, String setting) {
+        assertTrue(refusal("jdbc:" + driver + "://db.example.com", Map.of(setting, " "))
+                .startsWith("here needs a local file in '" + setting + "'"));
+    }
+
+    @Test
+    void ofShouldNotQuoteAPieceOfAPasswordThatIsNotEscaped() {
+        String message = refusal("jdbc:postgresql://app:12?hun&ter2=x@db.example.com/erp",
+                Map.of());
+
+        assertTrue(message.startsWith("here does not accept a setting of connection.url: "),
+                message);
+        assertFalse(message.contains("hun") || message.contains("ter2"), message);
+    }
 }

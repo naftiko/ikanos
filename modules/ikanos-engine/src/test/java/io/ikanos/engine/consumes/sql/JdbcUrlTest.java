@@ -322,4 +322,46 @@ class JdbcUrlTest {
     void checkShouldNotTakeAPasswordForASettingName(String url) {
         assertDoesNotThrow(() -> JdbcUrl.check("erp", url, null));
     }
+
+    /** A comma before any parenthesis is a part of a password, or splits hosts. */
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc:mysql://app:hunt,\u00E9r2=x@db.example.com/erp",
+        "jdbc:mariadb://app:hunt,\u00E9r2=x@db.example.com/erp"})
+    void checkShouldAcceptAPasswordThatLooksLikeASettingInAnotherAlphabet(String url) {
+        assertEquals("db.example.com", JdbcUrl.check("erp", url, null).host());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc:mysql://app:p(hunt,\u00E9r2=x@db.example.com/erp",
+        "jdbc:mysql://app:p?hunt\u00E9r2=x@db.example.com/erp",
+        "jdbc:postgresql://app:p?hunt\u00E9r2=x@db.example.com/erp",
+        "jdbc:mysql://(host=db.example.com,password=p,hunt\u00E9r2=x)/erp",
+        "jdbc:mysql://app:p,SocketFactory=hunter2@db.example.com/erp",
+        "jdbc:mysql://app:p,SocketFactory=hunter2%40db.example.com/erp",
+        "jdbc:oracle:thin:app/p;SocketFactory=x@db.example.com:1521:erp"})
+    void checkShouldRefuseWithoutQuotingAPieceOfAPassword(String url) {
+        String message = assertThrows(IllegalArgumentException.class,
+                () -> JdbcUrl.check("erp", url, null)).getMessage();
+
+        assertTrue(message.contains("it is refused"), message);
+        assertFalse(message.contains("hunt") || message.contains("r2")
+                || message.contains("SocketFactory"), message);
+    }
+
+    @Test
+    void checkShouldStillNameARefusedSettingAfterTheHost() {
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> JdbcUrl.check("erp",
+                "jdbc:postgresql://app:p@db.example.com/erp?socketFactory=x", null)).getMessage()
+                .contains("'socketFactory'"));
+    }
+
+    @Test
+    void queryParametersShouldNotQuoteAPieceOfAPassword() {
+        String message = assertThrows(IllegalArgumentException.class, () -> JdbcUrl
+                .queryParameters("erp", "jdbc:postgresql://app:p?hunter2=%zz@db/erp"))
+                .getMessage();
+
+        assertEquals("consumes 'erp' connection.url has a malformed % escape in the value of a"
+                + " query parameter", message);
+    }
 }

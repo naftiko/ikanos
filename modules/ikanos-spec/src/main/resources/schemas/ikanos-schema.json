@@ -4422,7 +4422,7 @@
         },
         "authentication": {
           "$ref": "#/$defs/SqlAuthentication",
-          "description": "Cloud login in place of `password`: each new connection signs in with a short-lived token of the identity the engine runs as. Needs `username`, and a TLS connection that checks the server's certificate, which is set by default and cannot be turned off. The URL and `properties` may then hold only a short list of driver settings (TLS trust and client certificates, timeouts, application name, database); any other is refused by name. Minimum drivers: pgjdbc 42.2.5, MySQL Connector/J 8.0.13, MariaDB Connector/J 3.5.9 (or 3.0.4 to 3.3), mssql-jdbc 13.2.1 (or 10.2.4, 11.2.4, 12.2.1, 12.4.3, 12.6.5, 12.8.2, 12.10.2 on their lines)."
+          "description": "Cloud login in place of `password`: each new connection signs in with a short-lived token of the identity the engine runs as. Needs `username`, and a TLS connection that checks the server's certificate, which is set by default and cannot be turned off. The URL and `properties` may then hold only a short list of driver settings (TLS trust and client certificates, timeouts, application name, database); any other is refused by name. Certificate and store settings name local files only. Minimum drivers: pgjdbc 42.2.5, MySQL Connector/J 8.0.13, MariaDB Connector/J 3.5.9, mssql-jdbc 13.2.1; an older one is refused, on any release line."
         },
         "driverClassName": {
           "type": "string",

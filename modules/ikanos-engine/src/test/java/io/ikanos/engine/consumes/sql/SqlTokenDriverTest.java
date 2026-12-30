@@ -34,39 +34,52 @@ class SqlTokenDriverTest {
 
     @ParameterizedTest
     @CsvSource({"postgresql,42,2,42.2.5", "postgresql,42,2,42.2.5.jre7",
-        "postgresql,42,3,", "postgresql,43,0,", "mysql,8,0,8.0.13", "mysql,8,1,", "mysql,9,7,",
-        "mariadb,3,0,3.0.4", "mariadb,3,1,", "mariadb,3,3,",
-        "mariadb,3,5,3.5.9", "mariadb,4,0,", "sqlserver,10,2,10.2.4", "sqlserver,11,2,11.2.4",
-        "sqlserver,12,4,12.4.3", "sqlserver,12,10,12.10.2", "sqlserver,13,2,13.2.1",
-        "sqlserver,13,2,13.2.1.jre11", "sqlserver,13,4,"})
-    void problemShouldAcceptAVersionThatChecksTheServer(String driver, int major, int minor,
+        "postgresql,42,3,42.3.0", "postgresql,43,0,43.0.0", "mysql,8,0,8.0.13", "mysql,8,1,8.1.0",
+        "mariadb,3,5,3.5.9", "mariadb,4,0,4.0.0", "sqlserver,13,2,13.2.1",
+        "sqlserver,13,2,13.2.1.jre11", "sqlserver,14,0,14.0.0.jre11"})
+    void problemShouldAcceptTheMinimumAndLater(String driver, int major, int minor,
             String full) {
         assertNull(SqlTokenDriver.of(driver).problem(major, minor, full));
     }
 
     @ParameterizedTest
-    @CsvSource({"postgresql,42,2,42.2.4,42.2.5 or later", "postgresql,42,1,42.1.4,42.2.5 or later",
-        "postgresql,9,4,,42.2.5 or later", "mysql,5,1,5.1.49,8.0.13 or later",
-        "mysql,8,0,8.0.12,8.0.13 or later", "mariadb,2,7,2.7.12,3.5.9 or later",
-        "mariadb,3,0,3.0.3,3.0.4", "mariadb,3,4,3.4.5,3.5.9 or later",
-        "mariadb,3,5,3.5.8,3.5.9 or later",
-        "sqlserver,12,8,12.8.1,one of 10.2.4", "sqlserver,12,7,12.7.0,13.2.1 or later",
-        "sqlserver,13,2,13.2.0,13.2.1 or later", "sqlserver,9,4,9.4.1,13.2.1 or later"})
-    void problemShouldRefuseAnOldVersionAndNameTheMinimum(String driver, int major, int minor,
-            String full, String expected) {
-        String problem = SqlTokenDriver.of(driver).problem(major, minor, full);
-
-        assertTrue(problem.contains("does not check the server"), problem);
-        assertTrue(problem.contains(expected), problem);
+    @CsvSource({"postgresql,42,2,42.2.4,42.2.5", "postgresql,42,1,42.1.4,42.2.5",
+        "postgresql,9,4,9.4.1212,42.2.5", "mysql,5,1,5.1.49,8.0.13", "mysql,8,0,8.0.12,8.0.13",
+        "mariadb,2,7,2.7.12,3.5.9", "mariadb,3,0,3.0.11,3.5.9", "mariadb,3,3,3.3.4,3.5.9",
+        "mariadb,3,5,3.5.8,3.5.9", "sqlserver,10,2,10.2.4,13.2.1",
+        "sqlserver,11,2,11.2.4,13.2.1", "sqlserver,12,2,12.2.1,13.2.1",
+        "sqlserver,12,10,12.10.2,13.2.1", "sqlserver,13,2,13.2.0,13.2.1"})
+    void problemShouldRefuseAnOlderVersionAndNameItAndTheMinimum(String driver, int major,
+            int minor, String full, String minimum) {
+        assertEquals("the " + driver + " driver " + full + " is too old to get a token: use the jar"
+                + " of its vendor, in version " + minimum + " or later",
+                SqlTokenDriver.of(driver).problem(major, minor, full));
     }
 
     @ParameterizedTest
-    @CsvSource({"mysql,8,0,", "mysql,8,0,unknown", "mysql,8,0,8.0", "mysql,8,0,9.7.0",
-        "postgresql,42,2,1.0.0", "mariadb,3,0,", "sqlserver,13,2,"})
-    void problemShouldRefuseAVersionItCannotRead(String driver, int major, int minor,
+    @CsvSource({"postgresql,42,7,", "mysql,9,7,", "mysql,8,1,unknown", "mysql,8,1,8.1",
+        "mariadb,3,6,", "mariadb,5,5,", "sqlserver,13,4,"})
+    void problemShouldRefuseAVersionThatTheManifestDoesNotGive(String driver, int major, int minor,
             String full) {
-        assertTrue(SqlTokenDriver.of(driver).problem(major, minor, full)
-                .startsWith("cannot read the full version of the " + driver + " driver"));
+        assertEquals("the " + driver + " driver says it is version " + major + "." + minor
+                + ", and the manifest of its jar gives no full version, so it gets no token: use"
+                + " the jar of its vendor, in version " + SqlTokenDriver.of(driver).minimum()
+                + " or later", SqlTokenDriver.of(driver).problem(major, minor, full));
+    }
+
+    /** The MariaDB driver says 5.5 when it has lost the file that holds its version. */
+    @ParameterizedTest
+    @CsvSource({"mariadb,5,5,3.5.8", "mariadb,5,5,3.5.11", "mariadb,3,5,4.0.0",
+        "mysql,9,7,8.0.13", "postgresql,42,7,43.7.1", "sqlserver,13,4,13.6.0.jre11"})
+    void problemShouldRefuseAVersionThatTheManifestContradicts(String driver, int major,
+            int minor, String full) {
+        String problem = SqlTokenDriver.of(driver).problem(major, minor, full);
+
+        assertTrue(problem.startsWith("the " + driver + " driver says it is version " + major + "."
+                + minor + ", and the manifest of its jar says " + full.replace(".jre11", "")),
+                problem);
+        assertTrue(problem.endsWith("in version " + SqlTokenDriver.of(driver).minimum()
+                + " or later"), problem);
     }
 
     @ParameterizedTest

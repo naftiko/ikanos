@@ -121,13 +121,23 @@ final class JdbcUrl {
             throw new IllegalArgumentException("consumes '" + namespace
                     + "' connection.url must resolve to a JDBC URL (jdbc:<driver>:...)");
         }
-        Matcher name = PROPERTY_NAME.matcher(percentDecoded(url));
+        String decoded = percentDecoded(url);
+        Matcher name = PROPERTY_NAME.matcher(decoded);
         while (name.find()) {
-            refuseIfDenied(namespace, name.group(1), "connection.url");
+            if (mayBeQuoted(decoded.substring(name.end()))) {
+                refuseIfDenied(namespace, name.group(1), "connection.url");
+            } else if (isDenied(name.group(1))) {
+                throw new IllegalArgumentException("consumes '" + namespace + "' connection.url"
+                        + " sets, before an '@', a driver property which can load classes, read"
+                        + " local files or run scripts; it is refused. Write a password with '%'"
+                        + " escapes");
+            }
         }
         JdbcUrl parsed = parse(url);
-        settingNames(parsed.system, url).forEach(setting -> refuseUnlessAscii(namespace, setting,
-                "connection.url"));
+        if (!settingNames(parsed.system, url).stream().allMatch(SqlTokenDriver::isAscii)) {
+            throw new IllegalArgumentException("consumes '" + namespace + "' connection.url sets a"
+                    + " driver property whose name is not in ASCII; it is refused");
+        }
         if (properties != null) {
             properties.keySet().forEach(key -> {
                 refuseUnlessAscii(namespace, key, "connection.properties");
@@ -135,6 +145,15 @@ final class JdbcUrl {
             });
         }
         return parsed;
+    }
+
+    /**
+     * @param url a URL, or its part after a name read in it
+     * @return whether an error may quote that name. Before an {@code @} it may be a piece of the
+     *     user information: a password that is not escaped can hold any separator.
+     */
+    static boolean mayBeQuoted(String url) {
+        return url.indexOf('@') < 0 && !url.contains("%40");
     }
 
     /**
@@ -162,7 +181,10 @@ final class JdbcUrl {
         String text = sqlServer ? BRACED_SETTING.matcher(url).replaceAll("=") : url;
         int start = indexOfAny(text, 0, sqlServer ? ";" : query ? "?" : "?;");
         if (mysql) {
-            Matcher hostSetting = HOST_SETTING.matcher(text.substring(0, start));
+            // Only between parentheses: before one, a comma is part of a password or splits hosts
+            int open = text.indexOf('(');
+            Matcher hostSetting = HOST_SETTING.matcher(
+                    open < 0 || open > start ? "" : text.substring(open, start));
             while (hostSetting.find()) {
                 names.add(percentDecoded(hostSetting.group(1)));
             }
@@ -207,9 +229,12 @@ final class JdbcUrl {
         };
     }
 
+    private static boolean isDenied(String property) {
+        return DENIED_PROPERTIES.contains(property.trim().toLowerCase(Locale.ROOT));
+    }
+
     static void refuseIfDenied(String namespace, String property, String where) {
-        if (property != null
-                && DENIED_PROPERTIES.contains(property.trim().toLowerCase(Locale.ROOT))) {
+        if (property != null && isDenied(property)) {
             throw new IllegalArgumentException("consumes '" + namespace + "' " + where
                     + " sets driver property '" + property.trim()
                     + "', which can load classes, read local files or run scripts; it is refused");
@@ -260,7 +285,8 @@ final class JdbcUrl {
      * @param url a JDBC URL
      * @return the parameters in their order, empty when the URL has no query
      * @throws IllegalArgumentException when a value holds a malformed {@code %} escape; the
-     *     message names the key, never the value, which may be a secret
+     *     message never quotes the value, which may be a secret, and names the key only when it
+     *     cannot be a piece of the user information
      */
     static Map<String, String> queryParameters(String namespace, String url) {
         Map<String, String> parameters = new LinkedHashMap<>();
@@ -282,8 +308,9 @@ final class JdbcUrl {
                 parameters.put(key, URLDecoder.decode(value, StandardCharsets.UTF_8));
             } catch (IllegalArgumentException malformed) {
                 throw new IllegalArgumentException("consumes '" + namespace
-                        + "' connection.url has a malformed % escape in the value of its query"
-                        + " parameter '" + key + "'");
+                        + "' connection.url has a malformed % escape in the value of "
+                        + (mayBeQuoted(url.substring(query)) ? "its query parameter '" + key + "'"
+                                : "a query parameter"));
             }
         }
         return parameters;

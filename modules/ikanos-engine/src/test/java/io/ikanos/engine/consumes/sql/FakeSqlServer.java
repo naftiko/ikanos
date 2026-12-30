@@ -44,6 +44,10 @@ final class FakeSqlServer extends FakeDatabaseServer {
         int first = in.read();
         in.unread(first);
         Socket session;
+        if (first == 0x16 && !hasTls()) {
+            write(client.getOutputStream(), REPLY, prelogin());
+            return;
+        }
         if (first == 0x16) {
             session = secure(new Tunnel(client, in, client.getOutputStream()));
             message(session.getInputStream());
