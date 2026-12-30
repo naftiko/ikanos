@@ -95,7 +95,14 @@ public final class TestPki {
     /** @return a server certificate for {@code localhost}, valid for 30 days */
     public Issued server() {
         return issue("localhost", KeyPurposeId.id_kp_serverAuth, Instant.now(),
-                Duration.ofDays(30), rsa(), true);
+                Duration.ofDays(30), rsa(), new GeneralName(GeneralName.dNSName, "localhost"),
+                new GeneralName(GeneralName.iPAddress, "127.0.0.1"));
+    }
+
+    /** @return a server certificate for {@code dnsName} only, valid for 30 days */
+    public Issued server(String dnsName) {
+        return issue(dnsName, KeyPurposeId.id_kp_serverAuth, Instant.now(), Duration.ofDays(30),
+                rsa(), new GeneralName(GeneralName.dNSName, dnsName));
     }
 
     /** @return a client certificate named {@code cn}, valid for 30 days */
@@ -105,11 +112,11 @@ public final class TestPki {
 
     /** @return a client certificate for {@code keys}, valid from {@code from} for {@code life} */
     public Issued client(String cn, KeyPair keys, Instant from, Duration life) {
-        return issue(cn, KeyPurposeId.id_kp_clientAuth, from, life, keys, false);
+        return issue(cn, KeyPurposeId.id_kp_clientAuth, from, life, keys);
     }
 
     private Issued issue(String cn, KeyPurposeId purpose, Instant from, Duration life,
-            KeyPair keys, boolean localhost) {
+            KeyPair keys, GeneralName... names) {
         try {
             X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
                     authority.certificate(), serial(),
@@ -117,10 +124,9 @@ public final class TestPki {
                     new X500Name("CN=" + cn), keys.getPublic());
             builder.addExtension(Extension.extendedKeyUsage, false,
                     new ExtendedKeyUsage(purpose));
-            if (localhost) {
-                builder.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(
-                        new GeneralName[] {new GeneralName(GeneralName.dNSName, "localhost"),
-                            new GeneralName(GeneralName.iPAddress, "127.0.0.1")}));
+            if (names.length > 0) {
+                builder.addExtension(Extension.subjectAlternativeName, false,
+                        new GeneralNames(names));
             }
             return new Issued(keys, sign(builder, authority.keys().getPrivate()));
         } catch (Exception e) {

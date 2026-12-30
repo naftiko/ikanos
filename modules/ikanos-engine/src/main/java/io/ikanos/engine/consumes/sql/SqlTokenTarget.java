@@ -142,6 +142,7 @@ record SqlTokenTarget(String driver, String url, String host, int port,
                 require(where, properties, "trustServerCertificate", List.of("false"));
             }
         }
+        requireOwnAuthority(where, driver, properties);
         String host = parts.group(2).toLowerCase(Locale.ROOT);
         int port = parts.group(3) == null ? DEFAULT_PORTS.get(driver)
                 : Integer.parseInt(parts.group(3));
@@ -191,6 +192,27 @@ record SqlTokenTarget(String driver, String url, String host, int port,
         throw new IllegalArgumentException(where + " sends a token to the database, which needs a"
                 + " connection that checks the server: '" + name + "' must be "
                 + String.join(" or ", accepted));
+    }
+
+    /**
+     * A mode that does not check the host name is only as good as its certificate authority: with
+     * the public ones, which the JVM trusts, any site's certificate would do.
+     */
+    private static void requireOwnAuthority(String where, String driver,
+            Map<String, String> properties) {
+        String mode = properties.get("postgresql".equals(driver) ? "sslmode" : "sslMode");
+        List<String> authority = switch (driver) {
+            case "postgresql" -> List.of("sslrootcert");
+            case "mysql" -> List.of("trustCertificateKeyStoreUrl");
+            default -> List.of("serverSslCert", "trustStore");
+        };
+        if (mode != null && mode.toLowerCase(Locale.ROOT).replace('_', '-').equals("verify-ca")
+                && authority.stream().allMatch(
+                        name -> properties.getOrDefault(name, "").isBlank())) {
+            throw new IllegalArgumentException(where + " cannot check the server with " + mode
+                    + " alone: name the certificate authority of the instance with "
+                    + String.join(" or ", authority));
+        }
     }
 
     private static void canonical(Map<String, String> properties, String name) {

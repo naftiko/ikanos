@@ -1,0 +1,103 @@
+# Spectral fixture — cloud logins that weaken TLS.
+# MUST FIRE ikanos-sql-cloud-login-tls on the first four entries, not on the last one, which
+# signs in with no token.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Consumed SQL rules — cloud login"
+  description: "Fixture with cloud logins and their TLS settings."
+capability:
+  binds:
+    - namespace: db
+      description: "Database user."
+      location: "file:///./shared/secrets.yaml"
+      keys: { DB_USER: "db-user" }
+  consumes:
+    - type: sql
+      namespace: db-0
+      description: "Database 0."
+      connection:
+        url: "jdbc:postgresql://db.abc.eu-west-1.rds.amazonaws.com/erp?sslmode=require"
+        username: "{{DB_USER}}"
+        authentication: { type: awsCredentialChain }
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+    - type: sql
+      namespace: db-1
+      description: "Database 1."
+      connection:
+        url: "jdbc:mysql://db.mysql.database.azure.com/erp?connectTimeout=5&useSSL=false"
+        username: "{{DB_USER}}"
+        authentication: { type: azureEntra }
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+    - type: sql
+      namespace: db-2
+      description: "Database 2."
+      connection:
+        url: "jdbc:sqlserver://s.database.windows.net;trustServerCertificate=true;databaseName=erp"
+        username: "{{DB_USER}}"
+        authentication: { type: azureEntra }
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+    - type: sql
+      namespace: db-3
+      description: "Database 3."
+      connection:
+        url: "jdbc:mysql://10.0.0.3/erp?sslMode=PREFERRED"
+        username: "{{DB_USER}}"
+        authentication: { type: gcpIam }
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+    - type: sql
+      namespace: db-4
+      description: "Database 4."
+      connection:
+        url: "jdbc:postgresql://db.internal/erp?sslmode=require"
+        username: "{{DB_USER}}"
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+  exposes:
+    - type: mcp
+      namespace: db-mcp
+      port: 3001
+      tools:
+        get-0:
+          description: One row of database 0.
+          hints: { readOnly: true }
+          call: db-0.get-one
+        get-1:
+          description: One row of database 1.
+          hints: { readOnly: true }
+          call: db-1.get-one
+        get-2:
+          description: One row of database 2.
+          hints: { readOnly: true }
+          call: db-2.get-one
+        get-3:
+          description: One row of database 3.
+          hints: { readOnly: true }
+          call: db-3.get-one
+        get-4:
+          description: One row of database 4.
+          hints: { readOnly: true }
+          call: db-4.get-one

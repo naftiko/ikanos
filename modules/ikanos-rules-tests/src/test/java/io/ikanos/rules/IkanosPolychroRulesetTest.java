@@ -2048,6 +2048,21 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void sqlCloudLoginTlsRuleShouldFireForAUrlThatWeakensTls() {
+        LintResult result = lintFixture("rules/polychro-sql-cloud-login-violations.yaml");
+        assertEquals(4, findings(result, "ikanos-sql-cloud-login-tls"),
+            "Expected ikanos-sql-cloud-login-tls on the four cloud logins only.\n"
+                + result.output());
+    }
+
+    @Test
+    public void sqlCloudLoginTlsRuleShouldNotFireWhenTheServerIsChecked() {
+        LintResult result = lintFixture("rules/polychro-sql-cloud-login-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-sql-cloud-login-tls"),
+            "Expected no finding.\n" + result.output());
+    }
+
+    @Test
     public void s3NoInlineCredentialsRuleShouldFireForLiteralKeysOnly() {
         LintResult result = lintFixture("rules/polychro-s3-credentials-violations.yaml");
         assertEquals(2, findings(result, "ikanos-s3-no-inline-credentials"),

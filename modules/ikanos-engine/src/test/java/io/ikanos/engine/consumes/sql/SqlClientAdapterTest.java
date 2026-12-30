@@ -279,7 +279,7 @@ class SqlClientAdapterTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {
-        "jdbc:mysql://reader:s3cret@db/erp",
+        "jdbc:db2://reader:s3cret@db/erp",
         "jdbc:oracle:thin:scott/s3cret@db:1521/erp"
     })
     void startShouldNotShowTheUrlWhenNoDriverAcceptsIt(String noDriverUrl) throws Exception {

@@ -4486,7 +4486,7 @@
     },
     "SqlGcpIam": {
       "type": "object",
-      "description": "IAM database authentication of Google Cloud SQL (PostgreSQL, MySQL) and AlloyDB (PostgreSQL), with the application default credentials: `GOOGLE_APPLICATION_CREDENTIALS`, the gcloud default credentials, or the attached service account. The token is limited to signing in to the database, except with the gcloud credentials of a user, whose scopes are fixed. The only type that accepts a TLS mode without a host name check (`verify-ca`), since a certificate of a per-instance certificate authority names no host. Requires the ikanos-sql-iam-gcp module.",
+      "description": "IAM database authentication of Google Cloud SQL (PostgreSQL, MySQL) and AlloyDB (PostgreSQL), with the application default credentials: `GOOGLE_APPLICATION_CREDENTIALS`, the gcloud default credentials, or the attached service account. The token is limited to signing in to the database, except with the gcloud credentials of a user, whose scopes are fixed. The only type that accepts a TLS mode without a host name check (`verify-ca`, with that instance's certificate authority as the trusted one), since a certificate of a per-instance certificate authority names no host. Requires the ikanos-sql-iam-gcp module.",
       "properties": {
         "type": {
           "type": "string",
