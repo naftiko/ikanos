@@ -43,7 +43,8 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The key, the headers and the value are templates of the declared inputs, the bindings and the
  * caller's claims only: any other name is refused at load, so a misspelled input cannot publish
  * an empty field (a name inside a section is optional, and not checked), and so is a whole bind
- * namespace, which would publish every value it holds. The topic is resolved from the bindings once: a caller never chooses it.</p>
+ * namespace, which would publish every value it holds. The topic is resolved from the bindings
+ * once: a caller never chooses it.</p>
  */
 final class KafkaOperation {
 

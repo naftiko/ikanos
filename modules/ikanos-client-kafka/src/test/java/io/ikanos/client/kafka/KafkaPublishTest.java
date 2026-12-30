@@ -41,6 +41,7 @@ import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.spec.consumes.kafka.KafkaClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.validation.CallerClaimMissingException;
+import io.ikanos.validation.CallerRoot;
 
 /** The operations of a Kafka adapter, against a mock producer. */
 class KafkaPublishTest {
@@ -263,6 +264,19 @@ class KafkaPublishTest {
         KafkaClientAdapter key = withFields("key: '{{auth.claims.sub}}'\nvalue: {}\n");
         assertThrows(CallerClaimMissingException.class,
                 () -> key.prepare("publish", Map.of()));
+    }
+
+    @Test
+    void theClaimsOfTheCallerShouldBePublished() throws Exception {
+        CallerRoot caller = new CallerRoot(Map.of("claims", Map.of("sub", "alice")));
+        withFields("""
+                key: '{{auth.claims.sub}}'
+                headers: { actor: 'user-{{auth.claims.sub}}' }
+                value: { actor: '{{auth.claims.sub}}' }
+                """).prepare("publish", Map.of("auth", caller)).invoke();
+        assertEquals("alice", text(published().key()));
+        assertEquals("user-alice", header(published(), "actor"));
+        assertEquals("{\"actor\":\"alice\"}", text(published().value()));
     }
 
     @Test
