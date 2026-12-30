@@ -278,6 +278,12 @@ public final class AgentSchedules {
                 principal.subject(), principal.clientId(), plan.form(), plan.expression(),
                 plan.timezone(), plan.first(), plan.expiresAt(), now, null, null,
                 Sealing.seal(key, aad(id), encoded));
+        String unbound = unbound(target, envelope(record, plan.first(), 0, now));
+        if (unbound != null) {
+            throw new RefusedException("This flow takes its input '" + unbound + "' from the"
+                    + " firing or from who creates the schedule ("
+                    + target.spec().getWith().get(unbound) + "), which has no such value here");
+        }
         int most = Math.min(bounds.getMaxPerPrincipal(), SchedulableSpec.MAX_PER_PRINCIPAL);
         if (!store.create(record, most)) {
             throw new RefusedException("You already hold " + most + " schedule(s) of this flow,"
@@ -539,6 +545,23 @@ public final class AgentSchedules {
         return kept;
     }
 
+    /**
+     * The first required input the flow's {@code schedulable.with} binds that {@code event}
+     * gives no value, such as a subject the creator's token does not name; {@code null} when
+     * there is none.
+     */
+    private static String unbound(Target target, EventEnvelope event) {
+        Map<String, String> with = target.spec().getWith();
+        if (with == null) {
+            return null;
+        }
+        Map<String, Object> bound = target.trigger().inputs(event);
+        return target.inputs().stream()
+                .filter(input -> input.isRequired() && with.containsKey(input.getName())
+                        && bound.get(input.getName()) == null)
+                .map(InputParameterSpec::getName).findFirst().orElse(null);
+    }
+
     /** The names of the inputs a schedule of the flow keeps. */
     private static Set<String> storable(Target target) {
         Map<String, String> bound = target.spec().getWith() == null ? Map.of()
@@ -569,19 +592,20 @@ public final class AgentSchedules {
      * for an administrator, those of the other callers. A caller's own schedules carry their
      * inputs; an administrator's list carries who created each one instead.
      *
-     * @return {@code {"schedules": [...]}}, with {@code "truncated": true} when the oldest
-     *         {@value #MAX_LISTED} schedules an administrator is given are not all there are
+     * @return {@code {"schedules": [...]}}, with {@code "truncated": true} when the
+     *         {@value #MAX_LISTED} oldest schedules of others are not all there are
      */
     public ObjectNode list(Principal principal, Collection<String> flows, boolean all) {
         Collection<String> known = known(flows);
         List<StoredSchedule> found = new ArrayList<>(store.listOwned(principal.owner(), known));
         boolean truncated = false;
         if (all) {
-            List<StoredSchedule> every = store.list(known, MAX_LISTED + 1);
-            truncated = every.size() > MAX_LISTED;
-            every.stream().limit(MAX_LISTED)
-                    .filter(schedule -> !schedule.owner().equals(principal.owner()))
-                    .forEach(found::add);
+            // As many more as the administrator's own, which take no place among the others
+            List<StoredSchedule> others = store.list(known, MAX_LISTED + 1 + found.size())
+                    .stream().filter(schedule -> !schedule.owner().equals(principal.owner()))
+                    .toList();
+            truncated = others.size() > MAX_LISTED;
+            found.addAll(others.subList(0, Math.min(others.size(), MAX_LISTED)));
         }
         ObjectNode listed = IkanosMappers.json().createObjectNode();
         ArrayNode list = listed.putArray("schedules");
@@ -900,8 +924,9 @@ public final class AgentSchedules {
         }
     }
 
-    private String start(Target target, StoredSchedule schedule, Instant scheduledAt,
-            long missed, Map<String, Object> inputs, Instant now) {
+    /** The envelope of a scheduled time: what the flow's {@code schedulable.with} reads. */
+    private static EventEnvelope envelope(StoredSchedule schedule, Instant scheduledAt,
+            long missed, Instant now) {
         ObjectNode data = IkanosMappers.json().createObjectNode();
         data.put("scheduleId", schedule.id());
         data.put("scheduledAt", scheduledAt.toString());
@@ -911,9 +936,20 @@ public final class AgentSchedules {
         data.put("missed", missed);
         data.put("manual", false);
         putCreator(data.putObject("principal"), schedule);
-        EventEnvelope event = new EventEnvelope(eventId(schedule, scheduledAt),
+        return new EventEnvelope(eventId(schedule, scheduledAt),
                 FlowTrigger.scheduleName(schedule.flow()), now, data, Map.of());
+    }
+
+    private String start(Target target, StoredSchedule schedule, Instant scheduledAt,
+            long missed, Map<String, Object> inputs, Instant now) {
+        EventEnvelope event = envelope(schedule, scheduledAt, missed, now);
         try {
+            String unbound = unbound(target, event);
+            if (unbound != null) {
+                // The flow requires it since the schedule was created
+                throw new IllegalArgumentException("its required input '" + unbound
+                        + "' has no value in the firing");
+            }
             if (starter.start(target.trigger(), event, inputs)) {
                 metrics().recordScheduleFired(schedule.flow(), Math.max(0,
                         Duration.between(scheduledAt, now).toMillis()) / 1000.0);

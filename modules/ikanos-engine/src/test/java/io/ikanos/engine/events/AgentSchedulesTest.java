@@ -482,6 +482,44 @@ class AgentSchedulesTest {
         assertEquals("Input 'quoteId' is required", refused.getMessage());
     }
 
+    /** Schedules of a flow that requires the creator's subject. */
+    private AgentSchedules requiringOwner(AgentSchedules.Starter starter) {
+        List<InputParameterSpec> inputs = inputsOf();
+        inputs.get(2).setRequired(true);
+        return new AgentSchedules(stores.schedules(), new JsonPayloadCodec(), key, clock,
+                List.of(new AgentSchedules.Target(FLOW, bounds(List.of("at"), HOUR, 2, 90 * DAY),
+                        trigger(FLOW), inputs)), starter);
+    }
+
+    @Test
+    void createShouldRefuseACallerWithoutTheSubjectTheFlowRequires() {
+        AgentSchedules schedules = requiringOwner(Mockito.mock(AgentSchedules.Starter.class));
+        JsonNode at = schedule("{\"at\": \"2026-12-24T12:00:00Z\"}");
+        Principal batch = new Principal("batch", null, "batch");
+
+        String message = assertThrows(RefusedException.class, () -> schedules.create(FLOW, batch,
+                quote("Q-1"), at)).getMessage();
+
+        assertTrue(message.contains("'owner'") && message.contains("$.data.principal.subject"),
+                message);
+        assertTrue(schedules.create(FLOW, ALICE, quote("Q-1"), at).has("scheduleId"));
+    }
+
+    @Test
+    void fireDueShouldNotRunAScheduleWithoutTheSubjectTheFlowCameToRequire() {
+        create(new Principal("batch", null, "batch"), "Q-1",
+                "{\"at\": \"2026-12-24T12:00:00Z\"}");
+        AgentSchedules.Starter starter = Mockito.mock(AgentSchedules.Starter.class);
+        clock.plus(Duration.ofHours(2));
+
+        requiringOwner(starter).fireDue();
+
+        Mockito.verify(starter, Mockito.never()).start(Mockito.any(), Mockito.any(),
+                Mockito.any());
+        assertTrue(audit.stream().anyMatch(line -> line.startsWith("schedule.fired")
+                && line.endsWith("status=skipped: refused")), audit.toString());
+    }
+
     @Test
     void createShouldRefuseAnInputOutsideItsAllowedValues() {
         Map<String, Object> inputs = quote("Q-1");
@@ -596,9 +634,14 @@ class AgentSchedulesTest {
                     null, "everyMs", "7200000", null, due, due.plus(Duration.ofDays(1)),
                     clock.instant(), null, null, new byte[] {1}), 10_000);
         }
-        assertFalse(replica.schedules.list(ALICE, Set.of(FLOW), true).has("truncated"));
         clock.plus(Duration.ofSeconds(1));
         String mine = create(ALICE, "Q-1", "{\"everyMs\": 7200000}");
+        JsonNode all = replica.schedules.list(ALICE, Set.of(FLOW), true);
+        assertFalse(all.has("truncated"), "Nothing of another caller is left out");
+        assertEquals(AgentSchedules.MAX_LISTED + 1, all.path("schedules").size());
+        stores.schedules().create(new StoredSchedule("sch_newest", FLOW, BOB.owner(), "bob",
+                null, "everyMs", "7200000", null, due, due.plus(Duration.ofDays(1)),
+                clock.instant(), null, null, new byte[] {1}), 10_000);
 
         JsonNode administrators = replica.schedules.list(ALICE, Set.of(FLOW), true);
 

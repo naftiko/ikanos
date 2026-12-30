@@ -1416,7 +1416,8 @@ function checkSchedulable(document, check, results) {
             + "with the consumed adapter's own credentials: bind who created the schedule with "
             + "schedulable.with ($.data.principal.subject, with $.data.principal.issuer and "
             + "$.data.principal.adapter to tell apart the same subject of two issuers or "
-            + "adapters) instead.",
+            + "adapters) instead, as a required input: a creator whose token names no subject is "
+            + "then refused.",
           path: path.concat("schedulable"),
         });
       }

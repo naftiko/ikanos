@@ -3376,7 +3376,8 @@ rules:
       caller (`elicit`, `sample`, `roots`). Bind who created the schedule
       with `schedulable.with` (`$.data.principal.subject`, with
       `$.data.principal.issuer` and `$.data.principal.adapter` to tell apart
-      the same subject of two issuers or adapters) instead.
+      the same subject of two issuers or adapters) instead, as a `required`
+      input: a creator whose token names no subject is then refused.
     severity: error
     recommended: true
     given: "$"

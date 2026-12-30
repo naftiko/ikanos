@@ -132,7 +132,7 @@ public final class SchedulableValidator {
                                 : "Lists the schedules you created, on the flows this server's"
                                         + " scheduling tools run, that are still to run: each")
                                 + " with its scheduleId, flow, form, next time, expiry, inputs"
-                                + " and what became of its last run."
+                                + " and whether its last time started a run."
                                 + (schedules.getAdminScope() == null ? ""
                                         : " For an administrator, it lists every caller's"
                                                 + " schedules: 'own' says which are yours, and"
@@ -317,7 +317,8 @@ public final class SchedulableValidator {
                     + " who created the schedule with schedulable.with"
                     + " ($.data.principal.subject, with $.data.principal.issuer and"
                     + " $.data.principal.adapter to tell apart the same subject of two issuers"
-                    + " or adapters) instead.");
+                    + " or adapters) instead, as a 'required' input: a creator whose token names no"
+                    + " subject is then refused.");
         }
     }
 

@@ -43,7 +43,7 @@ capability:
           inputParameters:
             quoteId: { type: string, description: The quote, required: true }
             scheduleId: { type: string, description: The schedule that runs the check }
-            owner: { type: string, description: "Who asked for the check, not auth.claims" }
+            owner: { type: string, description: "Who asked for the check, not auth.claims", required: true }
           steps:
             - name: quote
               type: call
