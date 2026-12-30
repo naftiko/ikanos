@@ -121,7 +121,11 @@ public final class SchedulableValidator {
                                 : "Lists the schedules you created, on the flows this server's"
                                         + " scheduling tools run, that are still to run: each")
                                 + " with its scheduleId, flow, form, next time, expiry, inputs"
-                                + " and what became of its last run.");
+                                + " and what became of its last run."
+                                + (schedules.getAdminScope() == null ? ""
+                                        : " For an administrator, it lists every caller's"
+                                                + " schedules: 'own' says which are yours, and"
+                                                + " 'subject' and 'clientId' who created each."));
                 McpToolHintsSpec hints = new McpToolHintsSpec();
                 hints.setReadOnly(true);
                 hints.setIdempotent(true);
@@ -137,7 +141,10 @@ public final class SchedulableValidator {
                                         + " no more."
                                 : "Cancels one of the schedules you created, by its scheduleId:"
                                         + " it runs no more.")
-                                + " Cancelling a schedule that is already gone succeeds.");
+                                + " Cancelling a schedule that is already gone succeeds."
+                                + (schedules.getAdminScope() == null ? ""
+                                        : " For an administrator, it cancels any caller's"
+                                                + " schedule: check 'own' in the list first."));
                 InputParameterSpec id = new InputParameterSpec();
                 id.setName(SCHEDULE_ID);
                 id.setType("string");

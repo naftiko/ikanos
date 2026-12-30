@@ -541,6 +541,21 @@ class SchedulableValidatorTest {
         assertTrue(description(shared, "cancel-schedule").contains("another caller created"));
     }
 
+    @Test
+    void expandShouldTellAnAdministratorWhichSchedulesAreTheirOwn() {
+        IkanosSpec plain = spec();
+        IkanosSpec administered = spec("cancel: cancel-schedule",
+                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"");
+        SchedulableValidator.expand(plain);
+        SchedulableValidator.expand(administered);
+
+        for (String tool : List.of("list-schedules", "cancel-schedule")) {
+            assertFalse(description(plain, tool).contains("administrator"));
+            assertTrue(description(administered, tool).contains("For an administrator"));
+            assertTrue(description(administered, tool).contains("'own'"));
+        }
+    }
+
     private static String description(IkanosSpec spec, String tool) {
         return ((McpServerSpec) spec.getCapability().getExposes().get(0)).getTools().get(tool)
                 .getDescription();
