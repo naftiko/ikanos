@@ -371,7 +371,8 @@ class OAuth2TokenManagerTest {
     @Test
     void tokenShouldRefuseAKeyOtherThanTheService() {
         OAuth2TokenManager manager = manager(spec(null), null);
-        CallerKey caller = new CallerKey("https://idp", "alice", "agent", List.of());
+        CallerKey caller = new CallerKey("https://idp", "alice", "agent", List.of(),
+                "digest");
 
         assertThrows(IllegalArgumentException.class, () -> manager.token(caller));
         assertEquals(0, endpoint.requests.size());

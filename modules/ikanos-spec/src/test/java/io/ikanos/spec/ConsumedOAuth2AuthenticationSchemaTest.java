@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.InputStream;
 import java.util.List;
@@ -270,9 +271,44 @@ class ConsumedOAuth2AuthenticationSchemaTest {
     }
 
     @Test
-    void schemaShouldAcceptOnlyServicePropagationForNow() throws Exception {
+    void schemaShouldAcceptTheExchangeOfTheCallersTokenWithoutAGrant() throws Exception {
+        String exchange = SECRET_POST.replace("grant: clientCredentials\n", "")
+                + "propagation: exchange\n";
         assertValid(http(SECRET_POST + "propagation: service\n"));
-        assertInvalid(http(SECRET_POST + "propagation: exchange\n"));
+        assertInvalid(http(SECRET_POST + "propagation: impersonate\n"));
+        assertInvalid(http(exchange.replace("propagation: exchange\n", "")));
+        assertValid(http(exchange));
+        assertInvalid(http(exchange.replace("clientId", "keyId")));
+        assertValid(http(exchange + "tokenExchange: { protocol: rfc8693, audience: crm,"
+                + " resource: 'https://crm.example.com', requestedTokenType: jwt }\n"));
+        assertValid(http(exchange + "tokenExchange: { protocol: entraOnBehalfOf }\n"));
+        assertInvalid(http(exchange + "tokenExchange: { protocol: kerberos }\n"));
+        assertInvalid(http(exchange + "tokenExchange: { requestedTokenType: refreshToken }\n"));
+        assertInvalid(http(exchange + "tokenExchange: { actorToken: '{{secrets.ACTOR}}' }\n"));
+    }
+
+    @Test
+    void consumedAdapterShouldReadAndWriteTheTokenExchange() throws Exception {
+        IkanosSpec spec = IkanosMappers.yaml().readValue(http(SECRET_POST
+                .replace("grant: clientCredentials\n", "")
+                + "propagation: exchange\ntokenExchange: { audience: crm }\n"), IkanosSpec.class);
+        ConsumedOAuth2AuthenticationSpec auth = (ConsumedOAuth2AuthenticationSpec)
+                ((HttpClientSpec) spec.getCapability().getConsumes().get(0)).getAuthentication();
+
+        assertTrue(auth.exchangesCallerToken());
+        assertEquals("rfc8693", auth.effectiveTokenExchange().effectiveProtocol());
+        JsonNode written = IkanosMappers.json().valueToTree(auth);
+        assertFalse(written.has("grant"));
+        assertEquals("{\"audience\":\"crm\"}", written.get("tokenExchange").toString());
+    }
+
+    @Test
+    void otherAuthenticationsShouldRefuseToPropagateTheCaller() {
+        // Ignored, it would send one credential for every caller
+        Exception e = assertThrows(Exception.class, () -> IkanosMappers.lenientYaml().readValue(
+                http("type: bearer\ntoken: '{{secrets.TOKEN}}'\npropagation: exchange\n"),
+                IkanosSpec.class));
+        assertTrue(e.getMessage().contains("propagation"), e.getMessage());
     }
 
     @Test

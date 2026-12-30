@@ -1845,7 +1845,9 @@ public final class OAuth2TokenManager {
             throw new TokenRequestFailure(Level.SEVERE,
                     "the adapter declares no tokenEndpoint and cannot discover one");
         }
-        Server known = discovered == null && adapter != null ? adapter.server : null;
+        // Not with the challenge of a call: it may name the scopes that one call needs
+        boolean common = adapter != null && challenge.isEmpty();
+        Server known = discovered == null && common ? adapter.server : null;
         if (known != null) {
             discoveredMethod = known.authentication();
             discovered = known.metadata();
@@ -1875,7 +1877,7 @@ public final class OAuth2TokenManager {
             }
             discoveredMethod = chooseMethod(found);
             discovered = found;
-            if (adapter != null) {
+            if (common) {
                 adapter.server = new Server(found, discoveredMethod);
             }
         }

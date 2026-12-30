@@ -32,17 +32,17 @@ class ConsumedUnsupportedAuthenticationIntegrationTest {
     private static final String IKANOS = VersionHelper.getSchemaVersion();
 
     @Test
-    void capabilityShouldRefuseToLoadWithAnOAuth2FeatureNotYetSupported() {
+    void capabilityShouldRefuseToLoadWithAnOAuth2FeatureNotSupported() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> load("type: oauth2\n"
                         + "        grant: clientCredentials\n"
                         + "        tokenEndpoint: \"https://auth.example.com/token\"\n"
                         + "        clientId: \"crm-client\"\n"
                         + "        clientSecret: \"{{CRM_CLIENT_SECRET}}\"\n"
-                        + "        propagation: exchange"));
+                        + "        propagation: impersonate"));
 
         assertTrue(e.getMessage().contains("crm"), e.getMessage());
-        assertTrue(e.getMessage().contains("propagation 'exchange'"), e.getMessage());
+        assertTrue(e.getMessage().contains("propagation 'impersonate'"), e.getMessage());
     }
 
     @Test
