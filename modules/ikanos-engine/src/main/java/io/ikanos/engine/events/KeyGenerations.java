@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.events;
 
+import java.time.Clock;
 import java.time.Instant;
 
 import io.ikanos.durable.ExecutionId;
@@ -40,10 +41,18 @@ final class KeyGenerations {
      */
     static final String PREFIX = "again:";
 
-    private final SignalInbox inbox;
+    /**
+     * Every how many generations a key removes its replaced numbers itself, so that one that
+     * comes back often between two purges does not gather more, which each start would read.
+     */
+    static final int OWN_PURGE = 1_000;
 
-    KeyGenerations(SignalInbox inbox) {
+    private final SignalInbox inbox;
+    private final Clock clock;
+
+    KeyGenerations(SignalInbox inbox, Clock clock) {
         this.inbox = inbox;
+        this.clock = clock;
     }
 
     /** The latest generation recorded for a key, or 0 when none is. */
@@ -60,6 +69,9 @@ final class KeyGenerations {
             if (number(path) < generation) {
                 inbox.acknowledge(entries, path);
             }
+        }
+        if (generation % OWN_PURGE == 0) {
+            inbox.purgeAcknowledged(entries.value(), clock.instant());
         }
     }
 

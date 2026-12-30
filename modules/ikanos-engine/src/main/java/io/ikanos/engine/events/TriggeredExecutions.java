@@ -208,7 +208,7 @@ final class TriggeredExecutions {
             Map<String, RetryPolicy> retries, DeadLetters deadLetters, ExecutorService workers) {
         this.runner = runner;
         this.clock = clock;
-        this.generations = runner == null ? null : new KeyGenerations(runner.inbox());
+        this.generations = runner == null ? null : new KeyGenerations(runner.inbox(), clock);
         this.triggers = Map.copyOf(triggers);
         this.retries = Map.copyOf(retries);
         this.deadLetters = deadLetters;

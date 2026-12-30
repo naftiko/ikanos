@@ -133,7 +133,6 @@ class KeyGenerationsTest {
             if (start % 100 == 0 || start > 1_000) {
                 assertFalse(executions.start(trigger, event("again" + start), false),
                         "repeat " + start);
-                executions.purgeGenerations();
             }
             clock.advance(TTL);
         }
@@ -141,7 +140,11 @@ class KeyGenerationsTest {
         assertTrue(most <= 5, "a start looked " + most + " executions up");
         assertEquals(1_005, generations(stores));
         assertTrue(stores.index().find(id(1_005)).isPresent());
-        assertEquals(1_005, new KeyGenerations(stores.inbox()).latest(BASE));
+        assertEquals(1_005, new KeyGenerations(stores.inbox(), clock).latest(BASE));
+        SignalInbox.Summary kept = stores.inbox().summaries(KeyGenerations.PREFIX, null, 1)
+                .get(0);
+        assertEquals(1, kept.pending());
+        assertTrue(kept.acknowledged() <= 10, "the key removes its numbers itself: " + kept);
     }
 
     @Test
@@ -163,13 +166,13 @@ class KeyGenerationsTest {
 
         assertTrue(executions.start(trigger, event("e6"), false));
         assertTrue(stores.index().find(id(6)).isPresent());
-        assertEquals(6, new KeyGenerations(stores.inbox()).latest(BASE));
+        assertEquals(6, new KeyGenerations(stores.inbox(), clock).latest(BASE));
     }
 
     @Test
     void theLatestNumberShouldWinWhateverOrderTheNumbersAreWrittenIn() {
         SignalInbox inbox = MemoryStoreProvider.openStores(clock).inbox();
-        KeyGenerations generations = new KeyGenerations(inbox);
+        KeyGenerations generations = new KeyGenerations(inbox, clock);
         assertEquals(0, generations.latest(BASE));
         generations.record(BASE, 10);
         // A replica that was slow to write the one before
@@ -263,13 +266,13 @@ class KeyGenerationsTest {
         startTimes(replica(stores, "a"), 3);
         TriggeredExecutions crashing = replica(watchInbox(stores, crashAt("deliver"), null), "a");
         assertThrows(Killed.class, () -> crashing.start(trigger, event("e4"), false));
-        assertEquals(3, new KeyGenerations(stores.inbox()).latest(BASE));
+        assertEquals(3, new KeyGenerations(stores.inbox(), clock).latest(BASE));
 
         // The next process: the redelivery is a repeat, and repairs the number
         TriggeredExecutions next = replica(stores, "a");
         assertFalse(next.start(trigger, event("e4"), false));
         assertEquals(4, generations(stores));
-        assertEquals(4, new KeyGenerations(stores.inbox()).latest(BASE));
+        assertEquals(4, new KeyGenerations(stores.inbox(), clock).latest(BASE));
         clock.advance(TTL);
         assertTrue(next.start(trigger, event("e5"), false));
         assertTrue(stores.index().find(id(5)).isPresent());
@@ -285,7 +288,7 @@ class KeyGenerationsTest {
         clock.advance(TTL);
         assertTrue(replica(stores, "a").start(trigger, event("e5"), false));
         assertEquals(5, generations(stores));
-        assertEquals(5, new KeyGenerations(stores.inbox()).latest(BASE));
+        assertEquals(5, new KeyGenerations(stores.inbox(), clock).latest(BASE));
     }
 
     @Test
@@ -321,7 +324,7 @@ class KeyGenerationsTest {
         assertTrue(next.start(trigger, event("e4"), false));
         assertTrue(stores.index().find(id(5)).isPresent());
         assertFalse(next.start(trigger, event("e4"), false));
-        assertEquals(5, new KeyGenerations(stores.inbox()).latest(BASE));
+        assertEquals(5, new KeyGenerations(stores.inbox(), clock).latest(BASE));
     }
 
     @Test

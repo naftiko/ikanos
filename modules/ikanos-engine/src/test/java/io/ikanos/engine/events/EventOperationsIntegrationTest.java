@@ -351,7 +351,7 @@ class EventOperationsIntegrationTest {
     void purgeShouldRemoveTheKeyGenerationsALaterOneReplaced() throws Exception {
         start(false);
         KeyGenerations generations = new KeyGenerations(
-                capability.getDurability().runner().inbox());
+                capability.getDurability().runner().inbox(), java.time.Clock.systemUTC());
         generations.record("on:voyages.clear-ship:key", 2);
         generations.record("on:voyages.clear-ship:key", 3);
         // Purged when delivered before the purge, on the store's clock
