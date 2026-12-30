@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -64,6 +65,8 @@ class ClientRetryIntegrationTest {
     /** What the upstream answers to each request in turn; {@code 200} once it is empty. */
     private final List<Integer> answers = new CopyOnWriteArrayList<>();
     private final List<String> received = new CopyOnWriteArrayList<>();
+    /** The Authorization and the body of each request that has a body. */
+    private final List<String> sent = new CopyOnWriteArrayList<>();
     private final AtomicInteger tokens = new AtomicInteger();
     private volatile boolean comeBackInAnHour;
 
@@ -91,6 +94,7 @@ class ClientRetryIntegrationTest {
                     return;
                 }
                 received.add(request.getMethod() + " " + path);
+                recordBody(request);
                 int status = answers.isEmpty() ? 200 : answers.remove(0);
                 response.setStatus(Status.valueOf(status));
                 if (status == 429 && comeBackInAnHour) {
@@ -101,6 +105,19 @@ class ClientRetryIntegrationTest {
             }
         });
         upstream.start();
+    }
+
+    private void recordBody(Request request) {
+        if (request.getEntity() == null || !request.getEntity().isAvailable()) {
+            return;
+        }
+        String body;
+        try {
+            body = request.getEntity().getText();
+        } catch (IOException e) {
+            body = "unreadable";
+        }
+        sent.add(request.getHeaders().getFirstValue("Authorization", true) + " " + body);
     }
 
     @AfterEach
@@ -123,7 +140,10 @@ class ClientRetryIntegrationTest {
                           operations:
                             find: { method: GET }
                             book: { method: POST }
-                            book-once: { method: POST, idempotent: true }
+                            book-once:
+                              method: POST
+                              idempotent: true
+                              body: { type: json, data: { note: "sent every time" } }
                             cancel: { method: DELETE, idempotent: false }
                 """.formatted(upstreamPort, extra));
     }
@@ -292,19 +312,51 @@ class ClientRetryIntegrationTest {
     @Test
     void aTokenRenewalShouldNotCountAsAnAttempt() throws Exception {
         answers.addAll(List.of(503, 401, 503, 200));
-        startHttp(RETRY + "\n" + """
+        startHttp(retryWithOAuth2());
+
+        // Attempt 1: 503. Attempt 2: 401, renewed, 503. Attempt 3: 200.
+        assertEquals(200, rest("GET", "/slots").statusCode());
+        assertEquals(4, received.size());
+        assertEquals(2, tokens.get());
+    }
+
+    @Test
+    void anOAuth2CallShouldSendItsBodyOnEveryAttempt() throws Exception {
+        answers.addAll(List.of(503, 200));
+        startHttp(retryWithOAuth2());
+
+        assertEquals(200, rest("PUT", "/slots").statusCode());
+
+        String body = " {\"note\":\"sent every time\"}";
+        assertEquals(List.of("Bearer tok-1" + body, "Bearer tok-1" + body), sent);
+        assertEquals(List.of("POST /slots", "POST /slots"), received);
+        assertEquals(1, tokens.get());
+    }
+
+    @Test
+    void aTokenRenewalInsideARetriedAttemptShouldSendTheBodyAgain() throws Exception {
+        answers.addAll(List.of(503, 401, 503, 200));
+        startHttp(retryWithOAuth2());
+
+        // Attempt 1: 503. Attempt 2: 401, renewed, 503. Attempt 3: 200.
+        assertEquals(200, rest("PUT", "/slots").statusCode());
+
+        String body = " {\"note\":\"sent every time\"}";
+        assertEquals(List.of("Bearer tok-1" + body, "Bearer tok-1" + body,
+                "Bearer tok-2" + body, "Bearer tok-2" + body), sent);
+        assertEquals(4, received.size(), received.toString());
+        assertEquals(2, tokens.get());
+    }
+
+    private String retryWithOAuth2() {
+        return RETRY + "\n" + """
                 authentication:
                   type: oauth2
                   grant: clientCredentials
                   tokenEndpoint: "http://localhost:%d/token"
                   clientId: aria-client
                   clientSecret: aria-secret""".formatted(upstreamPort).indent(6)
-                .stripTrailing());
-
-        // Attempt 1: 503. Attempt 2: 401, renewed, 503. Attempt 3: 200.
-        assertEquals(200, rest("GET", "/slots").statusCode());
-        assertEquals(4, received.size());
-        assertEquals(2, tokens.get());
+                .stripTrailing();
     }
 
     @Test
