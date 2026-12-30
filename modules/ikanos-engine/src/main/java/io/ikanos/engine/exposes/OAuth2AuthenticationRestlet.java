@@ -348,7 +348,8 @@ public class OAuth2AuthenticationRestlet extends Restlet {
 
         String authorization = request.getHeaders().getFirstValue("Authorization", true);
         if (authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            return authorization.substring(7).trim();
+            String token = authorization.substring(7).trim();
+            return token.isEmpty() ? null : token;
         }
 
         return null;

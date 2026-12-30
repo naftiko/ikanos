@@ -440,7 +440,8 @@ class TokenIntrospectionTest {
                 IllegalArgumentException.class,
                 () -> TokenIntrospection.cacheTtlMillis("P106751991168D"));
         assertTrue(tooLong.getMessage().contains("too long"), tooLong.getMessage());
-        for (String pastDuration : List.of("PT2562047788015216H", "P106751991167301D")) {
+        for (String pastDuration : List.of("PT2562047788015216H", "P106751991167301D",
+                "PT99999999999999999999S")) {
             IllegalArgumentException e = org.junit.jupiter.api.Assertions.assertThrows(
                     IllegalArgumentException.class,
                     () -> TokenIntrospection.cacheTtlMillis(pastDuration));

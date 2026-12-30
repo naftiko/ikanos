@@ -860,6 +860,25 @@ class OAuth2AuthenticationRestletTest {
     }
 
     @Test
+    void blankBearerTokenInTheRawHeaderShouldBeNoToken() {
+        List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                new StubIntrospection(token -> activeAnswer(), asked));
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getHeaders().set("Authorization", "Bearer    ");
+        request.setChallengeResponse(null);
+        Response response = new Response(request);
+
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(asked.isEmpty());
+        assertFalse(tracker.wasCalled());
+        assertEquals(null, restlet.extractBearerToken(request));
+    }
+
+    @Test
     void introspectionShouldTakeABearerTokenInAnyCase() {
         List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
         TrackingRestlet tracker = new TrackingRestlet();

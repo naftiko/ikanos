@@ -218,8 +218,10 @@ class TokenIntrospection {
         try {
             duration = Duration.parse(cacheTtl);
         } catch (java.time.format.DateTimeParseException e) {
-            // Duration.parse reports a duration past its own range as a parse failure
+            // Duration.parse reports a duration past its own range as a parse failure, caused by
+            // an overflow, or by a number with too many digits for a long
             throw new IllegalArgumentException(e.getCause() instanceof ArithmeticException
+                    || e.getCause() instanceof NumberFormatException
                     ? "too long, past what milliseconds can count"
                     : "not an ISO 8601 duration, such as PT1M", e);
         }
