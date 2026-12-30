@@ -32,6 +32,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.consumes.mcp.UpstreamTasks;
 import io.ikanos.engine.execution.Durability;
@@ -165,7 +166,8 @@ public final class RestInputRequests {
             @Override
             public void handle(Request request, Response response) {
                 Object handle = request.getAttributes().get("handle");
-                answer(request, response, handle != null ? handle.toString() : "");
+                LiveCaller.runAs(LiveCaller.of(request), () -> answer(request, response,
+                        handle != null ? handle.toString() : ""));
                 // Every answer on a handle is this caller's: its questions or what its answers
                 // completed, never to be served to another caller from a cache
                 RestCacheControl.noStore(response);

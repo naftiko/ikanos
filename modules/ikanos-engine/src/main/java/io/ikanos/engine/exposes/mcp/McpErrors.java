@@ -21,6 +21,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
+import io.ikanos.engine.consumes.oauth2.CallerTokenException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.exposes.ErrorReference;
 
@@ -49,9 +50,17 @@ public final class McpErrors {
      */
     public static ObjectNode tokenUnavailable(JsonNode id, String logContext,
             TokenUnavailableException cause) {
-        String ref = ErrorReference.record(Level.WARNING, logContext, cause);
-        return buildJsonRpcError(id, INTERNAL_ERROR.getCode(), ErrorReference.withReference(
-                cause.getMessage() + "; retry in " + cause.getRetryAfterSeconds() + " s", ref));
+        return buildJsonRpcError(id, INTERNAL_ERROR.getCode(),
+                tokenUnavailable(logContext, cause));
+    }
+
+    /** Logs that a call had no access token; what to tell its caller, with a reference. */
+    static String tokenUnavailable(String logContext, TokenUnavailableException cause) {
+        // The caller's own token cannot be used for the API (#1631): waiting does not help
+        boolean caller = cause instanceof CallerTokenException;
+        String ref = ErrorReference.record(caller ? Level.INFO : Level.WARNING, logContext, cause);
+        return ErrorReference.withReference(caller ? cause.getMessage() : cause.getMessage()
+                + "; retry in " + cause.getRetryAfterSeconds() + " s", ref);
     }
 
     /**

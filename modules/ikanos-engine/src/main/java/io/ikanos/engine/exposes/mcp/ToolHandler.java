@@ -814,9 +814,7 @@ public class ToolHandler {
         // the agent can tell an outage from a refusal; the API itself was never called
         TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
         if (unavailable != null) {
-            String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
-            return textResult(ErrorReference.withReference(unavailable.getMessage()
-                    + "; retry in " + unavailable.getRetryAfterSeconds() + " s", reference), true);
+            return textResult(McpErrors.tokenUnavailable(logContext, unavailable), true);
         }
         // The MCP server refused the adapter's token for a missing scope (#1220): name the
         // scopes it asked for, so the operator can grant them or declare them

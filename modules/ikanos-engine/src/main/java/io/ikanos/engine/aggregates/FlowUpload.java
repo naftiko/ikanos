@@ -32,10 +32,13 @@ import java.time.format.DateTimeParseException;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSocketFactory;
 import org.restlet.Context;
@@ -118,6 +121,13 @@ public final class FlowUpload {
         this.namespace = namespace;
         this.flowRef = flowRef;
         this.semantics = semantics;
+    }
+
+    /** @return the consumed operations an upload calls, each as {@code namespace.operation} */
+    public List<String> calls() {
+        return Stream.of(spec.getPresign(), spec.getVerify(), spec.getVerify().getPeek())
+                .filter(Objects::nonNull).map(UploadStepSpec::getCall).filter(Objects::nonNull)
+                .toList();
     }
 
     /**

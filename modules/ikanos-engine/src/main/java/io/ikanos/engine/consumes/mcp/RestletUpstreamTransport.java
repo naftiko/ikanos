@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.restlet.Client;
@@ -27,7 +28,7 @@ import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
-import io.ikanos.engine.consumes.oauth2.CallerKey;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.StepOutcomes;
@@ -124,8 +125,12 @@ public final class RestletUpstreamTransport {
     /** Reactor context key of the {@link CallState} of a call. */
     static final String CALL_STATE = "io.ikanos.mcp.call-state";
 
-    /** What a request takes from its call: the credential's parameters, and the trace context. */
-    record CallState(Map<String, Object> templates, boolean withCredential,
+    /**
+     * What a request takes from its call: the credential's parameters, the caller whose token
+     * {@code propagation: exchange} trades (#1631), and the trace context. It lives as long as
+     * the call.
+     */
+    record CallState(Map<String, Object> templates, boolean withCredential, LiveCaller caller,
             io.opentelemetry.context.Context telemetry) {
     }
 
@@ -607,11 +612,13 @@ public final class RestletUpstreamTransport {
             // Only a client that may speak the legacy revision has legacy requests to customize
             adapter.setRequestCustomizer(this::customizeLegacy);
         }
+        // Whoever starts the client, while it starts: its caller's token is kept no longer
+        AtomicReference<LiveCaller> starter = new AtomicReference<>(LiveCaller.current());
         adapter.setCallCustomizer((request, context) -> {
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
             if (state == null) {
                 // The probe of the start, which belongs to no call: only what the bindings fill
-                applyStartCredential(request);
+                LiveCaller.runAs(starter.get(), () -> applyStartCredential(request));
                 return;
             }
             apply(request, state);
@@ -631,14 +638,17 @@ public final class RestletUpstreamTransport {
             Throwable cause = Exceptions.unwrap(e);
             throw new McpClientException("The Restlet MCP client cannot start on " + endpoint
                     + ": " + cause.getMessage(), cause);
+        } finally {
+            starter.set(null);
         }
         return adapter;
     }
 
     /** What a request of a call gets: its credential, its {@code _meta} and its trace context. */
     private void apply(org.restlet.Request request, CallState state) {
-        ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
-                tokens, null, request, endpoint, state.templates());
+        LiveCaller.runAs(state.caller(), () -> ConsumedAuthentication.apply(
+                state.withCredential() ? authentication : null,
+                tokens, null, request, endpoint, state.templates()));
         completeMeta(request, state.withCredential());
         try (Scope ignored = state.telemetry().makeCurrent()) {
             OtelRestletBridge.injectContext(request);
@@ -951,7 +961,8 @@ public final class RestletUpstreamTransport {
     /** Has the token of an {@code oauth2} adapter carry the scopes a tool declares (#1611). */
     void requireScopes(List<String> scopes) {
         if (tokens != null) {
-            tokens.require(CallerKey.SERVICE, scopes);
+            OAuth2TokenManager own = tokens.forCaller();
+            own.require(own.owner(), scopes);
         }
     }
 
@@ -975,7 +986,7 @@ public final class RestletUpstreamTransport {
      */
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
-        CallState state = new CallState(templates, withCredential,
+        CallState state = new CallState(templates, withCredential, LiveCaller.current(),
                 io.opentelemetry.context.Context.current());
         try {
             return methods.call(method, params, state);

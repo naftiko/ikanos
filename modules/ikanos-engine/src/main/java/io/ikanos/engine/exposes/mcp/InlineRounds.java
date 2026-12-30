@@ -33,6 +33,7 @@ import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -331,7 +332,8 @@ public final class InlineRounds {
                                     "The call's questions went unanswered past its state's "
                                             + "expiry"))) {
                 try {
-                    onCancel.accept(record.executionId());
+                    // Another caller's call: never cancelled with the token of this one (#1631)
+                    LiveCaller.runAs(null, () -> onCancel.accept(record.executionId()));
                 } catch (RuntimeException e) {
                     // Best effort, as for a cancel: the next calls are still swept.
                 }

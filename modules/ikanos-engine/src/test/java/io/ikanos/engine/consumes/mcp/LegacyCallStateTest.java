@@ -62,7 +62,7 @@ class LegacyCallStateTest {
             java.time.Duration.ofSeconds(5), McpProtocol.VERSION);
 
     private static CallState state(String token) {
-        return new CallState(Map.of("token", token), true, Context.root());
+        return new CallState(Map.of("token", token), true, null, Context.root());
     }
 
     /** Customizes a request with {@code body}, and returns the token it gets, or {@code null}. */

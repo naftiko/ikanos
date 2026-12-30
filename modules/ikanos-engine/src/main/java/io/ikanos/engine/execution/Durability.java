@@ -398,8 +398,12 @@ public final class Durability implements AutoCloseable {
         }
         List<String> keeping = new ArrayList<>();
         for (ClientSpec client : spec.getCapability().getConsumes()) {
-            if (client instanceof McpClientSpec || ConsumedAuthentication
-                    .authenticationOf(client) instanceof ConsumedOAuth2AuthenticationSpec) {
+            // Under propagation: exchange, what an adapter gets is its caller's, never stored
+            boolean oauth2 = ConsumedAuthentication.authenticationOf(client)
+                    instanceof ConsumedOAuth2AuthenticationSpec;
+            if (oauth2 ? !((ConsumedOAuth2AuthenticationSpec) ConsumedAuthentication
+                    .authenticationOf(client)).exchangesCallerToken()
+                    : client instanceof McpClientSpec) {
                 keeping.add("'" + client.getNamespace() + "'");
             }
         }

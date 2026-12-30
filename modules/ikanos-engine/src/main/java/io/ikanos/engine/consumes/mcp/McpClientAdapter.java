@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.restlet.Client;
 import org.restlet.Context;
@@ -146,8 +147,16 @@ public class McpClientAdapter extends ClientAdapter {
 
     /** The declared credential with the binding values it names, for {@link #upstreamNamespace}. */
     private final String credential;
-    /** The transport to the upstream, on Restlet's MCP client: started and stopped with the adapter. */
+    /**
+     * The transport to the upstream, on Restlet's MCP client: started and stopped with the
+     * adapter. {@code null} with {@code propagation: exchange}, which has {@link #callers}.
+     */
     private final RestletUpstreamTransport transport;
+    /**
+     * A transport per caller, with {@code propagation: exchange} (#1631), else {@code null}. What
+     * they learn of the upstream is one caller's: neither kept here nor in the durability store.
+     */
+    private final CallerTransports callers;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
     /**
      * The resource reads the upstream said are public and fresh for a while ({@code ttlMs}),
@@ -305,7 +314,16 @@ public class McpClientAdapter extends ClientAdapter {
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.credential = credentialOf(spec, bindings);
-        this.transport = transport(capability, spec, card, bindings);
+        OAuth2TokenManager tokens = tokens(capability, spec, card, bindings);
+        if (tokens != null && tokens.exchangesCallerToken()) {
+            this.transport = null;
+            this.callers = new CallerTransports(tokens,
+                    () -> transport(spec, card, bindings, tokens));
+            return;
+        }
+        this.callers = null;
+        this.transport = transport(spec, card, bindings, tokens)
+                .keepIn(ClientState.outOfProcess(capability, upstreamNamespace()));
         this.state = ClientState.outOfProcess(capability, upstreamNamespace());
     }
 
@@ -408,8 +426,8 @@ public class McpClientAdapter extends ClientAdapter {
                 : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
-    /** The transport to the upstream, with the token manager of an oauth2 credential. */
-    private RestletUpstreamTransport transport(Capability capability, McpClientSpec spec,
+    /** The token manager of an oauth2 credential, or {@code null} for another one. */
+    private OAuth2TokenManager tokens(Capability capability, McpClientSpec spec,
             McpServerCards.Card card, Map<String, Object> bindings) {
         if (card != null && card.asksForCredential() && spec.getAuthentication() == null) {
             Context.getCurrentLogger().warning("consumes '" + spec.getNamespace() + "': its"
@@ -442,10 +460,20 @@ public class McpClientAdapter extends ClientAdapter {
                             spec.getNamespace(), oauth2,
                             capability != null ? capability.getBindings() : null) : null).keepIn(ClientState.of(capability, spec.getNamespace()));
         }
+        return tokens;
+    }
+
+    /** A transport to the upstream. */
+    private RestletUpstreamTransport transport(McpClientSpec spec, McpServerCards.Card card,
+            Map<String, Object> bindings, OAuth2TokenManager tokens) {
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
-                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card))
-                .keepIn(ClientState.outOfProcess(capability, upstreamNamespace()));
+                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card));
+    }
+
+    /** Runs {@code work} on the adapter's transport, or on that of the caller being served. */
+    private <T> T onTransport(Function<RestletUpstreamTransport, T> work) {
+        return callers != null ? callers.use(work) : work.apply(transport);
     }
 
     /**
@@ -827,13 +855,15 @@ public class McpClientAdapter extends ClientAdapter {
         long now = System.currentTimeMillis();
         // A journaled run reads through its journal, which restores what it read on a restart,
         // maybe long ago: neither the reads kept nor the journal's content mix with the other
-        boolean journaled = io.ikanos.engine.execution.DurableScope.isJournaled();
+        // What one caller read with its own token is never kept, whatever the upstream says of it
+        boolean journaled = callers != null
+                || io.ikanos.engine.execution.DurableScope.isJournaled();
         KeptRead kept = journaled ? null : keptRead(uri, now);
         if (kept != null) {
             return McpReadResult.resource(view, kept.result(), kept.receivedAt());
         }
-        JsonNode result = new UpstreamRead(this, transport, UpstreamMethods.RESOURCES_READ, name,
-                params, templates).run();
+        JsonNode result = onTransport(upstream -> new UpstreamRead(this, upstream,
+                UpstreamMethods.RESOURCES_READ, name, params, templates).run());
         if (!journaled) {
             keep(uri, result, now);
         }
@@ -906,8 +936,8 @@ public class McpClientAdapter extends ClientAdapter {
     /** Sends {@code prompts/get} and returns its result. Called inside the client span. */
     ConsumedResult getPrompt(String name, ObjectNode params, ConsumedOperationView view,
             Map<String, Object> templates) {
-        return McpReadResult.prompt(view, new UpstreamRead(this, transport,
-                UpstreamMethods.PROMPTS_GET, name, params, templates).run());
+        return McpReadResult.prompt(view, onTransport(upstream -> new UpstreamRead(this, upstream,
+                UpstreamMethods.PROMPTS_GET, name, params, templates).run()));
     }
 
     /**
@@ -985,7 +1015,8 @@ public class McpClientAdapter extends ClientAdapter {
         ObjectNode params = JSON.createObjectNode();
         params.put("taskId", taskId);
         try {
-            transport.call("tasks/cancel", taskId, params, templates);
+            onTransport(upstream ->
+                    upstream.call("tasks/cancel", taskId, params, templates));
         } catch (RuntimeException e) {
             // Ended or unreachable: nothing more to do.
         }
@@ -996,8 +1027,8 @@ public class McpClientAdapter extends ClientAdapter {
             Map<String, Object> templates) {
         McpClientToolSpec tool = getMcpClientSpec().getTools().get(toolName);
         // A task or a question from the upstream is handled there; what comes back is complete.
-        JsonNode result = new UpstreamCall(this, transport, toolName, arguments, templates,
-                tool != null && tool.mayElicit()).run();
+        JsonNode result = onTransport(upstream -> new UpstreamCall(this, upstream, toolName,
+                arguments, templates, tool != null && tool.mayElicit()).run());
         if (result.path("isError").asBoolean(false)) {
             throw new McpClientException("Upstream MCP tool " + getNamespace() + "." + toolName
                     + " reported an error: " + firstText(result));
@@ -1094,6 +1125,11 @@ public class McpClientAdapter extends ClientAdapter {
         client.start();
         // Started by the first call, unless discovery verifies the tools now: with discovery
         // off, the upstream may be unreachable when the capability starts
+        if (callers != null) {
+            // Nothing to verify: there is no caller yet
+            callers.open();
+            return;
+        }
         transport.open();
         McpClientSpec spec = getMcpClientSpec();
         if (!spec.isDiscoveryVerify()) {
@@ -1123,7 +1159,11 @@ public class McpClientAdapter extends ClientAdapter {
 
     @Override
     public void stop() throws Exception {
-        transport.stop();
+        if (callers != null) {
+            callers.stop();
+        } else {
+            transport.stop();
+        }
         reads.clear();
         client.stop();
     }
@@ -1244,7 +1284,8 @@ public class McpClientAdapter extends ClientAdapter {
             if (cursor != null) {
                 params.put("cursor", cursor);
             }
-            JsonNode result = transport.call(method, null, params, templates, withCredential);
+            JsonNode result = onTransport(upstream ->
+                    upstream.call(method, null, params, templates, withCredential));
             result.path(field).forEach(items::add);
             JsonNode next = result.get("nextCursor");
             cursor = next != null && !next.isNull() && !next.asString().isEmpty()
