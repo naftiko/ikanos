@@ -844,6 +844,22 @@ class OAuth2AuthenticationRestletTest {
     }
 
     @Test
+    void bearerTokenShouldBeSentWithoutTheSpacesAroundIt() {
+        List<String> tokens = new java.util.concurrent.CopyOnWriteArrayList<>();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                new StubIntrospection(token -> {
+                    tokens.add(token);
+                    return activeAnswer();
+                }));
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getHeaders().set("Authorization", "Bearer   opaque-token ");
+
+        restlet.handle(request, new Response(request));
+
+        assertEquals(List.of("opaque-token"), tokens);
+    }
+
+    @Test
     void introspectionShouldTakeABearerTokenInAnyCase() {
         List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
         TrackingRestlet tracker = new TrackingRestlet();

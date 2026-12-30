@@ -339,8 +339,11 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         if (request.getChallengeResponse() != null
                 && request.getChallengeResponse().getRawValue() != null) {
             ChallengeScheme scheme = request.getChallengeResponse().getScheme();
-            return scheme != null && "Bearer".equalsIgnoreCase(scheme.getTechnicalName())
-                    ? request.getChallengeResponse().getRawValue() : null;
+            if (scheme == null || !"Bearer".equalsIgnoreCase(scheme.getTechnicalName())) {
+                return null;
+            }
+            String token = request.getChallengeResponse().getRawValue().trim();
+            return token.isEmpty() ? null : token;
         }
 
         String authorization = request.getHeaders().getFirstValue("Authorization", true);
