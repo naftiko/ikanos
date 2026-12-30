@@ -1,0 +1,85 @@
+# Polychro fixture — ikanos-template-unescaped-tag MUST FIRE (#1461), nine times:
+#   - consumes[0].baseUri: {{&HOST}}
+#   - the JSON body of create: {{{name}}} (and a literal brace before a section, not reported)
+#   - the X-Trace header of create: {{ & trace }}
+#   - the with value of the notify tool step: <%&step.id%> after a delimiter change
+#   - the lookupValue of the find tool step: {{{ id }}}
+#   - the with argument named title of the notify tool step: {{{subject}}} (under with, so
+#     checked although a title string is skipped as free text elsewhere)
+#   - the with value of the tool named title: {{&x}} (a title whose value is an object is read)
+#   - the structured JSON body of tag: the value {{{n}}} and the key {{&k}}
+# The descriptions and the SQL statement use unescaped tags too, but are not checked.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Unescaped tags"
+  description: "Capability whose templates use {{{x}}} and {{&x}}."
+capability:
+  consumes:
+    - type: "http"
+      namespace: "crm"
+      description: "CRM API, {{{not}}} a template."
+      baseUri: "https://{{&HOST}}/v1"
+      resources:
+        contacts:
+          path: "/contacts"
+          operations:
+            create:
+              method: "POST"
+              inputParameters:
+                - name: "X-Trace"
+                  in: "header"
+                  value: "{{ & trace }}"
+              body:
+                type: "json"
+                data: '{"name":"{{{name}}}","tags":{{{#tags}}"t":"{{tags}}"{{/tags}}}}'
+            list:
+              method: "GET"
+            tag:
+              method: "POST"
+              body:
+                type: "json"
+                data:
+                  count: "{{{n}}}"
+                  "{{&k}}": 1
+    - type: "sql"
+      namespace: "db"
+      description: "Database."
+      procedures:
+        find:
+          statement: "SELECT * FROM t WHERE id = {{{id}}}"
+  exposes:
+    - type: "mcp"
+      namespace: "crm-tools"
+      port: 3001
+      description: "CRM tools."
+      tools:
+        notify:
+          description: "Notify."
+          steps:
+            - name: "send"
+              type: "call"
+              call: "crm.create"
+              with:
+                text: "{{=<% %>=}}Contact <%&step.id%> created"
+                title: "{{{subject}}}"
+        find:
+          description: "Find a contact."
+          steps:
+            - name: "all"
+              type: "call"
+              call: "crm.list"
+            - name: "match"
+              type: "lookup"
+              index: "all"
+              match: "id"
+              lookupValue: "{{{ id }}}"
+              outputParameters:
+                - "name"
+        title:
+          description: "A tool named title."
+          steps:
+            - name: "send"
+              type: "call"
+              call: "crm.create"
+              with:
+                text: "{{&x}}"

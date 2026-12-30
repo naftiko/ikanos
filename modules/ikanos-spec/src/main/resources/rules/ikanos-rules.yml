@@ -75,6 +75,7 @@ functions:
   - mcp-embedded-resource-asks
   - mcp-resource-ref
   - code-mode
+  - unescaped-tags
 
 rules:
 
@@ -2206,6 +2207,33 @@ rules:
       function: pattern
       functionOptions:
         notMatch: "eval\\("
+
+  ikanos-template-unescaped-tag:
+    message: "{{error}}"
+    description: >
+      Write `{{x}}`, the one placeholder form every template site of Ikanos reads,
+      not an unescaped tag (`{{{x}}}`, `{{&x}}`, or `<%&x%>` after a delimiter
+      change such as `{{=<% %>=}}`). Where JMustache renders the template (URIs,
+      headers, parameters, text and JSON template bodies, credentials, step `with`
+      values, lookups), Ikanos turns HTML escaping off and encodes values itself
+      where they go (JSON string content, form fields, path segments), whatever the
+      tag form: an unescaped tag renders as `{{x}}` and only reads as if it sent the
+      value raw. Some sites read `{{x}}` by themselves first: in a structured JSON
+      body (`data` as a YAML object) a string that is exactly `{{x}}` sends the value
+      with its JSON type, or leaves the member out when the value is absent, while
+      `"{{{x}}}"` is rendered as string content (`""` when absent); an MCP prompt
+      keeps the extra braces of `{{{x}}}` and does not substitute `{{&x}}`. Flows
+      submitted through code mode (`run-flow`) refuse unescaped tags and delimiter
+      changes. Every string and key of the document is checked, except the
+      specification's free text (a string `description` or `title`, a list of
+      `examples`) and SQL `statement`s, whose tags `ikanos-sql-placeholders-bound`
+      reports; under `with`, `data`, `body`, `value` or `template` nothing is
+      skipped.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: unescaped-tags
 
   ikanos-baseuri-not-example:
     message: "The `consumes.baseUri` should not point to example.com."
