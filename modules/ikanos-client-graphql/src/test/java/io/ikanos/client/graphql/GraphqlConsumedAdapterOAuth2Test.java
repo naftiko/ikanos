@@ -302,4 +302,17 @@ class GraphqlConsumedAdapterOAuth2Test {
                     .document().get("issue").get("title").asString());
         }
     }
+
+    @Test
+    void aRefusedExchangedTokenShouldBeExchangedAgainForItsOwnCaller() throws Exception {
+        try (ExchangeEndpoint exchange = new ExchangeEndpoint()) {
+            GraphqlConsumedAdapter adapter =
+                    started("propagation: exchange", exchange.uri(), "");
+
+            LiveCallers.assertARefusedTokenIsRenewedForItsCaller(exchange, required::set,
+                    () -> assertEquals(200, call(adapter).status()));
+
+            assertEquals(List.of("Bearer api-1", "Bearer api-2", "Bearer api-3"), received);
+        }
+    }
 }

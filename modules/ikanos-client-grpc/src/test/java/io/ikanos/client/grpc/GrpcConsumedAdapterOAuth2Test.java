@@ -302,4 +302,22 @@ class GrpcConsumedAdapterOAuth2Test {
             });
         }
     }
+
+    @Test
+    void aRefusedExchangedTokenShouldBeExchangedAgainForItsOwnCaller() throws Exception {
+        try (ExchangeEndpoint exchange = new ExchangeEndpoint()) {
+            GrpcClientSpec spec = spec("http://localhost:" + port, exchange.uri(), "");
+            ConsumedOAuth2AuthenticationSpec oauth2 =
+                    (ConsumedOAuth2AuthenticationSpec) spec.getAuthentication();
+            oauth2.setGrant(null);
+            oauth2.setPropagation("exchange");
+            GrpcConsumedAdapter adapter = started(spec, Map.of());
+
+            LiveCallers.assertARefusedTokenIsRenewedForItsCaller(exchange,
+                    fixture.requiredToken::set,
+                    () -> assertEquals(200, call(adapter, "headers").status()));
+
+            assertEquals(1, fixture.refused.get());
+        }
+    }
 }

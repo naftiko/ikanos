@@ -939,4 +939,30 @@ class SmithyConsumedAdapterTest {
             }
         }
     }
+
+    @Test
+    void aRefusedExchangedTokenShouldBeExchangedAgainForItsOwnCaller() throws Exception {
+        try (ExchangeEndpoint tokens = new ExchangeEndpoint()) {
+            SmithyConsumedAdapter adapter = started(spec(HEADERS, """
+                    authentication:
+                      type: oauth2
+                      propagation: exchange
+                      tokenEndpoint: "%s"
+                      clientId: tracker-client
+                      clientSecret: test-secret
+                    """.formatted(tokens.uri())));
+            java.util.concurrent.atomic.AtomicReference<String> accepted =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            rejectedToken.set("api-1");
+            try {
+                LiveCallers.assertARefusedTokenIsRenewedForItsCaller(tokens, accepted::set,
+                        () -> assertEquals("Bearer " + accepted.get(),
+                                call(adapter, "headers", Map.of()).document()
+                                        .get("authorization").asString()));
+            } finally {
+                rejectedToken.set(null);
+                adapter.stop();
+            }
+        }
+    }
 }
