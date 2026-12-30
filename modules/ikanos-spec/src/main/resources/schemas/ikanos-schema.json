@@ -8500,7 +8500,7 @@
             "object",
             "array"
           ],
-          "description": "Type of the value. An `integer`, `number` or `boolean` given as text is converted; a value of another type fails the call."
+          "description": "Type of the value. Text is converted for an `integer`, `number` or `boolean`, and published as text for an `object` or `array`. A number or boolean is written as text for a `string`. Any other mismatch fails the call."
         },
         "description": {
           "type": "string"
