@@ -20,8 +20,10 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.ExposeAddressOverride;
 import io.ikanos.engine.observability.TelemetryBootstrap;
@@ -33,6 +35,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.bridge.SLF4JBridgeHandler;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 import io.ikanos.spec.util.YamlAliases;
 import io.ikanos.validation.CapabilityValidation;
 
@@ -42,6 +45,10 @@ public class CapabilityRuntime {
 
     /** How many validation errors a refusal to serve prints; {@code ikanos validate} lists all. */
     static final int ERRORS_SHOWN = 20;
+
+    /** What an {@code ikanos} field holds in the file of any release, such as 1.0.0-beta12. */
+    private static final Pattern RELEASE_VERSION =
+            Pattern.compile("\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?");
 
     public int serve(String filePath) {
         return serve(filePath, null);
@@ -116,13 +123,25 @@ public class CapabilityRuntime {
      * Validate a capability as {@code ikanos validate} does. Warnings are logged. Errors refuse
      * the file, unless {@code allowInvalid} is set: then they are logged as warnings.
      *
+     * <p>One difference: a file that declares another release's {@code ikanos} version is checked
+     * as if it declared this one's, with a warning. The schema accepts a single version, which
+     * changes with every release, so each upgrade would otherwise refuse every file.</p>
+     *
      * @throws IllegalArgumentException listing the first {@value #ERRORS_SHOWN} errors
      */
     static void validate(String filePath, JsonNode document, Path directory,
             boolean allowInvalid) {
         long started = System.nanoTime();
-        CapabilityValidation.Report report = CapabilityValidation.validate(document, directory);
+        String otherVersion = otherVersion(document);
+        CapabilityValidation.Report report = CapabilityValidation.validate(
+                otherVersion == null ? document : withCurrentVersion(document), directory);
         logger.info("Validated {} in {} ms", filePath, (System.nanoTime() - started) / 1_000_000);
+        if (otherVersion != null) {
+            logger.warn("{} declares ikanos: {} and was checked against {}, the version of this "
+                    + "release. Set the field to {}, then run ikanos validate.", filePath,
+                    otherVersion, VersionHelper.getSchemaVersion(),
+                    VersionHelper.getSchemaVersion());
+        }
         for (String warning : report.warnings()) {
             logger.warn("{}: {}", filePath, warning);
         }
@@ -145,12 +164,33 @@ public class CapabilityRuntime {
             message.append("\n  [").append(i + 1).append("] ").append(describe(errors.get(i)));
         }
         if (errors.size() > ERRORS_SHOWN) {
-            message.append("\n  ... and ").append(errors.size() - ERRORS_SHOWN)
-                    .append(" more: run ikanos validate ").append(filePath).append(" for all");
+            // ikanos validate reports another release's version and stops at the schema
+            message.append("\n  ... and ").append(errors.size() - ERRORS_SHOWN).append(" more: ")
+                    .append(otherVersion == null ? ""
+                            : "set ikanos to " + VersionHelper.getSchemaVersion() + ", then ")
+                    .append("run ikanos validate ").append(filePath).append(" for all");
+        }
+        if (otherVersion != null) {
+            message.append("\nThe file declares ikanos: ").append(otherVersion)
+                    .append(" and was checked against ").append(VersionHelper.getSchemaVersion())
+                    .append(", so the errors may come from changes between the two.");
         }
         message.append("\nFix the file, or serve it anyway with --allow-invalid"
                 + " (IKANOS_ALLOW_INVALID=true in a container).");
         throw new IllegalArgumentException(message.toString());
+    }
+
+    /** The version {@code document} declares when it is another release's, else {@code null}. */
+    private static String otherVersion(JsonNode document) {
+        JsonNode version = document.path("ikanos");
+        return version.isString() && RELEASE_VERSION.matcher(version.asString()).matches()
+                && !version.asString().equals(VersionHelper.getSchemaVersion())
+                        ? version.asString() : null;
+    }
+
+    private static JsonNode withCurrentVersion(JsonNode document) {
+        ObjectNode copy = (ObjectNode) document.deepCopy();
+        return copy.put("ikanos", VersionHelper.getSchemaVersion());
     }
 
     private static String describe(CapabilityValidation.Problem problem) {

@@ -21,8 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -71,6 +79,56 @@ class CapabilityRuntimeValidationTest {
                 """.formatted(IKANOS);
     }
 
+    /** Accepted by the schema, refused by a load-time check: Content-Length can't be sent. */
+    private static String loadTimeError(String version) {
+        return """
+                ikanos: "%s"
+                info:
+                  title: Items
+                  description: Items, for agents.
+                capability:
+                  consumes:
+                    - namespace: up
+                      type: http
+                      baseUri: https://api.example.com
+                      resources:
+                        items:
+                          path: /items
+                          operations:
+                            update:
+                              method: PUT
+                              inputParameters:
+                                Content-Length:
+                                  in: header
+                  exposes:
+                    - type: rest
+                      port: 3000
+                      namespace: demo
+                      resources:
+                        items:
+                          path: /items
+                          operations:
+                            put:
+                              method: PUT
+                              call: up.update
+                """.formatted(version);
+    }
+
+    /** The warnings {@link CapabilityRuntime} logs while {@code action} runs. */
+    private static List<String> warningsOf(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(CapabilityRuntime.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list.stream().filter(event -> event.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
     @Test
     void validateShouldAcceptAValidCapability() {
         assertDoesNotThrow(() -> CapabilityRuntime.validate("valid.yml", yaml(valid()), tempDir,
@@ -87,7 +145,8 @@ class CapabilityRuntimeValidationTest {
         assertTrue(e.getMessage().contains("[1] "), e.getMessage());
         assertTrue(e.getMessage().contains("description"), e.getMessage());
         assertTrue(e.getMessage().contains("surprise"), e.getMessage());
-        assertTrue(e.getMessage().contains("serve it anyway with --allow-invalid (IKANOS_ALLOW_INVALID=true"),
+        assertTrue(e.getMessage().contains(
+                "serve it anyway with --allow-invalid (IKANOS_ALLOW_INVALID=true"),
                 e.getMessage());
     }
 
@@ -114,6 +173,97 @@ class CapabilityRuntimeValidationTest {
                 e.getMessage());
         assertTrue(e.getMessage().contains("run ikanos validate many.yml for all"),
                 e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1.0.0-beta9", "0.9.0", "99.1.0-rc.1"})
+    void validateShouldAcceptAValidCapabilityOfAnotherRelease(String version) {
+        String document = valid().replace(IKANOS, version);
+
+        List<String> warnings = warningsOf(() -> CapabilityRuntime.validate("other.yml",
+                yaml(document), tempDir, false));
+
+        assertEquals(List.of("other.yml declares ikanos: " + version + " and was checked against "
+                + IKANOS + ", the version of this release. Set the field to " + IKANOS
+                + ", then run ikanos validate."), warnings);
+    }
+
+    @Test
+    void validateShouldLogNoVersionWarningForTheCurrentVersion() {
+        assertEquals(List.of(), warningsOf(() -> CapabilityRuntime.validate("valid.yml",
+                yaml(valid()), tempDir, false)));
+    }
+
+    @Test
+    void validateShouldLogTheVersionAndTheErrorsOfAnAllowedCapabilityOfAnotherRelease() {
+        String document = invalid().replace(IKANOS, "1.0.0-beta9");
+
+        List<String> warnings = warningsOf(() -> CapabilityRuntime.validate("other.yml",
+                yaml(document), tempDir, true));
+
+        assertEquals(4, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("declares ikanos: 1.0.0-beta9"), warnings.toString());
+        assertTrue(warnings.get(1).contains("fails validation with 2 error(s)"),
+                warnings.toString());
+    }
+
+    @Test
+    void validateShouldPointToTheVersionFirstWhenItCutsTheErrorsShort() {
+        StringBuilder tags = new StringBuilder();
+        for (int i = 0; i < CapabilityRuntime.ERRORS_SHOWN + 5; i++) {
+            tags.append("unknown").append(i).append(": true\n");
+        }
+        String document = invalid().replace(IKANOS, "1.0.0-beta9") + tags;
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> CapabilityRuntime.validate("many.yml", yaml(document), tempDir, false));
+
+        assertTrue(e.getMessage().contains("more: set ikanos to " + IKANOS
+                + ", then run ikanos validate many.yml for all"), e.getMessage());
+    }
+
+    @Test
+    void validateShouldRefuseTheOtherErrorsOfACapabilityOfAnotherRelease() {
+        String document = invalid().replace(IKANOS, "1.0.0-beta9");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> CapabilityRuntime.validate("other.yml", yaml(document), tempDir, false));
+
+        assertTrue(e.getMessage().contains("(2 errors)"), e.getMessage());
+        assertTrue(e.getMessage().contains("surprise"), e.getMessage());
+        assertTrue(e.getMessage().contains("declares ikanos: 1.0.0-beta9 and was checked against "
+                + IKANOS), e.getMessage());
+    }
+
+    /** The checks that run only on a document the schema accepts must not be skipped. */
+    @Test
+    void validateShouldRunTheLoadTimeChecksOnACapabilityOfAnotherRelease() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> CapabilityRuntime.validate("other.yml", yaml(loadTimeError("1.0.0-beta9")),
+                        tempDir, false));
+
+        assertTrue(e.getMessage().contains("(1 error)"), e.getMessage());
+        assertTrue(e.getMessage().contains("Content-Length is set by the HTTP connector"),
+                e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"latest\"", "\"\"", "1.0", "true", "\"1.0.0 beta\""})
+    void validateShouldRefuseAValueThatIsNotAVersion(String value) {
+        String document = valid().replace("\"" + IKANOS + "\"", value);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> CapabilityRuntime.validate("v.yml", yaml(document), tempDir, false));
+
+        assertTrue(e.getMessage().contains("ikanos"), e.getMessage());
+    }
+
+    @Test
+    void validateShouldRefuseACapabilityWithoutAVersion() {
+        String document = valid().replaceFirst("ikanos: .*\\R", "");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> CapabilityRuntime.validate("v.yml", yaml(document), tempDir, false));
     }
 
     @Test
