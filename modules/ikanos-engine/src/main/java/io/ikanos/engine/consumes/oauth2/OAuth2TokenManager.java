@@ -63,17 +63,21 @@ import tools.jackson.databind.node.ObjectNode;
  * without {@code expires_in}, it is kept until {@link #renew} is told it failed.</p>
  *
  * <p>After a failed token request, the next one waits 1 s, then 2, 4… up to 30 s, so a broken
- * endpoint is not flooded. While the current token has not expired, calls keep getting it: a
+ * endpoint is not flooded by an adapter with one identity (with {@code propagation: exchange},
+ * below, each caller has a wait of its own). While the current token has not expired, calls keep getting it: a
  * renewal that fails inside the refresh margin costs nothing. Once it has expired, calls in that
  * window fail at once with a {@link TokenUnavailableException} carrying the remaining wait.</p>
  *
  * <p>With {@code propagation: exchange} (#1631), the manager of the adapter gets no token itself:
  * {@link #forCaller} gives one manager per caller, or fails when there is none. Each is this class
  * with its own token, lock, back-off and learnt scopes, so one caller neither gets nor waits for
- * another's. Its token is what the authorization server gives for the one the caller came with
+ * another's. An authorization server that is down thus gets up to one request per caller in each
+ * wait: a shared one would let the failure of one caller hold up the others. Its token is what the authorization server gives for the one the caller came with
  * ({@link LiveCaller}), which it reads for the time of the exchange and never keeps. It stays in
  * memory only, whatever the durability mode, until it or the caller's own expires, for the
- * {@link #MAX_CALLERS} most recent callers. The managers share only what discovery found.</p>
+ * {@link #MAX_CALLERS} most recent callers. A caller dropped past that bound during its exchange
+ * gets another manager on its next call, so it may exchange its token twice at once; both results
+ * are its own. The managers share only what discovery found.</p>
  *
  * <p>Credentials and every other field render from the capability's bindings only, never from call
  * parameters or the caller's claims: they are the same for every caller of the adapter. Tokens and
