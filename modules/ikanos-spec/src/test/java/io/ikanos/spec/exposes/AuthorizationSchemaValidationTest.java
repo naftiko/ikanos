@@ -31,6 +31,7 @@ import com.networknt.schema.Error;
 import com.networknt.schema.Schema;
 import com.networknt.schema.SpecificationVersion;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
@@ -149,6 +150,27 @@ class AuthorizationSchemaValidationTest {
     })
     void schemaShouldRejectAnEmptyOrUnknownRequirement(String authorization) throws Exception {
         assertInvalid(rest(OAUTH2, "", authorization));
+    }
+
+    @Test
+    void specShouldReadTheTokenIssuerAndDefaultToTheAuthorizationServerUri() throws Exception {
+        String declared = mcp(OAUTH2 + "  issuer: \"https://idp.example.org/v2.0\"\n", "");
+        assertValid(declared);
+
+        OAuth2AuthenticationSpec with = oauth2Of(declared);
+        assertEquals("https://idp.example.org/v2.0", with.getIssuer());
+        assertEquals("https://idp.example.org/v2.0", with.expectedIssuer());
+        OAuth2AuthenticationSpec without = oauth2Of(mcp(OAUTH2, ""));
+        assertNull(without.getIssuer());
+        assertEquals("https://idp.example.org/realms/app", without.expectedIssuer());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "", "idp.example.org", "https://login.example.org/{tenantid}/v2.0", "{{ISSUER}}"
+    })
+    void schemaShouldRejectATokenIssuerThatIsNotOneAddress(String issuer) throws Exception {
+        assertInvalid(mcp(OAUTH2 + "  issuer: \"" + issuer + "\"\n", ""));
     }
 
     @Test
@@ -368,6 +390,12 @@ class AuthorizationSchemaValidationTest {
                             type: string
                             value: "hi"
                 """.formatted(IKANOS, adapter.indent(4), tool.indent(8));
+    }
+
+    private static OAuth2AuthenticationSpec oauth2Of(String yaml) throws Exception {
+        IkanosSpec spec = YAML_MAPPER.readValue(yaml, IkanosSpec.class);
+        return (OAuth2AuthenticationSpec) ((McpServerSpec) spec.getCapability().getExposes()
+                .get(0)).getAuthentication();
     }
 
     private static void assertValid(String yaml) throws Exception {

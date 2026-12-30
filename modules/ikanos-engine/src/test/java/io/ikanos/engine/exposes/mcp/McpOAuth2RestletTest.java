@@ -201,6 +201,22 @@ class McpOAuth2RestletTest {
                 "POST to metadata path without token should be rejected, not serve metadata");
     }
 
+    @Test
+    void metadataShouldPublishTheAuthorizationServerUriWhenAnIssuerIsDeclared() throws Exception {
+        OAuth2AuthenticationSpec spec = specWithScopes();
+        spec.setIssuer("https://auth.example.com/v2.0");
+        McpOAuth2Restlet restlet = buildRestlet(spec);
+        Request request = new Request(Method.GET, "http://localhost" + restlet.getMetadataPath());
+        Response response = new Response(request);
+
+        restlet.handle(request, response);
+
+        JsonNode servers = JSON.readTree(response.getEntity().getText())
+                .get("authorization_servers");
+        assertEquals(1, servers.size());
+        assertEquals("https://auth.example.com", servers.get(0).asString());
+    }
+
     // ─── Helpers ────────────────────────────────────────────────────────────────
 
     private static OAuth2AuthenticationSpec specWithScopes() {
