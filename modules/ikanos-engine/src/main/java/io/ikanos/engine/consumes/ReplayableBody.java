@@ -13,10 +13,14 @@
  */
 package io.ikanos.engine.consumes;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import org.restlet.data.MediaType;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.Representation;
+import org.restlet.representation.StreamRepresentation;
 
 /**
  * The body of a Restlet request that may be sent more than once: after a {@code 401} with a new
@@ -70,20 +74,57 @@ public final class ReplayableBody {
     }
 
     /**
-     * @return a new body with the same bytes and metadata, its size set so that it is sent with
-     *         {@code Content-Length} rather than chunked; {@code null} when the request has none
+     * The body for one send, as repeatable within it as the original is: the client reads a body
+     * that is not transient twice, to sign its payload ({@code awsSigV4}) and to follow a
+     * {@code 307} or {@code 308}, and refuses to do either with a transient one.
+     *
+     * @return a new body with the same bytes and metadata, or {@code null} when the request has none
      */
     public Representation next() {
         if (original == null) {
             return null;
         }
-        ByteArrayRepresentation copy =
-                new ByteArrayRepresentation(bytes, original.getMediaType());
+        return original.isTransient() ? nextTransient()
+                : describe(new Repeatable(bytes, original.getMediaType()));
+    }
+
+    /**
+     * As {@link #next()}, always transient: what an {@code oauth2} adapter sends, which has never
+     * followed a {@code 307} or {@code 308} of a call with a body.
+     */
+    public Representation nextTransient() {
+        return original == null ? null
+                : describe(new ByteArrayRepresentation(bytes, original.getMediaType()));
+    }
+
+    /** Copies the metadata, with the size, so it is sent with {@code Content-Length}. */
+    private Representation describe(Representation copy) {
         copy.setSize(bytes.length);
         copy.setCharacterSet(original.getCharacterSet());
         copy.setLanguages(original.getLanguages());
         copy.setEncodings(original.getEncodings());
         copy.setDisposition(original.getDisposition());
         return copy;
+    }
+
+    /** Bytes that can be read any number of times, unlike {@link ByteArrayRepresentation}'s. */
+    private static final class Repeatable extends StreamRepresentation {
+
+        private final byte[] bytes;
+
+        Repeatable(byte[] bytes, MediaType mediaType) {
+            super(mediaType);
+            this.bytes = bytes;
+        }
+
+        @Override
+        public InputStream getStream() {
+            return new ByteArrayInputStream(bytes);
+        }
+
+        @Override
+        public void write(OutputStream out) throws IOException {
+            out.write(bytes);
+        }
     }
 }

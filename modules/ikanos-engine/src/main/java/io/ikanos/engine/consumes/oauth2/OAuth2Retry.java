@@ -61,7 +61,7 @@ public final class OAuth2Retry {
         ReplayableBody body = tokens != null && canReplay(request)
                 ? ReplayableBody.of(request.getEntity()) : null;
         if (body != null && body.hasContent()) {
-            request.setEntity(body.next());
+            request.setEntity(body.nextTransient());
         }
         client.handle(request, response);
         if (body == null || !isRejected(response)) {
@@ -84,7 +84,7 @@ public final class OAuth2Retry {
         TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(tokens.getNamespace());
         attach(request, renewed);
         if (body.hasContent()) {
-            request.setEntity(body.next());
+            request.setEntity(body.nextTransient());
         }
         Response retry = new Response(request);
         client.handle(request, retry);

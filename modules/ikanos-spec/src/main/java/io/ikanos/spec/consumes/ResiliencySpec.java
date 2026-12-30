@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.consumes;
 
+import java.util.concurrent.atomic.AtomicReference;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
@@ -21,15 +22,15 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  */
 public class ResiliencySpec {
 
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private volatile RetrySpec retry;
+    private final AtomicReference<RetrySpec> retry = new AtomicReference<>();
 
     /** @return the declared retry, or {@code null} when calls are sent once */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public RetrySpec getRetry() {
-        return retry;
+        return retry.get();
     }
 
     public void setRetry(RetrySpec retry) {
-        this.retry = retry;
+        this.retry.set(retry);
     }
 }

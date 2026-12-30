@@ -4052,7 +4052,7 @@
       "properties": {
         "retry": {
           "type": "object",
-          "description": "Send a failed call again. Off unless declared. A call is sent again only when it is idempotent (see the operation's `idempotent`) and the upstream gave no answer (connection refused or lost, timeout) or answered `429`, `502`, `503` or `504`; never on a TLS or certificate failure. The wait before the second attempt is random, up to 200 ms, and that bound doubles at each attempt; a `Retry-After` header of the answer (seconds or a date) is the shortest wait. No attempt starts more than 30 seconds after the first one was sent: when the wait would pass that limit, the call ends at once. The caller gets the last answer. A token renewed after a `401` does not count as an attempt. Not applied to `forward` mode.",
+          "description": "Send a failed call again. Off unless declared. A call is sent again only when it is idempotent (see the operation's `idempotent`) and the upstream gave no answer (connection refused or lost, timeout) or answered `429`, `502`, `503` or `504`; never on a TLS failure, such as a refused certificate or a handshake that times out. The wait before the second attempt is random, up to 200 ms, and that bound doubles at each attempt; a `Retry-After` header of the answer (seconds or a date) is the shortest wait. No attempt starts more than 30 seconds after the first one was sent: when the wait would pass that limit, the call ends at once. The caller gets the last answer. A token renewed after a `401` does not count as an attempt. Not applied to `forward` mode.",
           "properties": {
             "maxAttempts": {
               "type": "integer",

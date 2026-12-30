@@ -37,6 +37,7 @@ import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.FakeRetryTiming;
+import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 
@@ -54,6 +55,7 @@ class HttpInvocationRetryTest {
     private static final String DROP = "";
 
     private final FakeRetryTiming timing = new FakeRetryTiming();
+    private final List<String> heads = new CopyOnWriteArrayList<>();
     private final List<String> received = new CopyOnWriteArrayList<>();
     private final List<Socket> open = new CopyOnWriteArrayList<>();
     private ServerSocket upstream;
@@ -113,6 +115,7 @@ class HttpInvocationRetryTest {
                 String answer;
                 synchronized (left) {
                     received.add(body);
+                    heads.add(head.toString());
                     answer = left.isEmpty() ? OK : left.remove(0);
                 }
                 if (answer.equals(DROP)) {
@@ -165,6 +168,70 @@ class HttpInvocationRetryTest {
         assertEquals(List.of("{\"name\":\"Zoé\"}", "{\"name\":\"Zoé\"}", "{\"name\":\"Zoé\"}"),
                 received);
         assertNull(result.header("X-Attempt"), "Nothing of a discarded answer is left");
+    }
+
+    @Test
+    void invokeShouldDescribeTheBodyTheSameWayOnEachAttempt() throws Exception {
+        answer(UNAVAILABLE, OK);
+        adapter.setRetryPolicy(timing.policy(2));
+
+        call("PUT", new StringRepresentation("{}", MediaType.APPLICATION_JSON)).invoke();
+        adapter.setRetryPolicy(null);
+        call("PUT", new StringRepresentation("{}", MediaType.APPLICATION_JSON)).invoke();
+
+        assertEquals(3, heads.size());
+        String asWithoutRetry = header(2, "Content-Type");
+        assertEquals(List.of(asWithoutRetry, asWithoutRetry),
+                List.of(header(0, "Content-Type"), header(1, "Content-Type")));
+        assertEquals(List.of("2", "2"),
+                List.of(header(0, "Content-Length"), header(1, "Content-Length")));
+    }
+
+    @Test
+    void invokeShouldStillFollowARedirectThatKeepsTheBody() throws Exception {
+        answer(UNAVAILABLE, "HTTP/1.1 307 Temporary Redirect\r\nContent-Length: 0\r\n"
+                + "Location: http://localhost:" + upstream.getLocalPort() + "/moved\r\n\r\n",
+                OK);
+
+        assertEquals(200, call("PUT", new StringRepresentation("{}")).invoke().status());
+        assertEquals(List.of("{}", "{}", "{}"), received);
+        assertTrue(heads.get(2).startsWith("PUT /moved "), heads.get(2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"s3", "execute-api"})
+    void invokeShouldSignThePayloadOfEachAttempt(String service) throws Exception {
+        answer(UNAVAILABLE, OK);
+        AwsSigV4AuthenticationSpec aws = new AwsSigV4AuthenticationSpec();
+        aws.setAccessKeyId("AKIAIOSFODNN7EXAMPLE");
+        aws.setSecretAccessKey("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+        aws.setRegion("eu-west-3");
+        aws.setService(service);
+        adapter.stop();
+        adapter = new HttpClientAdapter(null, new HttpClientSpec("aria",
+                "http://localhost:" + upstream.getLocalPort(), aws));
+        adapter.setRetryPolicy(timing.policy(3));
+        HttpInvocation call = call("PUT", new StringRepresentation("{}"));
+        adapter.setChallengeResponse(null, call.getRequest(),
+                call.getRequest().getResourceRef().toString(), java.util.Map.of());
+
+        assertEquals(200, call.invoke().status());
+
+        assertEquals(List.of("{}", "{}"), received);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertTrue(header(attempt, "Authorization").startsWith("AWS4-HMAC-SHA256 "));
+            if (service.equals("s3")) {
+                assertEquals("44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                        header(attempt, "X-Amz-Content-Sha256"), "The SHA-256 of {}");
+            }
+        }
+    }
+
+    private String header(int request, String name) {
+        return heads.get(request).lines()
+                .filter(line -> line.regionMatches(true, 0, name + ":", 0, name.length() + 1))
+                .map(line -> line.substring(name.length() + 1).trim())
+                .findFirst().orElse("");
     }
 
     @Test
