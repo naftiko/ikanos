@@ -32,6 +32,7 @@ import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.events.SchedulableSpec;
 import io.ikanos.spec.events.ScheduleSpec;
+import io.ikanos.spec.exposes.ImportedExposesSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.control.ControlServerSpec;
 import io.ikanos.spec.exposes.control.DurabilitySpec;
@@ -190,9 +191,12 @@ public final class SchedulableValidator {
      * {@link #expand}.
      *
      * @param flows the aggregate flows, by {@code namespace.flow}
+     * @param imported the namespaces of the aggregates still imported from another file, whose
+     *        flows are not seen here: {@code ikanos validate} does not resolve imports, while the
+     *        engine checks once they are
      */
     static void check(IkanosSpec spec, Map<String, AggregateFlowSpec> flows,
-            EventsValidator.Findings findings) {
+            Set<String> imported, EventsValidator.Findings findings) {
         Map<String, AggregateFlowSpec> schedulable = new LinkedHashMap<>();
         flows.forEach((name, flow) -> {
             if (flow.getSchedulable() != null) {
@@ -209,20 +213,26 @@ public final class SchedulableValidator {
         }
         for (ServerSpec server : exposes) {
             if (server instanceof McpServerSpec mcp) {
-                adapter(mcp, flows, findings);
+                adapter(mcp, flows, imported, findings);
             }
         }
     }
 
     private static void durability(IkanosSpec spec, EventsValidator.Findings findings) {
         DurabilitySpec durability = null;
+        boolean unseen = false;
         List<ServerSpec> exposes = spec.getCapability().getExposes();
         if (exposes != null) {
             for (ServerSpec server : exposes) {
                 if (server instanceof ControlServerSpec control && control.getDurability() != null) {
                     durability = control.getDurability();
                 }
+                unseen |= server instanceof ImportedExposesSpec;
             }
+        }
+        if (durability == null && unseen) {
+            // The control port may be the import, which this check does not read
+            return;
         }
         String mode = durability == null ? DurabilitySpec.MODE_NONE : durability.effectiveMode();
         if (!DurabilitySpec.MODE_LOCAL.equals(mode)
@@ -464,7 +474,7 @@ public final class SchedulableValidator {
     }
 
     private static void adapter(McpServerSpec mcp, Map<String, AggregateFlowSpec> flows,
-            EventsValidator.Findings findings) {
+            Set<String> imported, EventsValidator.Findings findings) {
         String adapter = "The mcp adapter '" + mcp.getNamespace() + "'";
         McpSchedulesSpec schedules = mcp.getSchedules();
         List<String> creating = new ArrayList<>();
@@ -475,13 +485,22 @@ public final class SchedulableValidator {
             creating.add(tool.getName());
             String where = "MCP tool '" + tool.getName() + "'";
             AggregateFlowSpec target = flows.get(tool.getSchedule());
-            if (target == null) {
+            int dot = tool.getSchedule().indexOf('.');
+            if (target == null && dot > 0
+                    && imported.contains(tool.getSchedule().substring(0, dot))) {
+                // A flow of an import this check does not read
+            } else if (target == null) {
                 findings.errors().add(where + " schedules '" + tool.getSchedule()
                         + "', which is not an aggregate flow.");
             } else if (target.getSchedulable() == null) {
                 findings.errors().add(where + " schedules flow '" + tool.getSchedule()
                         + "', which does not declare 'schedulable': the flow's author decides"
                         + " whether callers may schedule it, and within which bounds.");
+            }
+            if (tool.getHints() != null && Boolean.TRUE.equals(tool.getHints().getReadOnly())) {
+                findings.errors().add(where + " creates schedules and declares"
+                        + " 'hints.readOnly: true': creating a schedule writes, and arranges for"
+                        + " its flow to run. Remove the hint.");
             }
             if (tool.getRef() != null || tool.getCall() != null
                     || (tool.getSteps() != null && !tool.getSteps().isEmpty())
@@ -534,6 +553,13 @@ public final class SchedulableValidator {
             findings.errors().add("The schedules.adminScope of " + lower(adapter)
                     + " needs 'authentication: oauth2', over HTTP: a scope is read from the"
                     + " caller's validated token.");
+        } else if (schedules.getAdminScope() != null
+                && mcp.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2
+                && (oauth2.getScopes() == null
+                        || !oauth2.getScopes().contains(schedules.getAdminScope()))) {
+            findings.errors().add("The schedules.adminScope of " + lower(adapter) + " is '"
+                    + schedules.getAdminScope() + "', which is not listed in"
+                    + " 'authentication.scopes': list it, so that clients learn of it.");
         }
     }
 

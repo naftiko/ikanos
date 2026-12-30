@@ -167,6 +167,7 @@ capability:
           schedule: sales.remind-quote
           hints:
             destructive: true
+            readOnly: true
         list-schedules:
           description: A declared tool that takes the list tool's name.
           ref: sales.quote-as-caller
@@ -181,6 +182,25 @@ capability:
         read-quote:
           description: Reads a quote.
           ref: sales.quote-as-caller
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        adminScope: "schedules:admin"
+    - type: mcp
+      namespace: sales-unlisted
+      address: localhost
+      port: 3004
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
+        scopes: ["quotes:read"]
+      tools:
+        schedule-reminder:
+          description: Remind the customer of a quote every so often.
+          schedule: sales.remind-quote
+          hints:
+            destructive: true
       schedules:
         list: list-schedules
         cancel: cancel-schedule

@@ -191,7 +191,7 @@ public final class EventsValidator {
         }
         flows.forEach((name, flow) -> checkFlow(name, flow, index, flows, findings));
         // The schedules callers create at run time: schedulable flows and their tools
-        SchedulableValidator.check(spec, flows, findings);
+        SchedulableValidator.check(spec, flows, index.importedAggregates(), findings);
         io.ikanos.spec.exposes.control.ScriptingManagementSpec scripting = scripting(spec);
         String location = scripting == null ? null : scripting.getDefaultLocation();
         String language = scripting == null ? null : scripting.getDefaultLanguage();

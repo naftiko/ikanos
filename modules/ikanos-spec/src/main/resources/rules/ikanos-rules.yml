@@ -3356,7 +3356,8 @@ rules:
       their inputs are stored encrypted under `durability.sealingKey`. Under
       mode `none` or `memory`, or without a declared sealing key, a restart
       would lose them: the capability does not start. Declare `local` or
-      `distributed`, and a `sealingKey`.
+      `distributed`, and a `sealingKey`. A standalone `aggregates` file is
+      left alone: the capability that imports it declares its durability.
     severity: error
     recommended: true
     given: "$"
@@ -3406,7 +3407,9 @@ rules:
     description: >
       An MCP tool with `schedule` creates schedules on an aggregate flow, as
       `namespace.flow`. The flow must declare `schedulable`: its author
-      decides whether callers may schedule it, and within which bounds.
+      decides whether callers may schedule it, and within which bounds. A flow
+      of an imported aggregate is not seen here and is left alone. The tool
+      never declares `hints.readOnly: true`: creating a schedule writes.
     severity: error
     recommended: true
     given: "$"
@@ -3422,7 +3425,7 @@ rules:
       An MCP adapter with a `schedule` tool declares `schedules.list` and
       `schedules.cancel`, the names of two generated tools, distinct from
       each other and from the tools it declares. `schedules.adminScope`
-      needs `authentication: oauth2`, over HTTP.
+      needs `authentication: oauth2`, over HTTP, and is listed in its `scopes`.
     severity: error
     recommended: true
     given: "$"

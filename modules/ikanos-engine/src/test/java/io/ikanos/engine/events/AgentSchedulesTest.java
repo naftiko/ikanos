@@ -834,6 +834,35 @@ class AgentSchedulesTest {
     }
 
     @Test
+    void fireDueShouldNotCountAsMissedATimeThatStartedBeforeItsMoveFailed() {
+        AtomicInteger failing = new AtomicInteger(1);
+        Replica flaky = replica("a", new Forwarding(stores.schedules()) {
+            @Override
+            public boolean advance(String id, Instant expected, Instant next, Instant last,
+                    String status) {
+                if (failing.getAndDecrement() > 0) {
+                    throw new IllegalStateException("The store is away");
+                }
+                return super.advance(id, expected, next, last, status);
+            }
+        }, key);
+        flaky.schedules.create(FLOW, ALICE, quote("Q-1"), schedule("{\"everyMs\": 7200000}"));
+        clock.plus(Duration.ofHours(2));
+        assertThrows(IllegalStateException.class, flaky.schedules::fireDue);
+        flaky.endRuns();
+        clock.plus(Duration.ofMinutes(121));
+
+        assertEquals(Duration.ZERO, flaky.schedules.fireDue(), "The next read follows at once");
+        flaky.schedules.fireDue();
+
+        assertEquals(2, flaky.started.size());
+        JsonNode data = flaky.started.get(1).data();
+        assertEquals(0, data.path("missed").asInt());
+        assertEquals("2026-12-24T12:00:00Z", data.path("previousScheduledAt").asString());
+        assertEquals("2026-12-24T14:00:00Z", data.path("scheduledAt").asString());
+    }
+
+    @Test
     void fireDueShouldNotStartATimeTwiceWhenItsMoveFailed() {
         AtomicInteger failing = new AtomicInteger(1);
         Replica flaky = replica("a", new Forwarding(stores.schedules()) {

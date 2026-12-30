@@ -92,7 +92,8 @@ public class AuthorizationRules {
         // An 'access' alone requires no scope (#1291)
         if (declared.values().stream().anyMatch(AuthorizationSpec::requiresClaims)
                 || !(adapter.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2)
-                || oauth2.getScopes() == null || oauth2.getScopes().isEmpty()) {
+                || oauth2.getScopes() == null || oauth2.getScopes().isEmpty()
+                || oauth2.getScopes().equals(schedulesAdminScope(adapter))) {
             return null;
         }
         return adapter.getType().toUpperCase(Locale.ROOT) + " adapter '"
@@ -120,6 +121,13 @@ public class AuthorizationRules {
             }
         }
         return warnings;
+    }
+
+    /** The scope an MCP adapter reads for {@code schedules.adminScope}, which requires nothing. */
+    private static List<String> schedulesAdminScope(ServerSpec adapter) {
+        return adapter instanceof McpServerSpec mcp && mcp.getSchedules() != null
+                && mcp.getSchedules().getAdminScope() != null
+                        ? List.of(mcp.getSchedules().getAdminScope()) : List.of();
     }
 
     private static void put(Map<String, AuthorizationSpec> declared, String where,

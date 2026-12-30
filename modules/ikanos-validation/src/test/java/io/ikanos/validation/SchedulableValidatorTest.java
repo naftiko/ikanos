@@ -402,6 +402,33 @@ class SchedulableValidatorTest {
                         + "        sharedOwner: true", AUTHENTICATION, "");
     }
 
+    private static final String SCOPES = "        scopes: [\"schedules:admin\"]\n";
+
+    @Test
+    void checkShouldRefuseAnAdminScopeTheAdapterDoesNotList() {
+        assertOneError("which is not listed in 'authentication.scopes'",
+                "cancel: cancel-schedule",
+                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"");
+    }
+
+    @Test
+    void checkShouldRefuseACreateToolThatSaysItOnlyReads() {
+        assertOneError("declares 'hints.readOnly: true'",
+                "          schedule: sales.check-quote-reply\n",
+                "          schedule: sales.check-quote-reply\n"
+                        + "          hints: { readOnly: true }\n");
+    }
+
+    @Test
+    void checkShouldLeaveAFlowOfAnImportedAggregateToTheLoad() {
+        String aggregates = "  aggregates:\n";
+        String imported = aggregates + "    - { from: ./orders.yml, import: orders }\n";
+        assertEquals(List.of(), errors(aggregates, imported,
+                "schedule: sales.check-quote-reply", "schedule: orders.check-order"));
+        assertOneError("which is not an aggregate flow", aggregates, imported,
+                "schedule: sales.check-quote-reply", "schedule: other.check-order");
+    }
+
     // ── Who the callers are ──
 
     private static final String BASIC = "      authentication: { type: basic, username: desk,"
@@ -563,7 +590,10 @@ class SchedulableValidatorTest {
     void expandShouldTellAnAdministratorWhichSchedulesAreTheirOwn() {
         IkanosSpec plain = spec();
         IkanosSpec administered = spec("cancel: cancel-schedule",
-                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"");
+                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"",
+                AUTHENTICATION, AUTHENTICATION + SCOPES);
+        assertEquals(List.of(), EventsValidator.check(administered).errors());
+        assertEquals(List.of(), AuthorizationRules.findWarnings(administered));
         SchedulableValidator.expand(plain);
         SchedulableValidator.expand(administered);
 

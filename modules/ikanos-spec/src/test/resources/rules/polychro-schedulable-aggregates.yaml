@@ -1,0 +1,21 @@
+# A standalone aggregates file: the capability that imports it declares the durability.
+ikanos: "1.0.0-beta12"
+aggregates:
+  - title: Sales
+    namespace: sales
+    flows:
+      check-quote-reply:
+        description: Checks whether a quote was answered
+        semantics: { safe: true }
+        schedulable:
+          forms: [at]
+          minIntervalMs: 3600000
+          maxPerPrincipal: 20
+          maxLifetimeMs: 7776000000
+        inputParameters:
+          quoteId: { type: string, description: The quote, required: true }
+        steps:
+          - name: quote
+            type: call
+            what: quotes.get-quote
+            with: { quoteId: "{{quoteId}}" }

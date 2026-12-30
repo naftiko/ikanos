@@ -1357,6 +1357,31 @@ function controlDurability(document) {
   return control && isObject(control.durability) ? control.durability : {};
 }
 
+/**
+ * Whether the durability of what the document declares is declared in another one: a standalone
+ * `aggregates` file, or a capability that imports adapters and shows no control port.
+ */
+function durabilityElsewhere(document) {
+  if (!isObject(document.capability)) {
+    return true;
+  }
+  const exposes = entries(document.capability.exposes).map(({ value }) => value).filter(isObject);
+  return !exposes.some((adapter) => adapter.type === "control")
+    && exposes.some((adapter) => typeof adapter.from === "string");
+}
+
+/** The namespaces of the aggregates imported from another file, whose flows are not seen here. */
+function importedAggregates(document) {
+  const imported = new Set();
+  const declared = isObject(document.capability) ? document.capability.aggregates : null;
+  entries(declared).forEach(({ value: aggregate }) => {
+    if (isObject(aggregate) && typeof aggregate.import === "string") {
+      imported.add(typeof aggregate.as === "string" ? aggregate.as : aggregate.import);
+    }
+  });
+  return imported;
+}
+
 function checkSchedulable(document, check, results) {
   const all = new Map();
   namedFlows(document, (name, flow, path) => all.set(name, { flow, path }));
@@ -1385,6 +1410,9 @@ function checkSchedulable(document, check, results) {
       }
     });
   } else if (check === "schedulable-needs-durability") {
+    if (durabilityElsewhere(document)) {
+      return;
+    }
     const durability = controlDurability(document);
     const mode = typeof durability.mode === "string" ? durability.mode : "none";
     const sealed = typeof durability.sealingKey === "string" && durability.sealingKey.trim() !== "";
@@ -1465,8 +1493,20 @@ function checkSchedulable(document, check, results) {
       const creating = entries(adapter.tools)
         .filter(({ value }) => isObject(value) && typeof value.schedule === "string");
       if (check === "schedulable-tool-target") {
+        const imported = importedAggregates(document);
         creating.forEach(({ key, value: tool }) => {
+          if (isObject(tool.hints) && tool.hints.readOnly === true) {
+            results.push({
+              message: "MCP tool '" + key + "' creates schedules and declares 'hints.readOnly: "
+                + "true': creating a schedule writes, and arranges for its flow to run. Remove "
+                + "the hint.",
+              path: adapterPath.concat("tools", key, "hints", "readOnly"),
+            });
+          }
           const target = all.get(tool.schedule);
+          if (!target && imported.has(tool.schedule.split(".")[0])) {
+            return;
+          }
           if (!target || !isObject(target.flow.schedulable)) {
             results.push({
               message: "MCP tool '" + key + "' schedules '" + tool.schedule + "', which is "
@@ -1511,6 +1551,14 @@ function checkSchedulable(document, check, results) {
             results.push({
               message: "schedules.adminScope needs 'authentication: oauth2' on the adapter, over "
                 + "HTTP: a scope is read from the caller's validated token.",
+              path: adapterPath.concat("schedules", "adminScope"),
+            });
+          } else if (typeof schedules.adminScope === "string"
+              && !(Array.isArray(adapter.authentication.scopes)
+                && adapter.authentication.scopes.includes(schedules.adminScope))) {
+            results.push({
+              message: "schedules.adminScope is '" + schedules.adminScope + "', which is not "
+                + "listed in 'authentication.scopes': list it, so that clients learn of it.",
               path: adapterPath.concat("schedules", "adminScope"),
             });
           }

@@ -888,6 +888,15 @@ public final class AgentSchedules {
             }
             return;
         }
+        if (missed > 0 && starter.wasStarted(target.trigger(),
+                eventId(schedule, schedule.nextAt()))) {
+            // Started before a move that failed: moved past it alone, so that it is not counted
+            // as missed, and the next read takes the times after it
+            audit("fired", schedule, "scheduledAt=" + schedule.nextAt() + " status=" + REPEATED);
+            store.advance(schedule.id(), schedule.nextAt(),
+                    times.next(schedule.nextAt()).orElseThrow(), schedule.nextAt(), REPEATED);
+            return;
+        }
         boolean last = next == null || next.isAfter(schedule.expiresAt());
         String status;
         Map<String, Object> inputs = open(schedule);

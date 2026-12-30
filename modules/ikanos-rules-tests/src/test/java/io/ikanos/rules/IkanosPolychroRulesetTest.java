@@ -3568,7 +3568,19 @@ public class IkanosPolychroRulesetTest {
     public void schedulableToolTargetRuleShouldFireOnAnUnknownFlowAndOnOneNotSchedulable() {
         assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-tool-target", List.of(
             "$.capability.exposes[0].tools.schedule-unknown.schedule",
-            "$.capability.exposes[0].tools.schedule-not-schedulable.schedule"));
+            "$.capability.exposes[0].tools.schedule-not-schedulable.schedule",
+            "$.capability.exposes[1].tools.schedule-reminder.hints.readOnly"));
+    }
+
+    @Test
+    public void schedulableRulesShouldLeaveWhatAnotherFileDeclaresAlone() {
+        for (String document : List.of("rules/polychro-schedulable-imported.yaml",
+                "rules/polychro-schedulable-aggregates.yaml")) {
+            for (String rule : List.of("ikanos-schedulable-tool-target",
+                    "ikanos-schedulable-needs-durability")) {
+                assertFiresOn(document, rule, List.of());
+            }
+        }
     }
 
     @Test
@@ -3579,7 +3591,8 @@ public class IkanosPolychroRulesetTest {
             "$.capability.exposes[1].schedules.cancel",
             "$.capability.exposes[1].schedules.list",
             "$.capability.exposes[2].schedules",
-            "$.capability.exposes[2].schedules.adminScope"));
+            "$.capability.exposes[2].schedules.adminScope",
+            "$.capability.exposes[3].schedules.adminScope"));
     }
 
     @Test
