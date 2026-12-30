@@ -107,7 +107,11 @@ class SqlTokenDriverTlsTest {
         Files.writeString(directory.resolve("ca.pem"), pinned.authority().certificatePem());
         TestPki.Issued client = pinned.client("app");
         Files.writeString(directory.resolve("client.pem"), client.certificatePem());
-        Files.write(directory.resolve("client.pk8"), client.keys().getPrivate().getEncoded());
+        Path key = Files.write(directory.resolve("client.pk8"),
+                client.keys().getPrivate().getEncoded());
+        // pgjdbc refuses a key that others can read; Windows has no such mode
+        key.toFile().setReadable(false, false);
+        key.toFile().setReadable(true, true);
         KeyStore keys = KeyStore.getInstance("PKCS12");
         keys.load(null, null);
         keys.setKeyEntry("client", client.keys().getPrivate(), PASSWORD.toCharArray(),
