@@ -43,6 +43,8 @@ capability:
       namespace: "crm"
       description: "The CRM vendor's remote MCP server."
       endpoint: "https://mcp.crm.example/mcp"
+      # Without a credential, this server lists only its open tools: nothing to check at the start
+      discovery: "off"
       authentication:
         type: "oauth2"
         grant: "jwtBearer"

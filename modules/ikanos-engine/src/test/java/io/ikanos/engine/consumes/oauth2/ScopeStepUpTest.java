@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import javax.crypto.SecretKey;
 import org.junit.jupiter.api.Test;
@@ -296,14 +297,22 @@ class ScopeStepUpTest {
                 Thread.currentThread().interrupt();
             }
         };
-        ExecutorService pool = Executors.newSingleThreadExecutor();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<Integer> stepping = pool.submit(() -> call(tokens, "write"));
             assertTrue(asked.await(10, TimeUnit.SECONDS));
             assertEquals("tok1:read", assertTimeoutPreemptively(Duration.ofSeconds(5),
                     () -> tokens.token(CallerKey.SERVICE)));
+            // But not a call that needs the scopes being asked for: it waits for the new token
+            Future<String> needing = pool.submit(() -> {
+                tokens.require(CallerKey.SERVICE, List.of("write"));
+                return tokens.token(CallerKey.SERVICE);
+            });
+            assertThrows(TimeoutException.class, () -> needing.get(300, TimeUnit.MILLISECONDS));
             answer.countDown();
             assertEquals(200, stepping.get(10, TimeUnit.SECONDS));
+            assertEquals("tok2:read write", needing.get(10, TimeUnit.SECONDS));
+            assertEquals(2, requested.size());
         } finally {
             answer.countDown();
             pool.shutdownNow();
@@ -409,8 +418,8 @@ class ScopeStepUpTest {
         List<String> hostile = BearerChallenge.scopes(
                 "$(calc) `calc` ;calc |calc &calc --new-client -n a'b a\"b a\\b \u001b[2J ok:x");
         String command = OAuth2Login.command("crm", hostile);
-        assertEquals("ikanos auth login <capability file> --namespace crm '--scope=--new-client'"
-                + " '--scope=-n' '--scope=ok:x'", command);
+        assertEquals("ikanos auth login <capability file> --namespace crm '--scope=ok:x'",
+                command);
         assertTrue(hostile.contains("$(calc)"), "Listed in the message, not in the command");
     }
 
@@ -445,6 +454,50 @@ class ScopeStepUpTest {
             assertEquals(200, call(two, "write"));
             assertEquals("read write", requested.getLast());
         }
+    }
+
+    @Test
+    void defaultScopesShouldBeKnownFromTheStoredToken() {
+        granted = "basic";
+        try (Stores stores = MemoryStoreProvider.openStores(clock)) {
+            SecretKey key = McpRequestState.randomKey();
+            OAuth2TokenManager one = manager(spec("clientCredentials"))
+                    .keepIn(ClientState.over(stores.clients(), "crm", key, "one"));
+            OAuth2TokenManager two = manager(spec("clientCredentials"))
+                    .keepIn(ClientState.over(stores.clients(), "crm", key, "two"));
+            one.token(CallerKey.SERVICE);
+            two.require(CallerKey.SERVICE, List.of("write"));
+            assertEquals(List.of("null", "basic write"), requested);
+        }
+    }
+
+    @Test
+    void scopesOfAnotherReplicaShouldNotHaveTheOnesOfThisCallRefused() {
+        try (Stores stores = MemoryStoreProvider.openStores(clock)) {
+            SecretKey key = McpRequestState.randomKey();
+            OAuth2TokenManager one = manager(spec("clientCredentials", "read"))
+                    .keepIn(ClientState.over(stores.clients(), "crm", key, "one"));
+            OAuth2TokenManager two = manager(spec("clientCredentials", "read"))
+                    .keepIn(ClientState.over(stores.clients(), "crm", key, "two"));
+            assertEquals(200, call(two, "read"));
+            assertEquals(200, call(one, "gone"));
+            refused = Set.of("gone");
+            assertEquals(200, call(two, "write"));
+            assertEquals("read write", requested.getLast());
+        }
+    }
+
+    @Test
+    void anAnswerThatIsNoOAuthErrorShouldNotDropTheScopesLearnt() {
+        OAuth2TokenManager tokens = manager(spec("clientCredentials", "read"));
+        assertEquals(200, call(tokens, "write"));
+        now = now.plusSeconds(3550);
+        serverStatus = 404;
+        assertEquals(200, call(tokens, "write"), "The token in use, still valid");
+        serverStatus = 200;
+        now = now.plusSeconds(5);
+        assertEquals(200, call(tokens, "write"));
+        assertEquals("read write", requested.getLast());
     }
 
     @Test

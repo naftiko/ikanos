@@ -162,7 +162,7 @@ public record OAuth2Login(String issuer, Registration registration, String clien
     /**
      * The command that signs a user in again with more scopes. They come from the API and the
      * command is meant to be pasted, so it holds only those made of characters no shell gives a
-     * meaning to, each quoted all the same: single quotes are literal in a POSIX shell and in
+     * meaning to and that no program takes for an option, each quoted all the same: single quotes are literal in a POSIX shell and in
      * PowerShell. The message lists every scope beside the command.
      */
     static String command(String namespace, List<String> scopes) {
@@ -174,7 +174,7 @@ public record OAuth2Login(String issuer, Registration registration, String clien
 
     /** Whether {@link #command(String, List)} names {@code scope}. */
     static boolean isSafeToPaste(String scope) {
-        return scope.matches("[A-Za-z0-9._:/+~*@=-]{1,128}");
+        return scope.matches("[A-Za-z0-9][A-Za-z0-9._:/+~*@=-]{0,127}");
     }
 
     /** The message of an adapter nobody signed in for, naming the issuer when it is declared. */

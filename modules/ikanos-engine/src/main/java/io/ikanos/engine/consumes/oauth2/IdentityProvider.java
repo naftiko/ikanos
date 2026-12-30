@@ -268,7 +268,8 @@ final class IdentityProvider {
         String error = OAuth2TokenManager.errorCode(body);
         return "invalid_grant".equals(error) ? failure.because("the login there no longer holds"
                 + " (revoked, expired, or its refresh token was rotated in an earlier run): sign in"
-                + " again with " + OAuth2Login.command(namespace), false) : failure;
+                + " again with " + OAuth2Login.command(namespace), false)
+                : failure.whateverTheScopes();
     }
 
     /** What a refused exchange means, in the terms of the ID-JAG draft §4.3.4.3. */

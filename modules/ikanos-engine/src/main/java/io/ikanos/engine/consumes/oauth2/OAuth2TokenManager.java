@@ -263,10 +263,10 @@ public final class OAuth2TokenManager {
      */
     private volatile List<String> learntScopes = List.of();
     /**
-     * Guarded by {@link #lock}: whether {@link #widen} is asking for more scopes, so that the
-     * current token, which others go on using, does not stand for the one it asks for.
+     * Guarded by {@link #lock}: the learnt scopes {@link #widen} is asking for, else {@code null}.
+     * While it is, the current token, which others go on using, does not stand for the new one.
      */
-    private boolean widening;
+    private List<String> widening;
     /** Guarded by {@link #lock}: the scopes tools declare that a {@code lazy} adapter asks for. */
     private final Set<String> scopesAwaited = new LinkedHashSet<>();
     /** Guarded by {@link #lock}: what the server said it granted when no scope was requested. */
@@ -474,9 +474,8 @@ public final class OAuth2TokenManager {
         }
         lock.lock();
         try {
-            Token held = current;
-            if (held != null && withLearnt(held.learnt()).containsAll(asked)
-                    && clock.instant().isBefore(held.expiresAt())) {
+            if (carries(asked)) {
+                Token held = current;
                 // Requested with them already: by another call since, or in vain
                 return held.value().equals(sent) ? null : unlessCancelled(held.value());
             }
@@ -495,19 +494,27 @@ public final class OAuth2TokenManager {
      */
     public void require(CallerKey key, List<String> scopes) {
         requireService(key);
-        if (scopes == null || !stepsUp() || requestedScopes().containsAll(scopes)) {
+        if (scopes == null || !stepsUp() || carries(scopes)) {
             return;
         }
         lock.lock();
         try {
             if (awaitsChallenge()) {
                 scopesAwaited.addAll(scopes);
-            } else if (!requestedScopes().containsAll(scopes)) {
+            } else if (current == null ? !requestedScopes().containsAll(scopes)
+                    : !carries(scopes)) {
                 widen(scopes);
             }
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Whether the token in use was requested with {@code scopes}, not only the next one. */
+    private boolean carries(List<String> scopes) {
+        Token held = current;
+        return held != null && withLearnt(held.learnt()).containsAll(scopes)
+                && clock.instant().isBefore(held.expiresAt());
     }
 
     /**
@@ -548,7 +555,7 @@ public final class OAuth2TokenManager {
         List<String> before = learntScopes;
         Token held = current;
         learntScopes = List.copyOf(learnt);
-        widening = true;
+        widening = learntScopes;
         try {
             return obtain(now, held == null ? refusedToken : held.value());
         } catch (TokenUnavailableException e) {
@@ -561,7 +568,7 @@ public final class OAuth2TokenManager {
             }
             return null;
         } finally {
-            widening = false;
+            widening = null;
             if (current == held) {
                 learntScopes = before;
             }
@@ -1351,7 +1358,7 @@ public final class OAuth2TokenManager {
             retryAt = Instant.MIN;
             return token.value();
         } catch (TokenRequestFailure failure) {
-            if (widening && failure.refusesScopes) {
+            if (widening != null && failure.refusesScopes) {
                 // The endpoint works, and the token in use stays: no wait before the next request
                 logger().log(Level.WARNING, "consumes '" + namespace + "': " + failure.getMessage()
                         + ", asked for scopes " + requestedScopes() + "; the adapter goes on"
@@ -1376,21 +1383,23 @@ public final class OAuth2TokenManager {
     }
 
     /**
-     * {@link #request}, and once more without the scopes learnt since the start when the server
-     * now refuses them, as when they were withdrawn: the configured ones must go on working.
+     * {@link #request}, and once more without the scopes nobody asked for now when the server
+     * refuses them: those learnt since the start, as when they were withdrawn, for the configured
+     * ones must go on working; or those another replica learnt, when {@link #widen} asks for more.
      */
     private Token requestAllowed(Instant now) throws TokenRequestFailure {
         try {
             return request(now);
         } catch (TokenRequestFailure failure) {
-            if (widening || !failure.refusesScopes || learntScopes.isEmpty()) {
+            List<String> needed = widening == null ? List.of() : widening;
+            if (!failure.refusesScopes || learntScopes.equals(needed)) {
                 throw failure;
             }
             logger().log(Level.WARNING, "consumes '" + namespace + "': " + failure.getMessage()
-                    + "; asking again without the scopes " + learntScopes + ", which were not"
-                    + " configured");
+                    + ", asked for scopes " + requestedScopes() + "; asking again with "
+                    + withLearnt(needed));
             refusedScopes.put(new LinkedHashSet<>(learntScopes), now.plus(REFUSED_SCOPES_WAIT));
-            learntScopes = List.of();
+            learntScopes = needed;
             return request(now);
         }
     }
@@ -1400,7 +1409,7 @@ public final class OAuth2TokenManager {
      * scopes. Called with {@link #lock} held.
      */
     private boolean servesCurrent(Instant now) {
-        return !widening && stillValid(now);
+        return widening == null && stillValid(now);
     }
 
     /** Called with {@link #lock} held. */
@@ -1734,7 +1743,8 @@ public final class OAuth2TokenManager {
         String error = errorCode(body);
         return new TokenRequestFailure(Level.SEVERE, who + " refused the request (HTTP "
                 + status + (error != null ? ", error " + error : "") + ")",
-                error == null || !CLIENT_REFUSED.contains(error));
+                error != null && !CLIENT_REFUSED.contains(error)
+                        && !"invalid_grant".equals(error));
     }
 
     /** The {@code error} member of an RFC 6749 error answer, when it is a plain code. */
@@ -1905,7 +1915,7 @@ public final class OAuth2TokenManager {
         private static final long serialVersionUID = 1L;
 
         private final transient Level level;
-        /** Whether the server answered and does not refuse the client: maybe the scopes, then. */
+        /** Whether an OAuth error refuses neither the client nor its grant: maybe the scopes. */
         private final boolean refusesScopes;
 
         TokenRequestFailure(Level level, String message) {
@@ -1916,6 +1926,11 @@ public final class OAuth2TokenManager {
             super(message, null, false, false);
             this.level = level;
             this.refusesScopes = refusesScopes;
+        }
+
+        /** This failure, of a request that named no scope. */
+        TokenRequestFailure whateverTheScopes() {
+            return new TokenRequestFailure(level, getMessage());
         }
 
         /** This failure with its likely cause. */
