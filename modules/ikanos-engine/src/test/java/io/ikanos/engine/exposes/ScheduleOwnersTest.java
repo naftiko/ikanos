@@ -129,6 +129,15 @@ class ScheduleOwnersTest {
         assertNotEquals(desk, owner("desk", token(null, "shared", null)));
     }
 
+    @Test
+    void aSharedOwnerShouldNameNoCreatorEvenWithAToken() {
+        AgentSchedules.Principal shared = ScheduleOwners.resolve("desk", true,
+                token(ISSUER, "gateway", "gateway-client"));
+
+        assertNull(shared.subject());
+        assertNull(shared.clientId());
+    }
+
     // ── Refused ──
 
     @Test

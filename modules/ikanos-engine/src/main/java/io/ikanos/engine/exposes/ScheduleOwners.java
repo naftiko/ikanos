@@ -94,15 +94,15 @@ public final class ScheduleOwners {
             throw new AgentSchedules.RefusedException("Schedules need a caller: this request"
                     + " carries no credential");
         }
-        Map<String, Object> claims = caller.claims();
-        String subject = claims == null ? null : text(claims.get(SUBJECT));
-        String clientId = claims == null ? null : text(claims.get(CLIENT));
         if (sharedOwner) {
-            return new AgentSchedules.Principal(key(ADAPTER, namespace, SHARED), subject,
-                    clientId);
+            // A token here may be the gateway's own: it names no creator a flow could act for
+            return new AgentSchedules.Principal(key(ADAPTER, namespace, SHARED), null, null);
         }
+        Map<String, Object> claims = caller.claims();
         if (claims != null) {
             String issuer = text(claims.get("iss"));
+            String subject = text(claims.get(SUBJECT));
+            String clientId = text(claims.get(CLIENT));
             if (subject != null) {
                 return new AgentSchedules.Principal(issuer != null
                         ? key(ISSUER, issuer, SUBJECT, subject)
