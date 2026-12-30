@@ -225,10 +225,14 @@ class AuthorizationCodeFlowTest {
     @Test
     void flowShouldRefuseAServerThatDoesNotListS256() {
         for (List<String> challenges : List.of(List.<String>of(), List.of("plain"))) {
+            AuthorizationServer server = server(true, challenges, List.of());
             assertThrows(SignInException.class, () -> AuthorizationCodeFlow.requirePkce(
-                    server(true, challenges, List.of())));
+                    new SignInTarget(server, null, List.of())));
+            // An OpenID provider often leaves the list out
+            AuthorizationCodeFlow.requirePkce(SignInTarget.identity(server));
         }
-        AuthorizationCodeFlow.requirePkce(AuthorizationServer.declared(ISSUER, "a", "t"));
+        AuthorizationCodeFlow.requirePkce(new SignInTarget(
+                AuthorizationServer.declared(ISSUER, "a", "t"), null, List.of()));
     }
 
     @Test

@@ -221,7 +221,7 @@ public class AuthLoginCommand implements Callable<Integer> {
                     ? McpClientAdapter.signInTarget(mcp, bindings, http)
                     : SignInTarget.declared(name, oauth2, bindings, null);
             // Before a client is registered for nothing
-            AuthorizationCodeFlow.requirePkce(target.server());
+            AuthorizationCodeFlow.requirePkce(target);
             OAuth2Login previous = previous(oauth2, bindings);
             List<String> scopes = AuthorizationCodeFlow.scopes(oauth2, target,
                     moreScopes(adapter, target, previous));

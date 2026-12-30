@@ -24,6 +24,7 @@ final class ServerText {
 
     private static final int MAX_LISTED = 10;
     private static final int MAX_NAME = 64;
+    private static final int MAX_LINE = 1000;
 
     private ServerText() {
     }
@@ -41,8 +42,10 @@ final class ServerText {
                 .collect(Collectors.joining(", ", "[", names.size() > MAX_LISTED ? ", ...]" : "]"));
     }
 
-    /** On one line and without control characters, for a message that quotes such a text. */
+    /** On one line, bounded and without control characters, for a message that quotes such a text. */
     static String line(String message) {
-        return message.replaceAll("[\\p{Cc}\\p{Cf}\\u2028\\u2029]", "?");
+        String text = message.length() <= MAX_LINE ? message
+                : message.substring(0, MAX_LINE) + "...";
+        return text.replaceAll("[\\p{Cc}\\p{Cf}\\u2028\\u2029]", "?");
     }
 }

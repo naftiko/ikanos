@@ -142,7 +142,7 @@ public final class OAuth2Retry {
             boolean rejected) {
         try {
             if (request.getChallengeResponse() == null) {
-                return tokens.token(CallerKey.SERVICE);
+                return tokens.tokenAfterChallenge();
             }
             String refused = request.getChallengeResponse().getRawValue();
             return rejected ? tokens.renew(CallerKey.SERVICE, refused)

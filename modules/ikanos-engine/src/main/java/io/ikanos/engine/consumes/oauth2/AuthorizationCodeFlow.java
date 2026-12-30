@@ -87,7 +87,7 @@ public final class AuthorizationCodeFlow {
     AuthorizationCodeFlow(String namespace, ConsumedOAuth2AuthenticationSpec spec,
             Map<String, Object> bindings, SignInTarget target, SignInClient client,
             String redirectUri, List<String> scopes, Clock clock) {
-        requirePkce(target.server());
+        requirePkce(target);
         this.namespace = namespace;
         this.spec = spec;
         this.bindings = bindings;
@@ -99,12 +99,15 @@ public final class AuthorizationCodeFlow {
     }
 
     /**
-     * Refuses a server whose metadata does not list PKCE with S256.
+     * Refuses a server whose metadata does not list PKCE with S256, as MCP clients must. Not an
+     * identity provider, which that rule is not for: OpenID Connect metadata often leaves the list
+     * out. PKCE is sent to it all the same, and its ID token must carry our {@code nonce}.
      *
      * @throws SignInException naming the server
      */
-    public static void requirePkce(AuthorizationServer server) {
-        if (server.discovered() && !server.codeChallengeMethods().contains("S256")) {
+    public static void requirePkce(SignInTarget target) {
+        AuthorizationServer server = target.server();
+        if (!target.identity() && server.discovered() && !server.codeChallengeMethods().contains("S256")) {
             throw new SignInException("authorization server " + server.issuer() + " does not say"
                     + " it supports PKCE with S256 (code_challenge_methods_supported), without"
                     + " which a stolen code could be used: not signing in");

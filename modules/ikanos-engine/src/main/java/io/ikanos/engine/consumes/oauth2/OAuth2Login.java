@@ -160,19 +160,21 @@ public record OAuth2Login(String issuer, Registration registration, String clien
     }
 
     /**
-     * The command that signs a user in again with more scopes. They come from the API, so each is
-     * quoted for a paste in a POSIX shell or in PowerShell: between single quotes, both take every
-     * character of a scope token as it is, but the single quote. A scope that holds one, or is no
-     * scope token, is left out: the message lists them all beside the command.
+     * The command that signs a user in again with more scopes. They come from the API and the
+     * command is meant to be pasted, so it holds only those made of characters no shell gives a
+     * meaning to, each quoted all the same: single quotes are literal in a POSIX shell and in
+     * PowerShell. The message lists every scope beside the command.
      */
     static String command(String namespace, List<String> scopes) {
         StringBuilder command = new StringBuilder(command(namespace));
-        for (String scope : scopes) {
-            if (BearerChallenge.isScope(scope) && scope.indexOf('\'') < 0) {
-                command.append(" '--scope=").append(scope).append('\'');
-            }
-        }
+        scopes.stream().filter(OAuth2Login::isSafeToPaste).forEach(scope ->
+                command.append(" '--scope=").append(scope).append('\''));
         return command.toString();
+    }
+
+    /** Whether {@link #command(String, List)} names {@code scope}. */
+    static boolean isSafeToPaste(String scope) {
+        return scope.matches("[A-Za-z0-9._:/+~*@=-]{1,128}");
     }
 
     /** The message of an adapter nobody signed in for, naming the issuer when it is declared. */

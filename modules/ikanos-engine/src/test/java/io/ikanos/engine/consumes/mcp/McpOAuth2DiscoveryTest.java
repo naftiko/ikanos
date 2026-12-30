@@ -181,6 +181,11 @@ class McpOAuth2DiscoveryTest {
 
     /** An adapter whose {@code oauth2} authentication adds {@code grant} and its credentials. */
     private static McpClientAdapter adapter(Upstream upstream, String grant) throws Exception {
+        return adapter(upstream, grant, "verify");
+    }
+
+    private static McpClientAdapter adapter(Upstream upstream, String grant, String discovery)
+            throws Exception {
         McpClientSpec spec = (McpClientSpec) IkanosMappers.yaml().readValue("""
                 type: mcp
                 namespace: billing
@@ -190,12 +195,12 @@ class McpOAuth2DiscoveryTest {
                   issuer: "%s"
                   clientId: billing-client
                 %s
-                discovery: verify
+                discovery: "%s"
                 tools:
                   get-invoice:
                     description: Retrieve one invoice
                     hints: { readOnly: true }
-                """.formatted(MCP, ISSUER, grant.stripTrailing()), ClientSpec.class);
+                """.formatted(MCP, ISSUER, grant.stripTrailing(), discovery), ClientSpec.class);
         return new McpClientAdapter(null, spec, upstream);
     }
 
@@ -268,6 +273,44 @@ class McpOAuth2DiscoveryTest {
         assertEquals("crm.read", upstream.tokenRequests.getFirst().getFirstValue("scope"));
         adapter.prepare("get-invoice", Map.of()).invoke();
         assertEquals(List.of("tok-1", "tok-1"), upstream.mcpAuthorizations);
+        assertEquals(1, upstream.tokenRequests.size());
+    }
+
+    @Test
+    void theToolThatMeetsTheChallengeShouldGetItsScopesInTheFirstToken() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream, """
+                  grant: clientCredentials
+                  clientSecret: billing-secret
+                  scopes: [crm.read]
+                  lazy: true
+                """, "off");
+        adapter.getMcpClientSpec().getTools().get("get-invoice").setScopes(List.of("crm.write"));
+        adapter.start();
+        assertEquals(0, upstream.tokenRequests.size());
+
+        // The probe of the tool's schema meets the challenge before the call: either way, once
+        adapter.prepare("get-invoice", Map.of()).invoke();
+        assertEquals("crm.read crm.write",
+                upstream.tokenRequests.getFirst().getFirstValue("scope"));
+        assertEquals(1, upstream.tokenRequests.size());
+    }
+
+    @Test
+    void aWrongChallengeShouldNotOutliveTheAttemptItFailed() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream, """
+                  grant: clientCredentials
+                  clientSecret: billing-secret
+                  lazy: true
+                """, "off");
+        adapter.start();
+        upstream.metadataUrl = "https://mcp.example.com/nothing-here";
+        assertThrows(TokenUnavailableException.class,
+                () -> adapter.prepare("get-invoice", Map.of()).invoke());
+        upstream.metadataUrl = PRM;
+        Thread.sleep(1_100);
+        adapter.prepare("get-invoice", Map.of()).invoke();
         assertEquals(1, upstream.tokenRequests.size());
     }
 

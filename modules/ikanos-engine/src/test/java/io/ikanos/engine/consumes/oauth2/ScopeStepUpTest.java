@@ -16,6 +16,7 @@ package io.ikanos.engine.consumes.oauth2;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayInputStream;
 import java.time.Clock;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -86,6 +88,9 @@ class ScopeStepUpTest {
     /** The {@code scope} member of the answer, as JSON, or {@code null}. */
     private volatile String granted;
 
+    /** Runs before each answer. */
+    private volatile Runnable slow = () -> { };
+
     /** Issues {@code tok<n>:<scopes>}, so the API reads the scopes from the token. */
     private final Restlet server = new Restlet() {
         @Override
@@ -97,6 +102,7 @@ class ScopeStepUpTest {
                 throw new IllegalStateException(e);
             }
             requested.add(String.valueOf(scope));
+            slow.run();
             if (serverStatus != 200) {
                 response.setStatus(Status.valueOf(serverStatus));
                 return;
@@ -255,6 +261,56 @@ class ScopeStepUpTest {
     }
 
     @Test
+    void scopesGivenByDefaultShouldBeKeptWhateverIsCalledFirst() {
+        granted = "basic";
+        OAuth2TokenManager tokens = manager(spec("clientCredentials"));
+        tokens.require(CallerKey.SERVICE, List.of("write"));
+        assertEquals(200, call(tokens, "write,basic"));
+        assertEquals(List.of("null", "basic write"), requested);
+    }
+
+    @Test
+    void scopesWithdrawnLaterShouldNotStopTheConfiguredOnes() {
+        OAuth2TokenManager tokens = manager(spec("clientCredentials", "read"));
+        assertEquals(200, call(tokens, "write"));
+        refused = Set.of("write");
+        now = now.plus(Duration.ofHours(2));
+
+        assertEquals(200, call(tokens, "read"));
+        assertEquals(List.of("read", "read write", "read write", "read"), requested);
+        assertEquals(403, call(tokens, "write"));
+        assertEquals(4, requested.size(), "Not asked for again for a while");
+    }
+
+    @Test
+    void otherCallsShouldGoOnWithTheCurrentTokenDuringAStepUp() throws Exception {
+        OAuth2TokenManager tokens = manager(spec("clientCredentials", "read"));
+        tokens.token(CallerKey.SERVICE);
+        CountDownLatch asked = new CountDownLatch(1);
+        CountDownLatch answer = new CountDownLatch(1);
+        slow = () -> {
+            asked.countDown();
+            try {
+                answer.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> stepping = pool.submit(() -> call(tokens, "write"));
+            assertTrue(asked.await(10, TimeUnit.SECONDS));
+            assertEquals("tok1:read", assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> tokens.token(CallerKey.SERVICE)));
+            answer.countDown();
+            assertEquals(200, stepping.get(10, TimeUnit.SECONDS));
+        } finally {
+            answer.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void aStreamedBodyShouldNotBeSentAgain() {
         OAuth2TokenManager tokens = manager(spec("clientCredentials", "read"));
         Request request = new Request(Method.POST, "https://api.example.com/write");
@@ -353,9 +409,9 @@ class ScopeStepUpTest {
         List<String> hostile = BearerChallenge.scopes(
                 "$(calc) `calc` ;calc |calc &calc --new-client -n a'b a\"b a\\b \u001b[2J ok:x");
         String command = OAuth2Login.command("crm", hostile);
-        assertEquals("ikanos auth login <capability file> --namespace crm '--scope=$(calc)'"
-                + " '--scope=`calc`' '--scope=;calc' '--scope=|calc' '--scope=&calc'"
-                + " '--scope=--new-client' '--scope=-n' '--scope=ok:x'", command);
+        assertEquals("ikanos auth login <capability file> --namespace crm '--scope=--new-client'"
+                + " '--scope=-n' '--scope=ok:x'", command);
+        assertTrue(hostile.contains("$(calc)"), "Listed in the message, not in the command");
     }
 
     @Test
@@ -388,6 +444,28 @@ class ScopeStepUpTest {
             now = now.plus(Duration.ofHours(2));
             assertEquals(200, call(two, "write"));
             assertEquals("read write", requested.getLast());
+        }
+    }
+
+    @Test
+    void replicasThatLearnDifferentScopesShouldEndWithOneToken() {
+        try (Stores stores = MemoryStoreProvider.openStores(clock)) {
+            SecretKey key = McpRequestState.randomKey();
+            OAuth2TokenManager one = manager(spec("clientCredentials", "read"))
+                    .keepIn(ClientState.over(stores.clients(), "crm", key, "one"));
+            OAuth2TokenManager two = manager(spec("clientCredentials", "read"))
+                    .keepIn(ClientState.over(stores.clients(), "crm", key, "two"));
+            assertEquals(200, call(two, "read"));
+            assertEquals(200, call(one, "write"));
+            assertEquals(200, call(two, "admin"));
+            assertEquals(Set.of("read", "write", "admin"),
+                    Set.of(requested.getLast().split(" ")));
+            int before = requested.size();
+            // In the refresh margin: the store still holds the token
+            now = now.plusSeconds(3550);
+            assertEquals(200, call(one, "write,admin"));
+            assertEquals(200, call(two, "write,admin"));
+            assertEquals(before + 1, requested.size(), "One renewal for both");
         }
     }
 }
