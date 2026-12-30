@@ -55,6 +55,7 @@ import io.ikanos.durable.store.StoreFeature;
 import io.ikanos.durable.store.StoredSchedule;
 import io.ikanos.durable.store.Stores;
 import io.ikanos.durable.store.jdbc.H2StoreProvider;
+import io.ikanos.engine.exposes.ScheduleOwners;
 import io.ikanos.engine.events.AgentSchedules.Principal;
 import io.ikanos.engine.events.AgentSchedules.RefusedException;
 import io.ikanos.engine.execution.JsonPayloadCodec;
@@ -1007,6 +1008,52 @@ class AgentSchedulesTest {
         assertTrue(audit.get(2).startsWith("schedule.cancelled id=" + id)
                 && audit.get(2).endsWith("by=owner"), audit.get(2));
         assertTrue(audit.stream().noneMatch(line -> line.contains("Q-SECRET-42")));
+    }
+
+    @Test
+    void aRunAnAuditLineAndTheListsShouldTellApartTheSameSubjectOfTwoIssuersAndAGateway() {
+        List<Principal> alices = List.of(alice("https://idp.example"),
+                alice("https://partner.example"), ScheduleOwners.resolve(
+                        "gateway", false, new ScheduleOwners.Caller(
+                                false, null, "alice")));
+        for (Principal alice : alices) {
+            create(alice, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
+            clock.plus(Duration.ofSeconds(1));
+        }
+        ArrayNode operators = replica.schedules.operatorView();
+        ArrayNode administrators = replica.schedules.list(BOB, Set.of(FLOW), true);
+        String extra = create(alices.get(0), "Q-2", "{\"at\": \"2026-12-24T12:00:00Z\"}");
+        assertTrue(replica.schedules.cancel(extra, alices.get(1), Set.of(FLOW), true));
+        assertTrue(audit.getLast().endsWith("administrator=alice administratorClientId=null"
+                + " administratorIssuer=https://partner.example"), audit.getLast());
+        clock.plus(Duration.ofHours(2));
+        replica.schedules.fireDue();
+
+        assertEquals(3, replica.started.size());
+        Set<String> origins = Set.of("https://idp.example|", "https://partner.example|",
+                "|gateway");
+        assertEquals(origins, origins(replica.started.stream()
+                .map(event -> event.data().path("principal")).toList()));
+        assertEquals(origins, origins(operators.valueStream().toList()));
+        assertEquals(origins, origins(administrators.valueStream().toList()));
+        assertTrue(audit.get(1).contains(
+                " subject=alice clientId=null issuer=https://partner.example form=at"),
+                audit.get(1));
+        assertTrue(audit.get(2).contains(" subject=alice clientId=null adapter=gateway form=at"),
+                audit.get(2));
+    }
+
+    private static Principal alice(String issuer) {
+        return ScheduleOwners.resolve("sales-agent", false,
+                new ScheduleOwners.Caller(false,
+                        Map.of("iss", issuer, "sub", "alice"), null));
+    }
+
+    private static Set<String> origins(List<JsonNode> creators) {
+        creators.forEach(creator -> assertEquals("alice", creator.path("subject").asString()));
+        return creators.stream().map(creator -> creator.path("issuer").asString("") + "|"
+                + creator.path("adapter").asString("")).collect(
+                        java.util.stream.Collectors.toSet());
     }
 
     @Test

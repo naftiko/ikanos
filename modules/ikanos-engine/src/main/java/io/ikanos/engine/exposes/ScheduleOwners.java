@@ -16,7 +16,10 @@ package io.ikanos.engine.exposes;
 import java.util.Map;
 import io.ikanos.engine.events.AgentSchedules;
 import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.json.JsonWriteFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectWriter;
 
 /**
@@ -57,7 +60,8 @@ public final class ScheduleOwners {
     private static final String FORWARDED = "forwarded";
     private static final String SHARED = "shared";
 
-    private static final ObjectWriter ASCII = IkanosMappers.json().writer()
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+    private static final ObjectWriter ASCII = MAPPER.writer()
             .with(JsonWriteFeature.ESCAPE_NON_ASCII);
 
     private ScheduleOwners() {
@@ -119,6 +123,35 @@ public final class ScheduleOwners {
         }
         throw new AgentSchedules.RefusedException("Schedules need a caller: nothing in this"
                 + " request says who is calling");
+    }
+
+    /**
+     * Where an owner comes from, which tells apart two callers with the same subject.
+     *
+     * @param issuer the issuer that named the caller, or {@code null} when it is not known
+     * @param adapter the namespace of the adapter the owner belongs to, or {@code null} for an
+     *        owner that spans adapters
+     */
+    public record Origin(String issuer, String adapter) {
+    }
+
+    /** The origin of an owner {@link #resolve} made; both parts are {@code null} for another. */
+    public static Origin originOf(String owner) {
+        JsonNode parts;
+        try {
+            parts = MAPPER.readTree(owner);
+        } catch (JacksonException e) {
+            return new Origin(null, null);
+        }
+        if (parts.isArray() && ISSUER.equals(parts.path(0).asString(null))) {
+            return new Origin(parts.path(1).asString(null), null);
+        }
+        if (parts.isArray() && ADAPTER.equals(parts.path(0).asString(null))) {
+            // Only a token's subject and client come with the issuer, which may be null
+            return new Origin(parts.size() == 5 && parts.get(3).isString()
+                    ? parts.get(3).asString() : null, parts.path(1).asString(null));
+        }
+        return new Origin(null, null);
     }
 
     private static String text(Object claim) {

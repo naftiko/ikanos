@@ -5858,7 +5858,7 @@
             "type": "string",
             "pattern": "^[$]"
           },
-          "description": "Binds inputs of the flow to JSONPaths over the envelope of a firing, such as `scheduleId: \"$.data.scheduleId\"` or `owner: \"$.data.principal.subject\"`. The envelope's `data` carries `scheduleId`, `scheduledAt`, `previousScheduledAt`, `missed`, `manual` and `principal` (`subject`, `clientId`). An input bound here is set by the engine at each run: it is left out of the create tool's input schema, and a caller cannot give it."
+          "description": "Binds inputs of the flow to JSONPaths over the envelope of a firing, such as `scheduleId: \"$.data.scheduleId\"` or `owner: \"$.data.principal.subject\"`. The envelope's `data` carries `scheduleId`, `scheduledAt`, `previousScheduledAt`, `missed`, `manual` and `principal`: the `subject` and `clientId` of who created the schedule, the `issuer` that named them when it is known, and the `adapter` (its namespace) when the caller is known on one adapter only. A `subject` is unique within its issuer, or within its adapter when there is none: when a flow is scheduled through adapters with different issuers or behind a gateway, bind `issuer` and `adapter` beside `subject` before you act for that person. An input bound here is set by the engine at each run: it is left out of the create tool's input schema, and a caller cannot give it."
         }
       },
       "required": [

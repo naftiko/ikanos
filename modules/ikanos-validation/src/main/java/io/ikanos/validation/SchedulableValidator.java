@@ -301,7 +301,9 @@ public final class SchedulableValidator {
                     + " but " + reading + " reads the caller's token (auth.claims). A scheduled"
                     + " run calls upstream with the consumed adapter's own credentials: bind"
                     + " who created the schedule with schedulable.with"
-                    + " ($.data.principal.subject) instead.");
+                    + " ($.data.principal.subject, with $.data.principal.issuer and"
+                    + " $.data.principal.adapter to tell apart the same subject of two issuers"
+                    + " or adapters) instead.");
         }
     }
 

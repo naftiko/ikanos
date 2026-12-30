@@ -3374,7 +3374,9 @@ rules:
       (`auth.claims`), in its steps, in a flow it calls or in a consumed
       operation it reaches, could not run, nor could one that asks the
       caller (`elicit`, `sample`, `roots`). Bind who created the schedule
-      with `schedulable.with` (`$.data.principal.subject`) instead.
+      with `schedulable.with` (`$.data.principal.subject`, with
+      `$.data.principal.issuer` and `$.data.principal.adapter` to tell apart
+      the same subject of two issuers or adapters) instead.
     severity: error
     recommended: true
     given: "$"

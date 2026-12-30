@@ -1403,7 +1403,9 @@ function checkSchedulable(document, check, results) {
           message: "Flow '" + name + "' is schedulable, and a scheduled run has no caller, but "
             + reading + " reads the caller's token (auth.claims). A scheduled run calls upstream "
             + "with the consumed adapter's own credentials: bind who created the schedule with "
-            + "schedulable.with ($.data.principal.subject) instead.",
+            + "schedulable.with ($.data.principal.subject, with $.data.principal.issuer and "
+            + "$.data.principal.adapter to tell apart the same subject of two issuers or "
+            + "adapters) instead.",
           path: path.concat("schedulable"),
         });
       }

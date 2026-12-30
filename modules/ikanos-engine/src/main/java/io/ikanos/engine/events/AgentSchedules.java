@@ -37,6 +37,7 @@ import io.ikanos.durable.store.PayloadCodec;
 import io.ikanos.durable.store.ScheduleStore;
 import io.ikanos.durable.store.StoredSchedule;
 import io.ikanos.engine.exposes.IdentityValues;
+import io.ikanos.engine.exposes.ScheduleOwners;
 import io.ikanos.engine.observability.EngineMetrics;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.util.IkanosMappers;
@@ -550,8 +551,7 @@ public final class AgentSchedules {
             }
             if (all) {
                 view.put("own", own);
-                putIfPresent(view, "subject", schedule.subject());
-                putIfPresent(view, "clientId", schedule.clientId());
+                putCreator(view, schedule);
             }
             list.add(view);
         }
@@ -583,7 +583,8 @@ public final class AgentSchedules {
         }
         audit("cancelled", schedule, own ? "by=owner"
                 : "by=administrator administrator=" + principal.subject()
-                        + " administratorClientId=" + principal.clientId());
+                        + " administratorClientId=" + principal.clientId()
+                        + origin(principal.owner(), "administratorIssuer", "administratorAdapter"));
         return true;
     }
 
@@ -617,6 +618,18 @@ public final class AgentSchedules {
         return view;
     }
 
+    /**
+     * Who created a schedule. A subject is unique within its issuer only, and an identity a
+     * gateway forwarded within its adapter only, so both are given when they are known.
+     */
+    private static void putCreator(ObjectNode node, StoredSchedule schedule) {
+        ScheduleOwners.Origin origin = ScheduleOwners.originOf(schedule.owner());
+        putIfPresent(node, "subject", schedule.subject());
+        putIfPresent(node, "clientId", schedule.clientId());
+        putIfPresent(node, "issuer", origin.issuer());
+        putIfPresent(node, "adapter", origin.adapter());
+    }
+
     private static void putIfPresent(ObjectNode node, String field, String value) {
         if (value != null) {
             node.put(field, value);
@@ -631,8 +644,7 @@ public final class AgentSchedules {
         for (StoredSchedule schedule : store.list(targets.keySet(), MAX_LISTED)) {
             ObjectNode view = view(schedule);
             view.put("kind", "agent");
-            putIfPresent(view, "subject", schedule.subject());
-            putIfPresent(view, "clientId", schedule.clientId());
+            putCreator(view, schedule);
             list.add(view);
         }
         return list;
@@ -830,9 +842,7 @@ public final class AgentSchedules {
         }
         data.put("missed", missed);
         data.put("manual", false);
-        ObjectNode principal = data.putObject("principal");
-        putIfPresent(principal, "subject", schedule.subject());
-        putIfPresent(principal, "clientId", schedule.clientId());
+        putCreator(data.putObject("principal"), schedule);
         EventEnvelope event = new EventEnvelope(eventId(schedule, scheduledAt),
                 FlowTrigger.scheduleName(schedule.flow()), now, data, Map.of());
         try {
@@ -896,7 +906,17 @@ public final class AgentSchedules {
     private static void audit(String what, StoredSchedule schedule, String detail) {
         AUDIT.log(Level.INFO, () -> "schedule." + what + " id=" + schedule.id() + " flow="
                 + schedule.flow() + " subject=" + schedule.subject() + " clientId="
-                + schedule.clientId() + " " + detail);
+                + schedule.clientId()
+                + origin(schedule.owner(), "issuer", "adapter") + " " + detail);
+    }
+
+    /** The issuer and the adapter of an owner, each when it is known, for an audit line. */
+    private static String origin(String owner, String issuerKey, String adapterKey) {
+        ScheduleOwners.Origin origin = ScheduleOwners.originOf(owner);
+        String issuer = IdentityValues.strict(origin.issuer());
+        return (issuer == null ? "" : " " + issuerKey + "=" + issuer)
+                + (origin.adapter() == null ? ""
+                        : " " + adapterKey + "=" + origin.adapter());
     }
 
     private static EngineMetrics metrics() {

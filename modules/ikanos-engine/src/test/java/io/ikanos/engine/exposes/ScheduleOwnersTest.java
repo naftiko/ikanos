@@ -193,6 +193,23 @@ class ScheduleOwnersTest {
     // ── What is recorded beside the owner ──
 
     @Test
+    void theOriginShouldTellApartTheSameSubjectOfTwoIssuersOrAdapters() {
+        assertEquals(new ScheduleOwners.Origin(ISSUER, null),
+                ScheduleOwners.originOf(owner("desk", token(ISSUER, "alice", null))));
+        assertEquals(new ScheduleOwners.Origin(null, "desk"),
+                ScheduleOwners.originOf(owner("desk", token(null, "alice", null))));
+        assertEquals(new ScheduleOwners.Origin(ISSUER, "desk"),
+                ScheduleOwners.originOf(owner("desk", token(ISSUER, null, "batch"))));
+        assertEquals(new ScheduleOwners.Origin(null, "desk"),
+                ScheduleOwners.originOf(owner("desk", forwarded("alice"))));
+        assertEquals(new ScheduleOwners.Origin(null, "desk"), ScheduleOwners.originOf(
+                ScheduleOwners.resolve("desk", true, new Caller(false, null, null)).owner()));
+        for (String other : List.of("owner", "[]", "[\"desk\",\"sub\",\"a\",\"b\"]", "")) {
+            assertEquals(new ScheduleOwners.Origin(null, null), ScheduleOwners.originOf(other));
+        }
+    }
+
+    @Test
     void thePrincipalShouldCarryTheSubjectAndTheClientForAudit() {
         AgentSchedules.Principal user = ScheduleOwners.resolve("desk", false,
                 token(ISSUER, "alice", "web"));
