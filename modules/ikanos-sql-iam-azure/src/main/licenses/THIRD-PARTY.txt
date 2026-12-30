@@ -1,0 +1,14 @@
+The -all jar of ikanos-sql-iam-azure includes these libraries.
+
+Azure SDK for Java (azure-core, azure-core-http-jdk-httpclient, azure-identity, azure-json,
+azure-xml)
+  MIT: META-INF/licenses/azure-sdk/LICENSE
+  Notices: META-INF/licenses/azure-sdk/NOTICE
+Microsoft Authentication Library for Java (msal4j)
+  MIT: META-INF/licenses/msal4j/LICENSE
+Jackson core, a part of which is inside azure-json
+  Apache License 2.0: META-INF/licenses/Apache-2.0.txt
+  Notice: META-INF/licenses/jackson-core/NOTICE
+Aalto XML, a part of which is inside azure-xml
+  Apache License 2.0: META-INF/licenses/Apache-2.0.txt
+  Stax2 API: META-INF/licenses/stax2-api/LICENSE

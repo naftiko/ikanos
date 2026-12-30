@@ -113,6 +113,22 @@
                             <transformers>
                                 <transformer
                                     implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
+                                <!-- The licenses of the libraries that carry none in their jar -->
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/THIRD-PARTY.txt</resource>
+                                    <file>${project.basedir}/src/main/licenses/THIRD-PARTY.txt</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/reactive-streams/LICENSE</resource>
+                                    <file>${project.basedir}/src/main/licenses/reactive-streams/LICENSE</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/eventstream/NOTICE</resource>
+                                    <file>${project.basedir}/src/main/licenses/eventstream/NOTICE</file>
+                                </transformer>
                             </transformers>
                             <artifactSet>
                                 <includes>

@@ -83,6 +83,32 @@
                             <transformers>
                                 <transformer
                                     implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
+                                <!-- The licenses of the libraries that carry none in their jar -->
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/THIRD-PARTY.txt</resource>
+                                    <file>${project.basedir}/src/main/licenses/THIRD-PARTY.txt</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/google-auth-library/LICENSE</resource>
+                                    <file>${project.basedir}/src/main/licenses/google-auth-library/LICENSE</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/api-common/LICENSE</resource>
+                                    <file>${project.basedir}/src/main/licenses/api-common/LICENSE</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/Apache-2.0.txt</resource>
+                                    <file>${project.basedir}/src/main/licenses/Apache-2.0.txt</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/grpc/NOTICE</resource>
+                                    <file>${project.basedir}/src/main/licenses/grpc/NOTICE</file>
+                                </transformer>
                             </transformers>
                             <relocations>
                                 <relocation>

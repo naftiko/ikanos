@@ -92,6 +92,42 @@
                             <transformers>
                                 <transformer
                                     implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
+                                <!-- The licenses of the libraries that carry none in their jar -->
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/THIRD-PARTY.txt</resource>
+                                    <file>${project.basedir}/src/main/licenses/THIRD-PARTY.txt</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/azure-sdk/LICENSE</resource>
+                                    <file>${project.basedir}/src/main/licenses/azure-sdk/LICENSE</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/azure-sdk/NOTICE</resource>
+                                    <file>${project.basedir}/src/main/licenses/azure-sdk/NOTICE</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/msal4j/LICENSE</resource>
+                                    <file>${project.basedir}/src/main/licenses/msal4j/LICENSE</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/Apache-2.0.txt</resource>
+                                    <file>${project.basedir}/src/main/licenses/Apache-2.0.txt</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/jackson-core/NOTICE</resource>
+                                    <file>${project.basedir}/src/main/licenses/jackson-core/NOTICE</file>
+                                </transformer>
+                                <transformer
+                                    implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/licenses/stax2-api/LICENSE</resource>
+                                    <file>${project.basedir}/src/main/licenses/stax2-api/LICENSE</file>
+                                </transformer>
                             </transformers>
                             <artifactSet>
                                 <includes>

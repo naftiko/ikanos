@@ -1,0 +1,15 @@
+The -all jar of ikanos-sql-iam-gcp includes these libraries.
+
+Google Auth Library for Java (google-auth-library-credentials, google-auth-library-oauth2-http)
+  BSD 3-Clause: META-INF/licenses/google-auth-library/LICENSE
+Google API Common (api-common)
+  BSD 3-Clause: META-INF/licenses/api-common/LICENSE
+Google HTTP Client Library for Java (google-http-client, google-http-client-gson)
+  Apache License 2.0: META-INF/licenses/Apache-2.0.txt
+Gson (gson), relocated
+  Apache License 2.0: META-INF/licenses/Apache-2.0.txt
+OpenCensus (opencensus-api, opencensus-contrib-http-util), relocated
+  Apache License 2.0: META-INF/licenses/Apache-2.0.txt
+gRPC (grpc-api, grpc-context), relocated
+  Apache License 2.0: META-INF/licenses/Apache-2.0.txt
+  Notice: META-INF/licenses/grpc/NOTICE
