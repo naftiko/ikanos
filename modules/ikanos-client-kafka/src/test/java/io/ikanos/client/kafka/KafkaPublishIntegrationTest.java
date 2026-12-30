@@ -46,7 +46,7 @@ class KafkaPublishIntegrationTest {
 
     private static KafkaClusterTestKit cluster;
 
-    /** Accepts any password, or none. */
+    /** Accepts any password, except that of the user {@code late} until {@link #accepting}. */
     public static class Credentials implements AuthenticateCallbackHandler {
 
         @Override

@@ -101,7 +101,7 @@ class KafkaPublishTest {
                 """ + fields.indent(4));
     }
 
-    /** An operation with the given fields, one object input, {@code order}, and one binding. */
+    /** An operation with the given fields, an object input, {@code order}, and bindings. */
     private KafkaClientAdapter withObject(String fields) {
         return new KafkaClientAdapter(null, spec("""
                 type: kafka
