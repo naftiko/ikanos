@@ -47,6 +47,12 @@ public class ConsumedAuthenticationDeserializer extends ValueDeserializer<Authen
                     + " authentication of type oauth2, not " + (type == null ? "this one"
                             : type.asString()));
         }
+        if (node.has("propagation") || node.has("tokenExchange")) {
+            // Ignored as unknown fields, they would send one credential for every caller (#1631)
+            return ctx.reportInputMismatch(AuthenticationSpec.class, "propagation and"
+                    + " tokenExchange are for a consumed authentication of type oauth2, not "
+                    + (type == null ? "this one" : type.asString()));
+        }
         return ctx.readTreeAsValue(node, AuthenticationSpec.class);
     }
 

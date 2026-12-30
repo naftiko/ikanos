@@ -6024,7 +6024,7 @@
     },
     "ConsumedOAuth2": {
       "type": "object",
-      "description": "OAuth 2.0 client authentication for a consumed HTTP, MCP, gRPC, GraphQL or Smithy adapter. The engine requests an access token from the authorization server's token endpoint, sends it as `Authorization: Bearer` on every request, shares it between concurrent calls, and renews it before it expires. One token per adapter: it never depends on who is calling. Not the exposed `oauth2`, which validates the tokens callers send. Secrets come from `binds` only. Tokens are kept in memory under durability `none`; in a durable mode they are kept, sealed, in the durability store: under `local` or `distributed` a restarted engine reuses them (under `distributed` another replica too, and one replica at a time renews them), while the `memory` store ends with the process, so a restart fetches new ones. The rules that tie fields together (what each `clientAuthentication` method needs, the `refreshToken` grant, the reserved `tokenRequestParameters`, `tokenEndpoint` outside `ConsumesMcp`) are Polychro rules, checked by `ikanos validate`.",
+      "description": "OAuth 2.0 client authentication for a consumed HTTP, MCP, gRPC, GraphQL or Smithy adapter. The engine requests an access token from the authorization server's token endpoint, sends it as `Authorization: Bearer` on every request, shares it between concurrent calls, and renews it before it expires. One token per adapter, whoever is calling, unless `propagation: exchange` trades each caller's own token for one of the API. Not the exposed `oauth2`, which validates the tokens callers send. Secrets come from `binds` only. Tokens are kept in memory under durability `none`; in a durable mode they are kept, sealed, in the durability store: under `local` or `distributed` a restarted engine reuses them (under `distributed` another replica too, and one replica at a time renews them), while the `memory` store ends with the process, so a restart fetches new ones. The rules that tie fields together (what each `clientAuthentication` method needs, the `refreshToken` grant, the reserved `tokenRequestParameters`, `tokenEndpoint` outside `ConsumesMcp`) are Polychro rules, checked by `ikanos validate`.",
       "properties": {
         "type": {
           "type": "string",
@@ -6038,7 +6038,7 @@
             "authorizationCode",
             "jwtBearer"
           ],
-          "description": "How the token is obtained: `clientCredentials` (OAuth 2.0 client credentials grant, the adapter's own identity), `refreshToken` (refresh token grant, starting from a refresh token obtained beforehand through a user's consent) or `authorizationCode` (a user signs in once with `ikanos auth login`, with PKCE; the engine then refreshes the token on its own, and never opens a browser or registers a client) or `jwtBearer` (`ConsumesMcp` only, MCP Enterprise-Managed Authorization: a user signs in once with `ikanos auth login` at the enterprise's `identityProvider`; the engine exchanges that identity there for a grant to this MCP server, RFC 8693, and trades the grant for the token at the authorization server, RFC 7523). `refreshToken` needs the `refreshToken` field, which goes with it only; `authorizationCode` and `jwtBearer` need `login`, and `jwtBearer` also `issuer` and `identityProvider`."
+          "description": "How the token is obtained: `clientCredentials` (OAuth 2.0 client credentials grant, the adapter's own identity), `refreshToken` (refresh token grant, starting from a refresh token obtained beforehand through a user's consent) or `authorizationCode` (a user signs in once with `ikanos auth login`, with PKCE; the engine then refreshes the token on its own, and never opens a browser or registers a client) or `jwtBearer` (`ConsumesMcp` only, MCP Enterprise-Managed Authorization: a user signs in once with `ikanos auth login` at the enterprise's `identityProvider`; the engine exchanges that identity there for a grant to this MCP server, RFC 8693, and trades the grant for the token at the authorization server, RFC 7523). `refreshToken` needs the `refreshToken` field, which goes with it only; `authorizationCode` and `jwtBearer` need `login`, and `jwtBearer` also `issuer` and `identityProvider`. Required, except with `propagation: exchange`, which takes none: the exchange is the grant."
         },
         "tokenEndpoint": {
           "type": "string",
@@ -6143,7 +6143,7 @@
           },
           "minItems": 1,
           "uniqueItems": true,
-          "description": "Scopes requested, sent space-separated in `scope`. On `ConsumesMcp`, when left out and `tokenEndpoint` is also left out, the scopes of the MCP server's `Bearer` challenge are used, otherwise its `scopes_supported`. With a declared `tokenEndpoint`, nothing is discovered and no `scope` is sent. When the API answers `403` with `insufficient_scope`, a token with the scopes it names beside these is requested, and the call is sent once more (`clientCredentials` and `jwtBearer`, on `ConsumesHttp`, `ConsumesMcp` and `ConsumesSmithy`). With `authorizationCode`, only the user can grant them: the engine logs the `ikanos auth login` command to run. With `refreshToken`, bind a refresh token that has them."
+          "description": "Scopes requested, sent space-separated in `scope`. On `ConsumesMcp`, when left out and `tokenEndpoint` is also left out, the scopes of the MCP server's `Bearer` challenge are used, otherwise its `scopes_supported`. With a declared `tokenEndpoint`, nothing is discovered and no `scope` is sent. When the API answers `403` with `insufficient_scope`, a token with the scopes it names beside these is requested, and the call is sent once more (`clientCredentials`, `jwtBearer` and `propagation: exchange`, on `ConsumesHttp`, `ConsumesMcp` and `ConsumesSmithy`). With `authorizationCode`, only the user can grant them: the engine logs the `ikanos auth login` command to run. With `refreshToken`, bind a refresh token that has them."
         },
         "resource": {
           "type": "string",
@@ -6161,7 +6161,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Extra form fields sent in every token request, such as `audience` or a provider-specific `username`. Values may use `binds` placeholders, never call parameters. With `jwtBearer`, they go to the authorization server, never to the identity provider. The fields the grant and the client authentication send themselves are refused, as is `resource` on `ConsumesMcp` (use `resource`)."
+          "description": "Extra form fields sent in every token request, such as `audience` or a provider-specific `username`. Values may use `binds` placeholders, never call parameters. With `jwtBearer`, they go to the authorization server, never to the identity provider. The fields the grant, the client authentication and the exchange of `propagation: exchange` send themselves are refused, as is `resource` on `ConsumesMcp` (use `resource`)."
         },
         "refreshBeforeExpiry": {
           "type": "integer",
@@ -6172,10 +6172,14 @@
         "propagation": {
           "type": "string",
           "enum": [
-            "service"
+            "service",
+            "exchange"
           ],
           "default": "service",
-          "description": "Whose identity the token carries upstream. `service`, the only value for now: the adapter's own, the same for every caller."
+          "description": "Whose identity the token carries upstream. `service`: the adapter's own, the same for every caller. `exchange`: the caller's. The access token the caller sent, which the exposed adapter's `authentication: oauth2` validated, is exchanged at the authorization server for a token of the API (`tokenExchange`), one per caller token, kept in memory only and never longer than the caller's token. A call without such a caller fails and never uses the adapter's own identity. So the capability does not load when an exposed adapter without `oauth2` reaches this one, nor a flow with `semantics.interaction.mode: task`, nor an MCP tool or resource with `cache`, nor an entry with `cacheScope: public`. On `ConsumesMcp`, it needs `protocolVersion: modern` and `discovery: off`. Takes no `grant`, and needs a `clientSecret` or a `privateKey`."
+        },
+        "tokenExchange": {
+          "$ref": "#/$defs/ConsumedTokenExchange"
         },
         "lazy": {
           "type": "boolean",
@@ -6184,8 +6188,31 @@
         }
       },
       "required": [
-        "type",
-        "grant"
+        "type"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "propagation": {
+                "const": "exchange"
+              }
+            },
+            "required": [
+              "propagation"
+            ]
+          },
+          "then": {
+            "required": [
+              "clientId"
+            ]
+          },
+          "else": {
+            "required": [
+              "grant"
+            ]
+          }
+        }
       ],
       "if": {
         "not": {
@@ -6214,6 +6241,41 @@
         "assertionAudience": [
           "privateKey"
         ]
+      },
+      "additionalProperties": false
+    },
+    "ConsumedTokenExchange": {
+      "type": "object",
+      "description": "How the caller's token is exchanged, with `propagation: exchange`. The exchange is authenticated as the client of the authentication (`clientId`, `clientSecret` or `privateKey`) at its `tokenEndpoint`, and asks for its `scopes`. Leave the block out for an RFC 8693 exchange that names no target but the scopes.",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "enum": [
+            "rfc8693",
+            "entraOnBehalfOf"
+          ],
+          "default": "rfc8693",
+          "description": "`rfc8693`: OAuth 2.0 Token Exchange, with the caller's token as the `subject_token`. `entraOnBehalfOf`: the on-behalf-of flow of Microsoft Entra ID, which does not support RFC 8693. It needs `scopes`, which name the API (`https://graph.microsoft.com/User.Read`, `api://crm/.default`), and the caller's token must be issued for the `clientId` of the authentication; `audience`, `resource` and `requestedTokenType` do not go with it."
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Logical name of the API at the authorization server, sent as `audience`. May be a `binds` reference."
+        },
+        "resource": {
+          "type": "string",
+          "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "URI of the API, sent as `resource`. Not on `ConsumesMcp`, whose `resource` is that of the authentication. May be a `binds` reference."
+        },
+        "requestedTokenType": {
+          "type": "string",
+          "enum": [
+            "accessToken",
+            "jwt"
+          ],
+          "default": "accessToken",
+          "description": "Kind of token asked for, sent as `requested_token_type`: an OAuth 2.0 access token, or a JWT. Either way, the answer must be one of the two, usable as a bearer token."
+        }
       },
       "additionalProperties": false
     },

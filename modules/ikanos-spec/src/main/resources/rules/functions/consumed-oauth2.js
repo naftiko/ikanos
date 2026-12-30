@@ -31,6 +31,10 @@
  * - `identity-provider`: `grant: jwtBearer` (#1611) is for a consumed MCP adapter and needs `issuer`,
  *   `login` and `identityProvider`, another server than the `issuer`, whose client follows the
  *   `client-authentication` rules; `identityProvider` goes with this grant only.
+ * - `token-exchange`: `propagation: exchange` (#1631) trades each caller's token for one of the API,
+ *   so it takes no `grant`, nor what only a grant uses, and authenticates the client; `tokenExchange`
+ *   goes with it only, and its Entra ID protocol names the API by `scopes` alone. A consumed MCP
+ *   adapter needs `protocolVersion: modern` and `discovery: off`, whose connection is per caller.
  * - `tool-scopes`: the `scopes` of a consumed MCP tool (#1611) are requested with an `oauth2`
  *   `authentication`, and never with `grant: refreshToken`, which cannot ask for more.
  * - `lazy`: `lazy: true` (#1611) is for the adapters whose API answers `401` over HTTP: not gRPC,
@@ -41,7 +45,7 @@
  *   (the schema already limits it to a loopback host). An `endpoint` taken whole from a binding is
  *   checked by the engine when the capability loads.
  * - `binds-reference`: every variable of the `oauth2` fields must be a key of `capability.binds`,
- *   written bare or with its namespace. The token is shared by every caller of the adapter, so
+ *   written bare or with its namespace. The credential is the same for every caller, so
  *   the fields render from the bindings only, never from a call parameter or a caller's claim
  *   (`auth.claims.sub`); the engine refuses to load a capability otherwise.
  */
@@ -57,6 +61,12 @@ const RESERVED_PARAMETERS = [
 
 /** What the exchange of an authorization code sends too. */
 const RESERVED_CODE_PARAMETERS = ["code", "code_verifier", "redirect_uri"];
+
+/** What the exchange of a caller's token sends too, or `tokenExchange` has a field for. */
+const RESERVED_EXCHANGE_PARAMETERS = [
+  "subject_token", "subject_token_type", "actor_token", "actor_token_type", "requested_token_type",
+  "requested_token_use", "assertion", "audience", "resource",
+];
 
 /** What `ikanos auth login` puts in the authorization request itself, or must never be set. */
 const RESERVED_AUTHORIZATION_PARAMETERS = [
@@ -124,6 +134,8 @@ function checkAdapter(entry, authentication, path, check, bindings) {
       return checkLogin(adapterType, authentication, path);
     case "identity-provider":
       return checkIdentityProvider(adapterType, authentication, path);
+    case "token-exchange":
+      return checkTokenExchange(entry, authentication, path);
     case "lazy":
       return authentication.lazy === true && (adapterType === "grpc" || adapterType === "graphql")
         ? [{
@@ -209,11 +221,13 @@ function checkClientAuthentication(authentication, path) {
 
 function checkReservedParameters(adapterType, authentication, path) {
   const login = authentication.grant === "authorizationCode";
+  const exchange = authentication.propagation === "exchange" ? RESERVED_EXCHANGE_PARAMETERS : [];
   const resource = adapterType === "mcp" ? ["resource"] : [];
   return [
     ...reservedIn(authentication, "tokenRequestParameters", "the engine", path,
       [...RESERVED_PARAMETERS, ...(login ? RESERVED_CODE_PARAMETERS : []),
-        ...(authentication.grant === "jwtBearer" ? ["assertion"] : []), ...resource]),
+        ...(authentication.grant === "jwtBearer" ? ["assertion"] : []), ...exchange,
+        ...resource]),
     ...reservedIn(authentication, "authorizationRequestParameters", "'ikanos auth login'", path,
       [...RESERVED_AUTHORIZATION_PARAMETERS, ...resource]),
   ];
@@ -226,7 +240,7 @@ function reservedIn(authentication, field, sender, path, reserved) {
   }
   return Object.keys(parameters).filter((name) => reserved.includes(name)).map((name) => ({
     message: "'" + field + "." + name + "' is sent by " + sender + " itself"
-      + (name === "resource" ? " from the 'resource' field" : "") + ": remove it.",
+      + (name === "resource" || name === "audience" ? " from the '" + name + "' field" : "") + ": remove it.",
     path: [...path, field, name],
   }));
 }
@@ -311,6 +325,57 @@ function checkIdentityProvider(adapterType, authentication, path) {
     { ...provider, grant: "authorizationCode" }, at)];
 }
 
+function checkTokenExchange(entry, authentication, path) {
+  const results = [];
+  const fail = (message, field) => results.push({
+    message,
+    path: field ? [...path, ...fieldPath(field)] : path,
+  });
+  const exchange = authentication.tokenExchange;
+  if (authentication.propagation !== "exchange") {
+    if (has(authentication, "tokenExchange")) {
+      fail("'tokenExchange' goes with 'propagation: exchange'.", "tokenExchange");
+    }
+    return results;
+  }
+  if (has(authentication, "grant")) {
+    fail("'propagation: exchange' takes no 'grant': the exchange of the caller's token is the "
+      + "grant.", "grant");
+  }
+  if (entry.type === "mcp") {
+    const discovery = entry.discovery && typeof entry.discovery === "object"
+      ? entry.discovery.mode : entry.discovery;
+    if (entry.protocolVersion !== "modern") {
+      fail("'propagation: exchange' needs 'protocolVersion: modern' on a consumed MCP adapter: the "
+        + "session of an earlier revision is shared by the callers.", "propagation");
+    }
+    if (discovery !== "off" && discovery !== false) {
+      fail("'propagation: exchange' needs 'discovery: off' on a consumed MCP adapter: there is no "
+        + "caller at start-up to verify the tools for.", "propagation");
+    }
+  }
+  const entra = exchange && typeof exchange === "object"
+    && exchange.protocol === "entraOnBehalfOf";
+  if (entra) {
+    if (!Array.isArray(authentication.scopes) || authentication.scopes.length === 0) {
+      fail("'tokenExchange.protocol: entraOnBehalfOf' needs 'scopes', which name the API, such as "
+        + "'api://crm/.default'.");
+    }
+    ["audience", "resource", "requestedTokenType"].filter((field) => has(exchange, field))
+      .forEach((field) => fail("'" + field + "' does not go with 'protocol: entraOnBehalfOf', "
+        + "whose 'scopes' name the API.", "tokenExchange." + field));
+    if (has(authentication, "resource")) {
+      fail("'resource' does not go with 'tokenExchange.protocol: entraOnBehalfOf', whose 'scopes' "
+        + "name the API.", "resource");
+    }
+  } else if (entry.type === "mcp" && exchange && typeof exchange === "object"
+      && has(exchange, "resource")) {
+    fail("On a consumed MCP adapter, the 'resource' is that of 'authentication', not of "
+      + "'tokenExchange'.", "tokenExchange.resource");
+  }
+  return results;
+}
+
 function checkTokenEndpoint(adapterType, authentication, path) {
   if (adapterType !== "mcp") {
     const label = ADAPTER_LABELS[adapterType];
@@ -331,7 +396,9 @@ function checkTokenEndpoint(adapterType, authentication, path) {
     if (has(authentication, "resource")) {
       results.push({
         message: "'resource' is for a consumed MCP adapter. On a consumed " + label
-          + " adapter, send 'resource' or 'audience' through 'tokenRequestParameters'.",
+          + " adapter, send 'resource' or 'audience' through "
+          + (authentication.propagation === "exchange" ? "'tokenExchange'."
+            : "'tokenRequestParameters'."),
         path: [...path, "resource"],
       });
     }
@@ -430,6 +497,10 @@ function checkBindsReference(authentication, path, bindings) {
       Object.keys(parameters).forEach((name) => check(parameters[name], field + "." + name));
     }
   });
+  const exchange = authentication.tokenExchange;
+  if (exchange && typeof exchange === "object") {
+    ["audience", "resource"].forEach((field) => check(exchange[field], "tokenExchange." + field));
+  }
   const provider = authentication.identityProvider;
   if (provider && typeof provider === "object") {
     PROVIDER_FIELDS.forEach((field) => check(provider[field], "identityProvider." + field));
