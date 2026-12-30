@@ -47,7 +47,9 @@ import io.ikanos.engine.exposes.control.ControlServerAdapter;
 import io.ikanos.engine.exposes.control.CodeModeResource;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
+import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.mcp.McpCodeModeSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import tools.jackson.databind.JsonNode;
@@ -357,6 +359,77 @@ class McpCodeModeIntegrationTest {
         JsonNode mapped = result.path("structuredContent").path("result");
         assertEquals("Aurora", mapped.path("names").get(0).asString(), result::toString);
         assertEquals(2, mapped.path("crews").size(), result::toString);
+    }
+
+    @Test
+    void runFlowShouldFailAFlowWhoseMappingReturnsPastTheJsonPathLimitOfCodeMode()
+            throws Exception {
+        Capability capability = capability(yaml("code\n        maxJsonPathResults: 1", CONTROL,
+                ""));
+        assertEquals(1, mcp(capability).getCodeMode().jsonPathLimits().maxResults());
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.toString().contains("more than 1 values"), result::toString);
+    }
+
+    @Test
+    void runFlowShouldLetTheToolsItCallsMapWithinTheEnginesJsonPathLimits() throws Exception {
+        // list-ships maps both names (two values), past code mode's limit of one value
+        Capability capability = capability(yaml("code\n        maxJsonPathResults: 1", CONTROL,
+                "").replace("""
+                          call: fleet-api.list-ships
+                """, """
+                          call: fleet-api.list-ships
+                          outputParameters:
+                            - type: object
+                              properties:
+                                names:
+                                  type: array
+                                  mapping: "$.ships[*].name"
+                                  items: { type: string }
+                """));
+        JsonNode result = call(capability, "run-flow", run("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                mappings:
+                  - {target: first, value: "$.fleet.names[0]"}
+                """));
+        assertFalse(result.path("isError").asBoolean(), result::toString);
+        assertEquals("Aurora", result.path("structuredContent").path("result").path("first")
+                .asString(), result::toString);
+
+        // The flow's own mapping of both names runs within code mode's limit
+        JsonNode both = call(capability, "run-flow", run("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                mappings:
+                  - {target: names, value: "$.fleet.names[*]"}
+                """));
+        assertTrue(both.path("isError").asBoolean(), both::toString);
+        assertTrue(both.toString().contains("more than 1 values"), both::toString);
+    }
+
+    @Test
+    void codeModeShouldLowerItsJsonPathLimitsToTheEnginesWhereTheEnginesAreLower()
+            throws Exception {
+        Capability capability = capability(yaml("code", CONTROL.replace("""
+                          enabled: true
+                """, """
+                          enabled: true
+                        jsonPath: { maxNodes: 2000000, maxResults: 1 }
+                """), ""));
+        CodeMode codeMode = mcp(capability).getCodeMode();
+        assertEquals(1, codeMode.jsonPathLimits().maxResults());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES,
+                codeMode.jsonPathLimits().maxNodes(), "the lower of the two");
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        // The control port shows the limits runs apply
+        JsonNode limits = JSON.readTree(control(capability, Method.GET, null).getEntity()
+                .getText()).path("endpoints").path(0).path("limits");
+        assertEquals(1, limits.path("maxJsonPathResults").asInt(), limits::toString);
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES,
+                limits.path("maxJsonPathNodes").asInt(), limits::toString);
     }
 
     @Test

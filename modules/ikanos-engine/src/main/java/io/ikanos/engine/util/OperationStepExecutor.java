@@ -170,10 +170,21 @@ public class OperationStepExecutor {
      * RestServerResourceSpec, RestServerOperationSpec)}, plus the inputs a {@code ref} operation
      * inherits from its aggregate flow, already placed in the request
      * ({@link io.ikanos.spec.aggregates.RefInputs#forRestOperation}). They are resolved last.
+     * An input whose {@code value} is a JSONPath reads the caller's body within
+     * {@link #jsonPathLimits()}.
      */
     public Map<String, Object> resolveInputParametersFromRequest(Request request,
             RestServerSpec serverSpec, RestServerResourceSpec resourceSpec,
             RestServerOperationSpec serverOp, List<InputParameterSpec> inheritedInputs) {
+        try (JsonPathLimits.Scope limits = JsonPathLimits.bind(jsonPathLimits())) {
+            return resolveInputs(request, serverSpec, resourceSpec, serverOp, inheritedInputs);
+        }
+    }
+
+    /** The inputs of {@link #resolveInputParametersFromRequest}, within the bound limits. */
+    private Map<String, Object> resolveInputs(Request request, RestServerSpec serverSpec,
+            RestServerResourceSpec resourceSpec, RestServerOperationSpec serverOp,
+            List<InputParameterSpec> inheritedInputs) {
         Map<String, Object> params = new HashMap<>();
         JsonNode tmpRoot = null;
 
@@ -342,6 +353,15 @@ public class OperationStepExecutor {
     protected long guardEvaluationLimit() {
         return capability != null ? capability.getGuardEvaluationLimit()
                 : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT;
+    }
+
+    /**
+     * The limits of each JSONPath evaluation of these steps and their mappings (#1462): the
+     * capability's {@code management.jsonPath}, {@link JsonPathLimits#DEFAULT} without one. A
+     * subclass may lower them, as the runner of submitted flows does.
+     */
+    public JsonPathLimits jsonPathLimits() {
+        return capability != null ? capability.getJsonPathLimits() : JsonPathLimits.DEFAULT;
     }
 
     /**
@@ -951,6 +971,14 @@ public class OperationStepExecutor {
         if (outputParameters == null || outputParameters.isEmpty()) {
             return rawOutput;
         }
+        try (JsonPathLimits.Scope limits = JsonPathLimits.bind(jsonPathLimits())) {
+            return projectStepOutput(outputParameters, rawOutput);
+        }
+    }
+
+    /** The projection of {@link #resolveStepOutput}, within the bound JSONPath limits. */
+    private JsonNode projectStepOutput(List<OutputParameterSpec> outputParameters,
+            JsonNode rawOutput) {
 
         // When the raw output is an array, augment each element with projected fields
         // instead of applying the mapping to the array root (which would collapse it).
@@ -1342,7 +1370,8 @@ public class OperationStepExecutor {
             return null;
         }
 
-        JsonNode resolved = Converter.jsonPathFind(stepOutput, "$" + path.substring(stepNameEnd));
+        JsonNode resolved = Converter.jsonPathFind(stepOutput, "$" + path.substring(stepNameEnd),
+                true, null, jsonPathLimits());
         if (resolved == null) {
             return NullNode.instance;
         }
@@ -1454,7 +1483,7 @@ public class OperationStepExecutor {
         boolean selective = false;
         for (OutputParameterSpec outputParam : outputParameters) {
             JsonNode mapped;
-            try {
+            try (JsonPathLimits.Scope limits = JsonPathLimits.bind(jsonPathLimits())) {
                 // Charged as each value is placed, so it fails before the result grows past
                 // the bound
                 mapped = Resolver.resolveExposedOutputMappings(outputParam, root, mapper,

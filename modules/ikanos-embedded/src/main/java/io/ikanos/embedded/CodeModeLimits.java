@@ -33,10 +33,13 @@ public final class CodeModeLimits {
     private final int maxResultSize;
     private final int maxRunsInProgress;
     private final int maxRunsPerHour;
+    private final int maxJsonPathNodes;
+    private final int maxJsonPathResults;
 
     private CodeModeLimits(int maxFlowSize, int maxSteps, int maxDepth, int maxParallelTracks,
             int maxLoopItems, int maxToolCalls, int timeoutMs, int maxToolResultSize,
-            int maxResultSize, int maxRunsInProgress, int maxRunsPerHour) {
+            int maxResultSize, int maxRunsInProgress, int maxRunsPerHour, int maxJsonPathNodes,
+            int maxJsonPathResults) {
         this.maxFlowSize = within("maxFlowSize", maxFlowSize, 256, 65536);
         this.maxSteps = within("maxSteps", maxSteps, 1, 200);
         this.maxDepth = within("maxDepth", maxDepth, 1, 10);
@@ -48,6 +51,8 @@ public final class CodeModeLimits {
         this.maxResultSize = within("maxResultSize", maxResultSize, 1024, 10485760);
         this.maxRunsInProgress = within("maxRunsInProgress", maxRunsInProgress, 1, 64);
         this.maxRunsPerHour = within("maxRunsPerHour", maxRunsPerHour, 1, 100000);
+        this.maxJsonPathNodes = within("maxJsonPathNodes", maxJsonPathNodes, 1, 1000000);
+        this.maxJsonPathResults = within("maxJsonPathResults", maxJsonPathResults, 1, 100000);
     }
 
     /** @return the defaults of {@code codeMode} on an MCP adapter */
@@ -59,7 +64,9 @@ public final class CodeModeLimits {
                 McpCodeModeSpec.DEFAULT_MAX_TOOL_RESULT_SIZE,
                 McpCodeModeSpec.DEFAULT_MAX_RESULT_SIZE,
                 McpCodeModeSpec.DEFAULT_MAX_RUNS_IN_PROGRESS,
-                McpCodeModeSpec.DEFAULT_MAX_RUNS_PER_HOUR);
+                McpCodeModeSpec.DEFAULT_MAX_RUNS_PER_HOUR,
+                McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES,
+                McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_RESULTS);
     }
 
     /**
@@ -70,7 +77,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxFlowSize(int value) {
         return new CodeModeLimits(value, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
                 maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the longest flow an agent may submit, in characters */
@@ -86,7 +93,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxSteps(int value) {
         return new CodeModeLimits(maxFlowSize, value, maxDepth, maxParallelTracks, maxLoopItems,
                 maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the most steps a flow may declare */
@@ -102,7 +109,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxDepth(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, value, maxParallelTracks, maxLoopItems,
                 maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the deepest a flow may nest steps */
@@ -118,7 +125,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxParallelTracks(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, value, maxLoopItems,
                 maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the most tracks of one parallel step */
@@ -134,7 +141,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxLoopItems(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, value,
                 maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the most items one forEach step runs */
@@ -150,7 +157,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxToolCalls(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
                 value, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the most tool calls one run makes */
@@ -166,7 +173,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withTimeoutMs(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
                 maxToolCalls, value, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return how long one run may take, in milliseconds */
@@ -181,7 +188,8 @@ public final class CodeModeLimits {
      */
     public CodeModeLimits withMaxToolResultSize(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
-                maxToolCalls, timeoutMs, value, maxResultSize, maxRunsInProgress, maxRunsPerHour);
+                maxToolCalls, timeoutMs, value, maxResultSize, maxRunsInProgress, maxRunsPerHour,
+                maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the largest result of one tool call, in bytes */
@@ -197,7 +205,7 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxResultSize(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
                 maxToolCalls, timeoutMs, maxToolResultSize, value, maxRunsInProgress,
-                maxRunsPerHour);
+                maxRunsPerHour, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the largest result of a run, in bytes */
@@ -212,7 +220,8 @@ public final class CodeModeLimits {
      */
     public CodeModeLimits withMaxRunsInProgress(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
-                maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, value, maxRunsPerHour);
+                maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, value, maxRunsPerHour,
+                maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the most runs in progress at once */
@@ -228,12 +237,47 @@ public final class CodeModeLimits {
     public CodeModeLimits withMaxRunsPerHour(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
                 maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
-                value);
+                value, maxJsonPathNodes, maxJsonPathResults);
     }
 
     /** @return the most flows submitted in one hour */
     public int maxRunsPerHour() {
         return maxRunsPerHour;
+    }
+
+    /**
+     * @param value the most nodes one JSONPath evaluation of a flow may read; lowered to the
+     *        lowest {@code management.jsonPath.maxNodes} of the catalog's capabilities when above
+     * @return a copy with this limit
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
+     */
+    public CodeModeLimits withMaxJsonPathNodes(int value) {
+        return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
+                maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
+                maxRunsPerHour, value, maxJsonPathResults);
+    }
+
+    /** @return the most nodes one JSONPath evaluation of a flow may read */
+    public int maxJsonPathNodes() {
+        return maxJsonPathNodes;
+    }
+
+    /**
+     * @param value the most values one JSONPath evaluation of a flow may return; lowered to the
+     *        lowest {@code management.jsonPath.maxResults} of the catalog's capabilities when
+     *        above
+     * @return a copy with this limit
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
+     */
+    public CodeModeLimits withMaxJsonPathResults(int value) {
+        return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
+                maxToolCalls, timeoutMs, maxToolResultSize, maxResultSize, maxRunsInProgress,
+                maxRunsPerHour, maxJsonPathNodes, value);
+    }
+
+    /** @return the most values one JSONPath evaluation of a flow may return */
+    public int maxJsonPathResults() {
+        return maxJsonPathResults;
     }
 
     /** @return these limits as the {@code codeMode} declaration of an adapter in code-only mode */
@@ -251,6 +295,14 @@ public final class CodeModeLimits {
         spec.setMaxResultSize(maxResultSize);
         spec.setMaxRunsInProgress(maxRunsInProgress);
         spec.setMaxRunsPerHour(maxRunsPerHour);
+        // Left to their defaults unless set: a limit the harness never set is not said to pass
+        // the engine's when code mode lowers it to the capabilities' management.jsonPath
+        if (maxJsonPathNodes != McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES) {
+            spec.setMaxJsonPathNodes(maxJsonPathNodes);
+        }
+        if (maxJsonPathResults != McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_RESULTS) {
+            spec.setMaxJsonPathResults(maxJsonPathResults);
+        }
         return spec;
     }
 

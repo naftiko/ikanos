@@ -224,6 +224,84 @@ public class ResourceRestletTest {
   }
 
   @Test
+  public void handleShouldReturnBadRequestWhenABodyInputPassesTheJsonPathLimits()
+      throws Exception {
+    Capability capability = capabilityFromYaml("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      address: "localhost"
+                      port: 0
+                      namespace: "test"
+                      resources:
+                        - path: "/users"
+                          operations:
+                            - method: "POST"
+                              name: "create"
+                              inputParameters:
+                                - name: "ids"
+                                  in: "body"
+                                  type: array
+                                  value: "$.items[*].id"
+                    - type: "control"
+                      address: "localhost"
+                      port: 0
+                      management:
+                        jsonPath:
+                          maxResults: 2
+                  consumes: []
+                """.formatted(schemaVersion));
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+
+    Request request = new Request(Method.POST, "http://localhost/users");
+    request.setEntity("{\"items\":[{\"id\":1},{\"id\":2},{\"id\":3}]}",
+        MediaType.APPLICATION_JSON);
+    Response response = new Response(request);
+
+    restlet.handle(request, response);
+
+    assertEquals(Status.CLIENT_ERROR_BAD_REQUEST, response.getStatus(),
+        "A body too large for its JSONPath is the caller's error, not a server error");
+  }
+
+  @Test
+  public void mapOutputParametersShouldFailPastTheJsonPathLimitsOfTheControlPort()
+      throws Exception {
+    Capability capability = capabilityFromYaml(minimalCapabilityYaml().replace("  consumes: []",
+        "    - type: \"control\"\n"
+            + "      address: \"localhost\"\n"
+            + "      port: 0\n"
+            + "      management:\n"
+            + "        jsonPath:\n"
+            + "          maxResults: 2\n"
+            + "  consumes: []"));
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+
+    RestServerOperationSpec operation = new RestServerOperationSpec();
+    OutputParameterSpec ids = new OutputParameterSpec();
+    ids.setType("array");
+    ids.setIn("body");
+    ids.setMapping("$.items[*].id");
+    operation.getOutputParameters().add(ids);
+
+    Request clientRequest = new Request(Method.GET, "http://localhost/internal");
+    Response clientResponse = new Response(clientRequest);
+    clientResponse.setEntity("{\"items\":[{\"id\":1},{\"id\":2},{\"id\":3}]}",
+        MediaType.APPLICATION_JSON);
+
+    assertThrows(io.ikanos.engine.util.JsonPathLimitException.class,
+        () -> restlet.mapOutputParameters(operation,
+            new HttpConsumedResult(null, clientResponse)));
+  }
+
+  @Test
   public void mapOutputParametersShouldReturnNullWhenClientEntityIsMissing() throws Exception {
     Capability capability = capabilityFromYaml(minimalCapabilityYaml());
     RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)

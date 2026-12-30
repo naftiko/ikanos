@@ -39,6 +39,7 @@ import io.ikanos.validation.DefinitionsExpander;
 import io.ikanos.spec.openapi.OasClientExpander;
 import io.ikanos.engine.step.StepHandler;
 import io.ikanos.engine.step.StepHandlerRegistry;
+import io.ikanos.engine.util.JsonPathLimits;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.util.ExecutionContext;
@@ -119,6 +120,8 @@ public class Capability {
     private final AtomicReference<ScriptingManagementSpec> scriptingSpec = new AtomicReference<>();
     private final AtomicLong guardEvaluationLimit =
             new AtomicLong(GuardManagementSpec.DEFAULT_EVALUATION_LIMIT);
+    private final AtomicReference<JsonPathLimits> jsonPathLimits =
+            new AtomicReference<>(JsonPathLimits.DEFAULT);
     private final AtomicReference<SecretKey> sealingKey = new AtomicReference<>();
     private final AtomicReference<String> specDigest = new AtomicReference<>();
     private final AtomicReference<Durability> durability =
@@ -261,6 +264,8 @@ public class Capability {
                     this.guardEvaluationLimit.set(
                             controlSpec.getManagement().getGuards().getEvaluationLimit());
                 }
+                this.jsonPathLimits.set(JsonPathLimits.of(
+                        controlSpec.getManagement().getJsonPath()));
                 break;
             }
         }
@@ -565,6 +570,14 @@ public class Capability {
      */
     public long getGuardEvaluationLimit() {
         return guardEvaluationLimit.get();
+    }
+
+    /**
+     * @return the limits of each JSONPath evaluation: the control port's
+     *         {@code management.jsonPath}, else {@link JsonPathLimits#DEFAULT}
+     */
+    public JsonPathLimits getJsonPathLimits() {
+        return jsonPathLimits.get();
     }
 
     /**

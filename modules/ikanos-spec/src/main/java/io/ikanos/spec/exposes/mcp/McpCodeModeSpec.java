@@ -43,6 +43,16 @@ public class McpCodeModeSpec {
     public static final int DEFAULT_MAX_RUNS_IN_PROGRESS = 4;
     public static final int DEFAULT_MAX_RUNS_PER_HOUR = 600;
 
+    /**
+     * Default of {@code maxJsonPathNodes}: a tenth of the engine's default
+     * ({@code management.jsonPath.maxNodes}), as a submitted flow reads results it was written
+     * for, not whole upstream documents.
+     */
+    public static final int DEFAULT_MAX_JSON_PATH_NODES = 100_000;
+
+    /** Default of {@code maxJsonPathResults}: a tenth of the engine's default. */
+    public static final int DEFAULT_MAX_JSON_PATH_RESULTS = 10_000;
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String mode;
 
@@ -89,6 +99,12 @@ public class McpCodeModeSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile Integer maxRunsPerHour;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile Integer maxJsonPathNodes;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile Integer maxJsonPathResults;
 
     public String getMode() {
         return mode;
@@ -295,5 +311,37 @@ public class McpCodeModeSpec {
     /** @return {@code maxRunsPerHour}, or its default */
     public int maxRunsPerHourOrDefault() {
         return maxRunsPerHour != null ? maxRunsPerHour : DEFAULT_MAX_RUNS_PER_HOUR;
+    }
+
+    public Integer getMaxJsonPathNodes() {
+        return maxJsonPathNodes;
+    }
+
+    public void setMaxJsonPathNodes(Integer maxJsonPathNodes) {
+        this.maxJsonPathNodes = maxJsonPathNodes;
+    }
+
+    /**
+     * @return {@code maxJsonPathNodes}, or its default: the most nodes one JSONPath evaluation
+     *         of a submitted flow may read, never more than the engine allows
+     */
+    public int maxJsonPathNodesOrDefault() {
+        return maxJsonPathNodes != null ? maxJsonPathNodes : DEFAULT_MAX_JSON_PATH_NODES;
+    }
+
+    public Integer getMaxJsonPathResults() {
+        return maxJsonPathResults;
+    }
+
+    public void setMaxJsonPathResults(Integer maxJsonPathResults) {
+        this.maxJsonPathResults = maxJsonPathResults;
+    }
+
+    /**
+     * @return {@code maxJsonPathResults}, or its default: the most values one JSONPath
+     *         evaluation of a submitted flow may return, never more than the engine allows
+     */
+    public int maxJsonPathResultsOrDefault() {
+        return maxJsonPathResults != null ? maxJsonPathResults : DEFAULT_MAX_JSON_PATH_RESULTS;
     }
 }

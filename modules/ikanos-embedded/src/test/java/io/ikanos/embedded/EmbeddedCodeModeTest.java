@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import com.sun.net.httpserver.HttpServer;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
+import io.ikanos.engine.util.JsonPathLimits;
 import io.ikanos.spec.exposes.mcp.McpCodeModeSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -106,6 +107,12 @@ class EmbeddedCodeModeTest {
      * @param prefix the prefix of the names the catalog shows
      */
     private EmbeddedToolCatalog catalog(String authorization, String prefix) throws IOException {
+        return catalog(authorization, prefix, "");
+    }
+
+    /** @param extra YAML appended to the capability, such as another exposed adapter */
+    private EmbeddedToolCatalog catalog(String authorization, String prefix, String extra)
+            throws IOException {
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -157,7 +164,8 @@ class EmbeddedCodeModeTest {
                       authorizationServerUri: "https://auth.example.com"
                       resource: "https://fleet.example.com/mcp"
                       scopes: ["fleet:read"]
-                """ : "", authorization != null ? "        authorization: " + authorization : "");
+                """ : "", authorization != null ? "        authorization: " + authorization : "")
+                + extra;
         Capability capability = EmbeddedCapabilities.load(
                 new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), false);
         capabilities = EmbeddedCapabilities.of(capability).start();
@@ -199,6 +207,34 @@ class EmbeddedCodeModeTest {
         ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
         assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
         assertTrue(codeMode.flag().flows().list().isEmpty());
+    }
+
+    @Test
+    void runFlowShouldFailAFlowWhoseMappingReturnsPastTheJsonPathLimitOfItsLimits()
+            throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .limits(CodeModeLimits.defaults().withMaxJsonPathResults(1)).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
+        assertInstanceOf(ToolOutcome.VisibleError.class, outcome, outcome::toString);
+        assertTrue(structured(outcome).toString().contains("more than 1 values"),
+                structured(outcome)::toString);
+    }
+
+    @Test
+    void endpointShouldLowerTheJsonPathLimitsToThoseOfTheCatalogsCapabilities()
+            throws IOException {
+        EmbeddedToolCatalog catalog = catalog(null, "", """
+                  - type: control
+                    port: 0
+                    management:
+                      jsonPath: { maxNodes: 500, maxResults: 50000 }
+                """);
+        JsonPathLimits engine =
+                EmbeddedCodeMode.endpoint(catalog, CodeModeLimits.defaults()).jsonPathLimits();
+        assertEquals(new JsonPathLimits(500, 50000), engine);
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
+        assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
     }
 
     @Test
@@ -290,6 +326,12 @@ class EmbeddedCodeModeTest {
         assertEquals(McpCodeModeSpec.DEFAULT_MAX_TOOL_CALLS, limits.maxToolCalls());
         assertEquals(McpCodeModeSpec.DEFAULT_TIMEOUT_MS, limits.timeoutMs());
         assertEquals(7, limits.withMaxSteps(7).maxSteps());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES, limits.maxJsonPathNodes());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_RESULTS, limits.maxJsonPathResults());
+        McpCodeModeSpec spec = limits.withMaxJsonPathNodes(500).withMaxJsonPathResults(5)
+                .toSpec();
+        assertEquals(500, spec.maxJsonPathNodesOrDefault());
+        assertEquals(5, spec.maxJsonPathResultsOrDefault());
     }
 
     @Test
@@ -298,6 +340,10 @@ class EmbeddedCodeModeTest {
                 () -> CodeModeLimits.defaults().withMaxToolCalls(0));
         assertThrows(IllegalArgumentException.class,
                 () -> CodeModeLimits.defaults().withMaxParallelTracks(17));
+        assertThrows(IllegalArgumentException.class,
+                () -> CodeModeLimits.defaults().withMaxJsonPathNodes(1_000_001));
+        assertThrows(IllegalArgumentException.class,
+                () -> CodeModeLimits.defaults().withMaxJsonPathResults(0));
     }
 
     @Test

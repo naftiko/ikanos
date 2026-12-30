@@ -36,6 +36,9 @@ import io.ikanos.spec.aggregates.UploadPresignSpec;
 import io.ikanos.spec.aggregates.UploadVerifySpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
+import io.ikanos.engine.util.JsonPathLimitException;
+import io.ikanos.engine.util.JsonPathLimits;
+import io.ikanos.engine.util.OperationStepExecutor;
 import tools.jackson.databind.ObjectMapper;
 
 class FlowUploadTest {
@@ -75,6 +78,23 @@ class FlowUploadTest {
         assertEquals("https://bucket.example.org/o/1?sig=x", target.url());
         assertEquals(Map.of("Content-Type", "application/pdf"), target.headers());
         assertEquals(Instant.parse("2026-11-27T10:00:00Z"), target.expiresAt());
+    }
+
+    @Test
+    void targetOfShouldReadTheAnswerWithinTheBoundJsonPathLimits() throws Exception {
+        JsonNode answer = answer("""
+                {"uploadUrl": "https://bucket.example.org/o/1?sig=x", "extra": [1, 2, 3]}
+                """);
+        UploadPresignSpec presign = new UploadPresignSpec();
+        presign.setCall("storage.create-upload-url");
+        presign.setUrl("$..uploadUrl");
+        try (JsonPathLimits.Scope limits = JsonPathLimits.bind(new JsonPathLimits(2, 10))) {
+            assertThrows(JsonPathLimitException.class,
+                    () -> FlowUpload.targetOf(answer, presign, "scan", FAR));
+        }
+        // Within the defaults the scan runs, and its list is no URL
+        assertThrows(FileInputs.InvalidFileException.class,
+                () -> FlowUpload.targetOf(answer, presign, "scan", FAR));
     }
 
     @Test
@@ -602,6 +622,37 @@ class FlowUploadTest {
 
         assertThrows(IllegalArgumentException.class,
                 () -> AggregateFlow.checkUpload(spec, "documents"));
+    }
+
+    @Test
+    void presignAndVerifyShouldReadTheirAnswersWithinTheJsonPathLimitsOfTheExecutor()
+            throws Exception {
+        String body = "{\"uploadUrl\": \"https://bucket.example.org/o/1\", \"size\": 42,"
+                + " \"extra\": [1, 2, 3]}";
+        OperationStepExecutor executor = new OperationStepExecutor(null) {
+            @Override
+            public ConsumedResult execute(io.ikanos.spec.exposes.ServerCallSpec call,
+                    Map<String, io.ikanos.spec.util.OperationStepSpec> steps,
+                    Map<String, Object> parameters, String entityLabel, String namespace) {
+                return answer(200, body, Map.of());
+            }
+
+            @Override
+            public JsonPathLimits jsonPathLimits() {
+                return new JsonPathLimits(2, 10);
+            }
+        };
+        UploadPresignSpec presign = new UploadPresignSpec();
+        presign.setCall("storage.create-upload-url");
+        presign.setUrl("$..uploadUrl");
+        FlowUpload upload = new FlowUpload(new FlowUploadSpec(presign, jsonVerify("$..size",
+                null)), executor, "documents", "documents.import", null);
+
+        assertThrows(JsonPathLimitException.class,
+                () -> upload.presign(Map.of(), "scan", Map.of(), FAR));
+        assertThrows(JsonPathLimitException.class,
+                () -> upload.verify(Map.of(), fileInput(), Map.of(), 42));
+        assertEquals(JsonPathLimits.DEFAULT, JsonPathLimits.current(), "the scope is closed");
     }
 
     private static FlowUploadSpec fullUpload() {
