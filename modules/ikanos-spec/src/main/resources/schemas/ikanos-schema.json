@@ -6494,7 +6494,7 @@
         "issuer": {
           "type": "string",
           "pattern": "^https?://[^\\s{}]+$",
-          "description": "Issuer that the `iss` claim of a token must equal, for an authorization server whose tokens name another issuer than the address clients sign in at. Defaults to `authorizationServerUri`, which stays the address published to clients and used to find the signing keys. Microsoft Entra ID needs it: clients sign in at `https://login.microsoftonline.com/<tenant ID>/oauth21/2026-08`, and tokens name `https://login.microsoftonline.com/<tenant ID>/v2.0`. One issuer, compared as written except for a trailing `/`; it takes no placeholder, so `{tenantid}` must be replaced with the tenant's ID. Set only an issuer whose tokens the keys of `authorizationServerUri` are meant to sign."
+          "description": "Issuer that the `iss` claim of a token must equal, for an authorization server whose tokens name another issuer than the address clients sign in at. Defaults to `authorizationServerUri`, which stays the address published to clients and used to find the signing keys. Microsoft Entra ID needs it: clients sign in at `https://login.microsoftonline.com/<tenant ID>/oauth21/2026-08`, and its v2.0 access tokens name `https://login.microsoftonline.com/<tenant ID>/v2.0`. Set `requestedAccessTokenVersion` to `2` in the manifest of the API's app registration to get v2.0 tokens: left at `null`, it can give v1.0 tokens, which name another issuer and are refused. One issuer, compared as written except for a trailing `/`; it takes no placeholder, so `{tenantid}` must be replaced with the tenant's ID. Set only an issuer whose tokens the keys of `authorizationServerUri` are meant to sign."
         },
         "resource": {
           "type": "string",

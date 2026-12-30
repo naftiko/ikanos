@@ -1,0 +1,55 @@
+# Fixture: ikanos-oauth2-issuer-https MUST NOT FIRE (issue #1618).
+#
+# - fleet-mcp: `issuer` uses https.
+# - fleet-default: no `issuer`, which defaults to `authorizationServerUri`.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "OAuth2 token issuer - compliant"
+  description: "Positive fixture: an HTTPS issuer, and none."
+
+capability:
+  aggregates:
+    - namespace: "fleet"
+      title: "Fleet"
+      flows:
+        list-ships:
+          description: "Lists the ships."
+          outputParameters:
+            status:
+              type: "string"
+              value: "ok"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/mcp"
+      namespace: "fleet-mcp"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/oauth21"
+        issuer: "https://idp.example.org/v2.0"
+        resource: "https://app.example.org/mcp"
+        scopes: ["fleet.read"]
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "mcp"
+      port: 8081
+      path: "/mcp"
+      namespace: "fleet-default"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/oauth21"
+        resource: "https://app.example.org/mcp"
+        scopes: ["fleet.read"]
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"

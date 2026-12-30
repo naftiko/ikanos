@@ -924,6 +924,21 @@ rules:
       functionOptions:
         match: "^https://"
 
+  ikanos-oauth2-issuer-https:
+    message: "OAuth2 `issuer` should use the `https://` scheme for production."
+    description: >
+      The issuer of an authorization server is an HTTPS URL. The engine only compares it
+      with the `iss` claim of a token, so an `http://` one is most often a typo, and it
+      refuses every token.
+    severity: warn
+    recommended: true
+    given: "$.capability.exposes[*].authentication[?(@.type == 'oauth2' && @.issuer)]"
+    then:
+      field: "issuer"
+      function: pattern
+      functionOptions:
+        match: "^https://"
+
   ikanos-oauth2-resource-https:
     message: "OAuth2 `resource` should use the `https://` scheme for production."
     description: >
