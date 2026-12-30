@@ -221,6 +221,36 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void handleToolCallShouldAnswerAnErrorResultWhenAMappingReturnsTooManyValues() {
+        // The upstream answers 100,001 invoices: one more value than a mapping may return (#1462)
+        JsonNode result = callTool("all-numbers", "MANY");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("returns more than"), result::toString);
+    }
+
+    @Test
+    void handleToolCallShouldAnswerAnErrorResultWhenTheOperationMappingReturnsTooManyValues() {
+        // Without its own outputParameters the tool returns the operation's: same limit (#1462)
+        JsonNode result = callTool("operation-numbers", "MANY");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("returns more than"), result::toString);
+    }
+
+    @Test
+    void handleToolCallShouldAnswerTheLimitWhenAFlowMappingReturnsTooManyValues() {
+        // A ref tool answers the limit with its message, as a call-mode tool does (#1462)
+        JsonNode result = callTool("all-numbers-flow", "MANY");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("returns more than"), result::toString);
+    }
+
+    @Test
     void capabilityShouldRefuseAPlaceholderOutsideAFilter() {
         String yaml = capabilityYaml(1).replace("$.invoices[?(@.number == {{invoice_number}})]",
                 "$.invoices.{{invoice_number}}");
@@ -269,6 +299,11 @@ public class McpOutputSelectIntegrationTest {
                             list-invoices:
                               method: GET
                               queryParameters: [search_term]
+                            list-numbers:
+                              method: GET
+                              queryParameters: [search_term]
+                              outputParameters:
+                                numbers: { type: array, value: "$.invoices[*].number" }
                   aggregates:
                     - namespace: billing
                       flows:
@@ -283,6 +318,16 @@ public class McpOutputSelectIntegrationTest {
                             - type: object
                               mapping: "$.invoices[?(@.number == {{invoice_number}})]"
                               select: single
+                        all-numbers:
+                          description: "Return the number of every invoice found."
+                          inputParameters:
+                            invoice_number: { type: string, description: "Invoice number." }
+                          call: lago.list-invoices
+                          with:
+                            search_term: "{{invoice_number}}"
+                          outputParameters:
+                            - type: object
+                              mapping: "$.invoices[*].number"
                   exposes:
                     - type: mcp
                       port: 0
@@ -308,9 +353,29 @@ public class McpOutputSelectIntegrationTest {
                             - type: object
                               mapping: "$.invoices[?(@.number == {{invoice_number}})]"
                               select: first
+                        all-numbers:
+                          description: "Return the number of every invoice found."
+                          inputParameters:
+                            invoice_number: { type: string, required: true, description: "Invoice number." }
+                          call: lago.list-invoices
+                          with:
+                            search_term: "{{invoice_number}}"
+                          outputParameters:
+                            - type: object
+                              mapping: "$.invoices[*].number"
+                        operation-numbers:
+                          description: "Return the numbers, as the operation maps them."
+                          inputParameters:
+                            invoice_number: { type: string, required: true, description: "Invoice number." }
+                          call: lago.list-numbers
+                          with:
+                            search_term: "{{invoice_number}}"
                         find-invoice-flow:
                           description: "Find an invoice by its number, through the billing flow."
                           ref: billing.find-invoice
+                        all-numbers-flow:
+                          description: "Return the number of every invoice, through the billing flow."
+                          ref: billing.all-numbers
                       resources:
                         invoice:
                           uri: "lago://invoices/{number}"
@@ -350,12 +415,24 @@ public class McpOutputSelectIntegrationTest {
                             return;
                         }
                         response.setStatus(Status.SUCCESS_OK);
-                        response.setEntity(INVOICES, MediaType.APPLICATION_JSON);
+                        response.setEntity("MANY".equals(request.getResourceRef()
+                                .getQueryAsForm().getFirstValue("search_term"))
+                                        ? manyInvoices(100_001) : INVOICES,
+                                MediaType.APPLICATION_JSON);
                     }
                 };
             }
         });
         return component;
+    }
+
+    private static String manyInvoices(int count) {
+        StringBuilder json = new StringBuilder("{\"invoices\": [");
+        for (int i = 0; i < count; i++) {
+            json.append(i == 0 ? "" : ",").append("{\"number\": \"RAF-").append(i)
+                    .append("\"}");
+        }
+        return json.append("]}").toString();
     }
 
     private static int findFreePort() throws Exception {
