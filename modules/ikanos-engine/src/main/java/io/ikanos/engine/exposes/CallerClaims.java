@@ -87,6 +87,10 @@ public final class CallerClaims {
      * <p>The engine does not validate these claims: passing them asserts that the caller holds
      * them.</p>
      *
+     * <p>A claim with a {@code null} value, as a token's {@code "tenant": null}, reads as a claim
+     * the caller does not hold: a template that reads it fails and an access check that requires
+     * it denies the call. A claim without a name is left out.</p>
+     *
      * @param claims the validated claims, by claim name, or {@code null}
      * @return the caller root ({@code {claims: {...}}}), or {@code null} for {@code null} claims
      */
@@ -203,7 +207,8 @@ public final class CallerClaims {
         List<String> rejected = new ArrayList<>();
         if (claims != null) {
             claims.forEach((name, value) -> {
-                Object text = text(value);
+                // A claim without a name, or with a null value (#1556), is not in the view
+                Object text = name == null ? null : text(value);
                 if (text != null) {
                     view.put(name, text);
                 } else if (name != null && name.contains(".")) {

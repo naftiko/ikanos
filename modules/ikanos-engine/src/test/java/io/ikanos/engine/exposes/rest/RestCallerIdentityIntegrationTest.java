@@ -36,6 +36,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.JWSObject;
+import com.nimbusds.jose.Payload;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
@@ -287,6 +289,45 @@ public class RestCallerIdentityIntegrationTest {
         assertEquals(403, response.statusCode(), response.body());
         assertTrue(response.body().contains("realm_access.groups"), response.body());
         assertTrue(upstreamRequests.isEmpty(), "#998: no empty identity may reach the upstream");
+    }
+
+    @Test
+    public void operationShouldRunWhenTheTokenCarriesANullClaim() throws Exception {
+        // #1556: a JSON null claim reaches the validated claims as null, and used to fail every
+        // request with that token
+        HttpResponse<String> response = get("/records", tokenWithNullClaim(
+                new JWTClaimsSet.Builder().subject("alice").claim("roles", List.of("editor")),
+                "tenant"));
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("alice", upstreamRequests.get(0).get("X-User-Id"));
+    }
+
+    @Test
+    public void operationShouldRefuseTheCallWhenTheClaimItReadsIsNull() throws Exception {
+        HttpResponse<String> response = get("/profile", tokenWithNullClaim(
+                new JWTClaimsSet.Builder().subject("alice").claim("roles", List.of("editor")),
+                "email"));
+
+        assertEquals(403, response.statusCode(), response.body());
+        assertTrue(response.body().contains("auth.claims.email"), response.body());
+        assertTrue(upstreamRequests.isEmpty(), "#1556: a null claim reads as a missing one");
+    }
+
+    /**
+     * A token whose payload also holds {@code "<name>": null}, which {@link JWTClaimsSet} leaves
+     * out when it serializes, so the payload is written as text.
+     */
+    private String tokenWithNullClaim(JWTClaimsSet.Builder claims, String name) throws Exception {
+        String payload = claims.issuer(issuer)
+                .audience("http://127.0.0.1:" + port + "/api")
+                .expirationTime(new Date(System.currentTimeMillis() + 300_000))
+                .build().toString();
+        JWSObject jwt = new JWSObject(
+                new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(signingKey.getKeyID()).build(),
+                new Payload("{\"" + name + "\":null," + payload.substring(1)));
+        jwt.sign(new RSASSASigner(signingKey));
+        return jwt.serialize();
     }
 
     private String token(JWTClaimsSet.Builder claims) throws Exception {
