@@ -4024,6 +4024,9 @@
           "$ref": "#/$defs/TunnelConfig",
           "description": "Optional reverse-tunnel transport for reaching APIs behind a firewall. When set, the engine dials the consumed API through the configured overlay instead of the public internet. The TLS / authentication layer declared via `authentication` runs unchanged on top of the tunnel.\n\n**Engine support** \u2014 declarative only in this schema version; runtime engine wiring lands in a later release. Capabilities that declare `tunnel:` parse and validate today, but the engine still dials the public `baseUri` directly until the embedded tunnel feature is enabled. See the Reverse Tunnel guide for the sidecar pattern that works today."
         },
+        "resiliency": {
+          "$ref": "#/$defs/ConsumedResiliency"
+        },
         "resources": {
           "type": "object",
           "propertyNames": {
@@ -4040,6 +4043,32 @@
         "namespace",
         "type",
         "baseUri"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedResiliency": {
+      "type": "object",
+      "description": "How the adapter reacts when its upstream fails for a moment. Holds `retry` only.",
+      "properties": {
+        "retry": {
+          "type": "object",
+          "description": "Send a failed call again. Off unless declared. A call is sent again only when it is idempotent (see the operation's `idempotent`) and the upstream gave no answer (connection refused or lost, timeout) or answered `429`, `502`, `503` or `504`; never on a TLS or certificate failure. The wait before the second attempt is random, up to 200 ms, and that bound doubles at each attempt; a `Retry-After` header of the answer (seconds or a date) is the shortest wait. No attempt starts more than 30 seconds after the first one was sent: when the wait would pass that limit, the call ends at once. The caller gets the last answer. A token renewed after a `401` does not count as an attempt. Not applied to `forward` mode.",
+          "properties": {
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 5,
+              "description": "How many times a call may be sent, the first one included."
+            }
+          },
+          "required": [
+            "maxAttempts"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "retry"
       ],
       "additionalProperties": false
     },
@@ -4229,7 +4258,7 @@
         },
         "idempotent": {
           "type": "boolean",
-          "description": "Whether sending the operation twice has the effect of sending it once. In a durability mode other than `none`, a call that a restart or a failover cut off after it was sent, before its answer was journaled, is sent again on resume only when it is idempotent; otherwise the tool answers an error result naming the call (`interrupted-call`). Defaults to the method's own semantics (RFC 9110): `true` for `GET`, `HEAD`, `PUT` and `DELETE`, `false` for `POST` and `PATCH`. Declare `true` on a `POST` the upstream deduplicates, or `false` on a `PUT` or `DELETE` that must never run twice."
+          "description": "Whether sending the operation twice has the effect of sending it once. The adapter's `resiliency.retry` sends a failed call again only when it is. In a durability mode other than `none`, a call that a restart or a failover cut off after it was sent, before its answer was journaled, is sent again on resume only when it is idempotent; otherwise the tool answers an error result naming the call (`interrupted-call`). Defaults to the method's own semantics (RFC 9110): `true` for `GET`, `HEAD`, `PUT` and `DELETE`, `false` for `POST` and `PATCH`. Declare `true` on a `POST` the upstream deduplicates, or `false` on a `PUT` or `DELETE` that must never run twice."
         }
       },
       "required": [
@@ -7421,6 +7450,9 @@
           "$ref": "#/$defs/TunnelConfig",
           "description": "Optional reverse-tunnel transport, as on `ConsumesHttp`."
         },
+        "resiliency": {
+          "$ref": "#/$defs/ConsumedResiliency"
+        },
         "inputParameters": {
           "type": "object",
           "propertyNames": {
@@ -7499,6 +7531,10 @@
             "$ref": "#/$defs/ConsumedOutputParameter"
           },
           "description": "Values extracted with JsonPath from the response document, as on `ConsumedHttpOperation`. Never inferred from the document."
+        },
+        "idempotent": {
+          "type": "boolean",
+          "description": "Whether sending the operation twice has the effect of sending it once, as on `ConsumedHttpOperation`: it decides whether the adapter's `resiliency.retry`, or a resume after a restart, sends a call again. Defaults to the semantics of the document's method (RFC 9110): `true` for `GET`, `HEAD`, `PUT` and `DELETE`, `false` for `POST` and `PATCH`."
         }
       },
       "additionalProperties": false

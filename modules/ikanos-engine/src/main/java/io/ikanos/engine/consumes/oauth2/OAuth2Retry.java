@@ -13,16 +13,13 @@
  */
 package io.ikanos.engine.consumes.oauth2;
 
-import java.io.IOException;
-import java.io.InputStream;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.ChallengeResponse;
 import org.restlet.data.ChallengeScheme;
 import org.restlet.data.Status;
-import org.restlet.representation.ByteArrayRepresentation;
-import org.restlet.representation.Representation;
+import io.ikanos.engine.consumes.ReplayableBody;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 
 /**
@@ -59,22 +56,15 @@ public final class OAuth2Retry {
      */
     public static Response handle(Restlet client, Request request, Response response,
             OAuth2TokenManager tokens) {
-        // Decided before sending: a streamed body reads as unavailable once it was sent
-        boolean replayable = tokens != null && canReplay(request);
-        // And the body is copied before sending: the client releases what it sent, and an
-        // in-memory byte array (a multipart body) can be read only once, so the first send
-        // gets a copy too
-        Representation original = request.getEntity();
-        byte[] body = replayable ? snapshot(original) : null;
-        if (replayable && body == null && original != null && original.isAvailable()
-                && original.getSize() != 0) {
-            replayable = false;
-        }
-        if (body != null) {
-            request.setEntity(copy(original, body));
+        // Decided and copied before sending: a streamed body reads as unavailable once it was
+        // sent, and the client releases what it sent
+        ReplayableBody body = tokens != null && canReplay(request)
+                ? ReplayableBody.of(request.getEntity()) : null;
+        if (body != null && body.hasContent()) {
+            request.setEntity(body.next());
         }
         client.handle(request, response);
-        if (!replayable || !isRejected(response)) {
+        if (body == null || !isRejected(response)) {
             return response;
         }
         String failed = request.getChallengeResponse().getRawValue();
@@ -93,8 +83,8 @@ public final class OAuth2Retry {
         release(response);
         TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(tokens.getNamespace());
         attach(request, renewed);
-        if (body != null) {
-            request.setEntity(copy(original, body));
+        if (body.hasContent()) {
+            request.setEntity(body.next());
         }
         Response retry = new Response(request);
         client.handle(request, retry);
@@ -105,33 +95,6 @@ public final class OAuth2Retry {
         if (response.getEntity() != null) {
             response.getEntity().release();
         }
-    }
-
-    /** The bytes of a body that can be read again, or {@code null} for none or unreadable. */
-    private static byte[] snapshot(Representation entity) {
-        if (entity == null || !entity.isAvailable() || entity.getSize() == 0) {
-            return null;
-        }
-        try (InputStream in = entity.getStream()) {
-            return in == null ? null : in.readAllBytes();
-        } catch (IOException e) {
-            return null;
-        }
-    }
-
-    /**
-     * A new body with {@code bytes} and the metadata of {@code original}, with its size set, so
-     * it is sent with {@code Content-Length} rather than chunked.
-     */
-    private static Representation copy(Representation original, byte[] bytes) {
-        ByteArrayRepresentation copy =
-                new ByteArrayRepresentation(bytes, original.getMediaType());
-        copy.setSize(bytes.length);
-        copy.setCharacterSet(original.getCharacterSet());
-        copy.setLanguages(original.getLanguages());
-        copy.setEncodings(original.getEncodings());
-        copy.setDisposition(original.getDisposition());
-        return copy;
     }
 
     /** Puts {@code token} on {@code request} as {@code Authorization: Bearer}. */
@@ -157,10 +120,7 @@ public final class OAuth2Retry {
                 || sent.getRawValue() == null) {
             return false;
         }
-        Representation entity = request.getEntity();
         // A forwarded GET carries the caller's empty, transient entity: nothing to read twice.
-        // A byte array is in memory, whatever it says: only a caller's stream is refused.
-        return entity == null || !entity.isAvailable() || entity.getSize() == 0
-                || !entity.isTransient() || entity instanceof ByteArrayRepresentation;
+        return ReplayableBody.canRead(request.getEntity());
     }
 }

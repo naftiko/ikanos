@@ -36,6 +36,7 @@ public class OasOperationSpec extends OperationSpec {
     private final AtomicReference<String> operationId = new AtomicReference<>();
     private final AtomicReference<String> contentType = new AtomicReference<>();
     private final AtomicReference<Object> body = new AtomicReference<>();
+    private final AtomicReference<Boolean> idempotent = new AtomicReference<>();
 
     /** @return the contract's {@code operationId}, or {@code null} to use the key */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -68,6 +69,19 @@ public class OasOperationSpec extends OperationSpec {
 
     public void setBody(Object body) {
         this.body.set(body);
+    }
+
+    /**
+     * @return whether the operation may be sent twice, as on a {@code type: http} operation, or
+     *         {@code null} to decide by the contract's method
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getIdempotent() {
+        return idempotent.get();
+    }
+
+    public void setIdempotent(Boolean idempotent) {
+        this.idempotent.set(idempotent);
     }
 
     /** @return the {@code operationId} the operation names in the contract */

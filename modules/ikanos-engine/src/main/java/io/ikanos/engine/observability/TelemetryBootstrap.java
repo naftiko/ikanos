@@ -86,6 +86,8 @@ public class TelemetryBootstrap {
     public static final AttributeKey<String> ATTR_HTTP_METHOD = AttributeKey.stringKey("http.request.method");
     public static final AttributeKey<String> ATTR_HTTP_URL = AttributeKey.stringKey("url.full");
     public static final AttributeKey<Long> ATTR_HTTP_STATUS_CODE = AttributeKey.longKey("http.response.status_code");
+    /** How many times the request was sent before this one: only on a retry (#384). */
+    public static final AttributeKey<Long> ATTR_HTTP_RESEND_COUNT = AttributeKey.longKey("http.request.resend_count");
     public static final AttributeKey<String> ATTR_AGGREGATE_REF = AttributeKey.stringKey("ikanos.aggregate.ref");
     /** The calling agent, following the OpenTelemetry GenAI semantic conventions (issue #483). */
     public static final AttributeKey<String> ATTR_AGENT_ID = AttributeKey.stringKey("gen_ai.agent.id");

@@ -124,6 +124,18 @@ public final class DurableScope {
         }
     }
 
+    /**
+     * Throws {@link Stopped} when the action in progress belongs to a journaled run that is
+     * cancelled or shutting down: for an action that waits, such as a consumed call between two
+     * attempts. It is left without an outcome, to run again if the run resumes.
+     */
+    public static void stopIfStopping() {
+        DurableScope scope = current();
+        if (scope != null) {
+            scope.checkNotStopping();
+        }
+    }
+
     /** The scope of the current thread, or {@code null} when its steps run directly. */
     static DurableScope current() {
         return CURRENT.get();

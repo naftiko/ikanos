@@ -249,7 +249,7 @@ public record Freshness(Long ttlMs, boolean privateOnly) {
         }
     }
 
-    private static Long httpDate(String value) {
+    static Long httpDate(String value) {
         String trimmed = value.trim();
         for (DateTimeFormatter format : HTTP_DATES) {
             try {

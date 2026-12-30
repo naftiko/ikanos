@@ -218,6 +218,7 @@ public final class OasClientExpander {
             return null;
         }
         http.setTunnel(oas.getTunnel());
+        http.setResiliency(oas.getResiliency());
         Map<String, InputParameterSpec> adapterInputs = new LinkedHashMap<>();
         for (InputParameterSpec input : oas.getInputParameters()) {
             adapterInputs.put(input.getName(), input);
@@ -1657,6 +1658,7 @@ public final class OasClientExpander {
                             ? located.operation().getDescription()
                             : located.operation().getSummary()));
             http.setOutputParameters(operation.getOutputParameters());
+            http.setIdempotent(operation.getIdempotent());
 
             Map<String, String> pathKeys = new LinkedHashMap<>();
             Map<String, InputParameterSpec> httpInputs = new LinkedHashMap<>();

@@ -197,6 +197,17 @@ class OasClientExpanderTest {
                 """, "method OPTIONS");
     }
 
+    @Test
+    void expandShouldKeepIdempotentAndLeaveItToTheMethodOtherwise() throws IOException {
+        HttpClientSpec http = expanded("""
+                createPet: { idempotent: true }
+                upload: {}
+                """);
+
+        assertEquals(Boolean.TRUE, operation(http, "createPet").getIdempotent());
+        assertNull(operation(http, "upload").getIdempotent());
+    }
+
     // -- parameters -----------------------------------------------------------------------------
 
     @Test
