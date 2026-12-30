@@ -73,11 +73,22 @@ public final class SchedulableValidator {
 
     /** A read of the caller's validated token, in a template, a guard or a body marker. */
     private static final Pattern CALLER = Pattern.compile(
-            "(?<![A-Za-z0-9_.$-])" + Pattern.quote(Templates.CALLER_ROOT) + "\\.claims\\b");
+            "(?<![A-Za-z0-9_.$-])(?:this\\s*\\.\\s*)*" + Pattern.quote(Templates.CALLER_ROOT)
+                    + "\\s*(?:\\.\\s*this\\s*)*"
+                    + "(?:\\.\\s*claims\\b|\\[\\s*[\"']claims[\"']\\s*\\])");
 
     /** The fields whose text describes rather than runs. */
     private static final Set<String> PROSE = Set.of("description", "title", "summary",
             "examples", "tags");
+
+    /** The maps whose keys are names the author gives, so that none of those is prose. */
+    private static final Set<String> NAMES = Set.of("inputParameters", "outputParameters",
+            "outParameters", "properties", "mappings", "fields", "documents", "operations",
+            "resources", "procedures", "tools", "steps");
+
+    /** The fields whose value is the author's own, at any depth: nothing in it is prose. */
+    private static final Set<String> VALUES = Set.of("with", "body", "data", "value", "const",
+            "default", "arguments", "headers", "tokenRequestParameters");
 
     private SchedulableValidator() {
     }
@@ -125,7 +136,10 @@ public final class SchedulableValidator {
                                 + (schedules.getAdminScope() == null ? ""
                                         : " For an administrator, it lists every caller's"
                                                 + " schedules: 'own' says which are yours, and"
-                                                + " 'subject' and 'clientId' who created each."));
+                                                + " 'subject', 'clientId', 'issuer' and"
+                                                + " 'adapter' who created each. 'truncated' says"
+                                                + " that newer schedules of other callers are"
+                                                + " left out."));
                 McpToolHintsSpec hints = new McpToolHintsSpec();
                 hints.setReadOnly(true);
                 hints.setIdempotent(true);
@@ -411,16 +425,28 @@ public final class SchedulableValidator {
 
     /** Whether a declaration reads the caller's token in anything but its prose. */
     static boolean reads(JsonNode node) {
+        return reads(node, false, false);
+    }
+
+    /**
+     * @param names whether the keys of {@code node} are names the author gives
+     * @param values whether {@code node} is a value of the author's own
+     */
+    private static boolean reads(JsonNode node, boolean names, boolean values) {
         if (node == null) {
             return false;
         }
         if (node.isString()) {
-            return CALLER.matcher(node.asString()).find();
+            return CALLER.matcher(node.asString()).find()
+                    || Templates.readsCallerClaims(node.asString());
         }
         if (node.isObject()) {
             for (Map.Entry<String, JsonNode> entry : node.properties()) {
-                if (CALLER.matcher(entry.getKey()).find()
-                        || (!PROSE.contains(entry.getKey()) && reads(entry.getValue()))) {
+                String key = entry.getKey();
+                if (CALLER.matcher(key).find()
+                        || ((names || values || !PROSE.contains(key))
+                                && reads(entry.getValue(), !names && NAMES.contains(key),
+                                        values || (!names && VALUES.contains(key))))) {
                     return true;
                 }
             }
@@ -428,7 +454,7 @@ public final class SchedulableValidator {
         }
         if (node.isArray()) {
             for (JsonNode item : node) {
-                if (reads(item)) {
+                if (reads(item, false, values)) {
                     return true;
                 }
             }

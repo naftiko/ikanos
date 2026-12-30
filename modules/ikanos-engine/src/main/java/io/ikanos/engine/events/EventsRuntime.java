@@ -1101,7 +1101,9 @@ public final class EventsRuntime {
         AgentSchedules created = agentSchedules;
         if (created != null) {
             // Those callers created, after the declared ones: kind "agent"
-            list.addAll(created.operatorView());
+            if (created.operatorView(list)) {
+                root.put("truncated", true);
+            }
         }
         return root;
     }

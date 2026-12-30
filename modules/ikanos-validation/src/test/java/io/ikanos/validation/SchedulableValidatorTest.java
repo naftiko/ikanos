@@ -303,6 +303,24 @@ class SchedulableValidatorTest {
     }
 
     @Test
+    void readsShouldFindTheTokenUnderANameTheAuthorGaveAsAProseField() {
+        for (String read : List.of(
+                "{\"steps\":[{\"with\":{\"title\":\"For {{auth.claims.email}}\"}}]}",
+                "{\"inputParameters\":{\"tags\":{\"value\":\"{{auth.claims.sub}}\"}}}",
+                "{\"body\":{\"data\":{\"ticket\":{\"summary\":\"{{auth.claims.sub}}\"}}}}",
+                "{\"value\":\"{{auth.this.claims.sub}}\"}",
+                "{\"value\":\"{{#auth}}{{claims.sub}}{{/auth}}\"}",
+                "{\"onlyIf\":\"auth[\\\"claims\\\"].role == 'sales'\"}")) {
+            assertTrue(SchedulableValidator.reads(IkanosMappers.json().readTree(read)), read);
+        }
+        for (String prose : List.of(
+                "{\"inputParameters\":{\"title\":{\"description\":\"Not auth.claims\"}}}",
+                "{\"steps\":[{\"title\":\"Not auth.claims\"}],\"tags\":[\"auth.claims\"]}")) {
+            assertFalse(SchedulableValidator.reads(IkanosMappers.json().readTree(prose)), prose);
+        }
+    }
+
+    @Test
     void checkShouldRefuseASchedulableFlowThatAsksTheCaller() {
         List<String> errors = errors("""
                             - name: quote

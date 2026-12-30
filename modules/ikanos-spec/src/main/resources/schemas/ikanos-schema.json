@@ -5885,7 +5885,7 @@
           "type": "string",
           "minLength": 1,
           "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$",
-          "description": "A scope that lets a caller list and cancel every schedule on the flows this adapter's tools schedule, whoever created it; such a list carries who created each schedule, not the other callers' inputs. Needs `authentication: oauth2` on the adapter, over HTTP. Without it, nobody acts on another caller's schedules through MCP; operators use the control port."
+          "description": "A scope that lets a caller list and cancel every schedule on the flows this adapter's tools schedule, whoever created it; such a list carries who created each schedule (`subject`, `clientId`, `issuer`, `adapter`), not the other callers' inputs. It gives the caller's own schedules, then those of others among the 500 oldest, with `truncated: true` when there are more. Needs `authentication: oauth2` on the adapter, over HTTP. Without it, nobody acts on another caller's schedules through MCP; operators use the control port."
         },
         "sharedOwner": {
           "type": "boolean",

@@ -38,7 +38,6 @@ import io.ikanos.validation.SchedulableValidator;
 import io.modelcontextprotocol.spec.McpSchema;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -204,10 +203,7 @@ final class ScheduleTools {
             boolean all = isAdministrator(server);
             Set<String> flows = flowsOf(server);
             if (SchedulableValidator.ACTION_LIST.equals(tool.getScheduleAction())) {
-                ObjectNode listed = IkanosMappers.json().createObjectNode();
-                ArrayNode list = schedules.list(principal, flows, all);
-                listed.set("schedules", list);
-                return result(listed);
+                return result(schedules.list(principal, flows, all));
             }
             Object id = arguments == null ? null : arguments.get(SchedulableValidator.SCHEDULE_ID);
             if (!(id instanceof String scheduleId) || scheduleId.isBlank()) {

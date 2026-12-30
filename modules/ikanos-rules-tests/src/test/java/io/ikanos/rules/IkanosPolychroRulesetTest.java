@@ -3537,7 +3537,7 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void schedulableNeedsDurabilityRuleShouldFireOnEachSchedulableFlowUnderMemory() {
         assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-needs-durability", Stream.of(
-            "no-bounds", "no-forms", "reads-caller", "reaches-caller", "asks-caller",
+            "no-bounds", "no-forms", "reads-caller", "titles-caller", "reaches-caller", "asks-caller",
             "bad-inputs", "remind-quote")
             .map(flow -> FLOWS + flow + ".schedulable").toList());
     }
@@ -3551,7 +3551,8 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void schedulableNeedsServiceIdentityRuleShouldFireOnAFlowThatReachesTheCallersToken() {
         assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-needs-service-identity",
-            List.of(FLOWS + "reads-caller.schedulable", FLOWS + "reaches-caller.schedulable",
+            List.of(FLOWS + "reads-caller.schedulable", FLOWS + "titles-caller.schedulable",
+                FLOWS + "reaches-caller.schedulable",
                 FLOWS + "asks-caller.schedulable"));
     }
 

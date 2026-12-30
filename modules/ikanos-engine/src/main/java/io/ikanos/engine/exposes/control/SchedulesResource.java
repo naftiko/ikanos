@@ -41,7 +41,8 @@ import tools.jackson.databind.node.ObjectNode;
  * schedule: 202 when it started, 409 with the reason when it did not (a run still going, or
  * {@code on.when} not holding), 503 while the start cannot be recorded;</li>
  * <li>{@code POST /events/schedules/{scheduleId}/cancel}: cancels a schedule a caller created at
- * run time on a {@code schedulable} flow, listed with {@code kind: agent}.</li>
+ * run time on a {@code schedulable} flow, listed with {@code kind: agent}: the 500
+ * oldest, with {@code truncated: true} when there are more.</li>
  * </ul>
  *
  * <p>Each answers 404 when the capability declares no MCP Events, or the flow no schedule.</p>

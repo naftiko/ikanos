@@ -88,8 +88,8 @@ public final class AgentSchedules {
     /** The schedules taken in one read; the next read follows at once when more are due. */
     static final int BATCH = 100;
 
-    /** The scheduled times of a cron looked at to find its two closest. */
-    static final int INTERVAL_SAMPLE = 500;
+    /** The times of a cron looked at one after the other: more than a day has minutes. */
+    static final int INTERVAL_SAMPLE = 1500;
 
     /** The daylight-saving changes of a cron's zone looked at, and how far around each. */
     static final int MAX_ZONE_CHANGES = 200;
@@ -97,6 +97,9 @@ public final class AgentSchedules {
 
     /** How long a schedule that cannot be read waits before it is tried again. */
     static final Duration UNREADABLE_RETRY = Duration.ofHours(1);
+
+    /** How long after its expiry a schedule whose last time no key opened is kept. */
+    static final Duration UNOPENED_KEPT = Duration.ofHours(24);
 
     /** The scheduled times walked to find the latest one missed; past it, the last found. */
     static final int MAX_MISSED = 100_000;
@@ -107,7 +110,10 @@ public final class AgentSchedules {
     /** The longest cron expression a caller may send. */
     static final int MAX_EXPRESSION = 120;
 
-    /** The schedules an operator's list and an administrator's list give at most. */
+    /**
+     * The schedules an operator's list gives at most, the oldest, and those of other callers an
+     * administrator's list does. A list that leaves some out says so.
+     */
     static final int MAX_LISTED = 500;
 
     /** How long after its expiry a schedule nothing reads any more is purged. */
@@ -395,6 +401,7 @@ public final class AgentSchedules {
         }
         if (CRON.equals(form)) {
             requireInterval(times, first, expiresAt, minInterval);
+            requireIntervalAcrossDays(times, now, expiresAt, minInterval, ZoneId.of(spec.zone()));
             // And around each daylight-saving change of the zone within the schedule's life,
             // where a local time that is skipped fires at the change, next to the one after it
             java.time.zone.ZoneRules rules = ZoneId.of(spec.zone()).getRules();
@@ -438,6 +445,33 @@ public final class AgentSchedules {
                         + following);
             }
             previous = following;
+        }
+    }
+
+    /**
+     * Refuses a cron with two times nearer than {@code minInterval} on either side of a
+     * midnight before {@code until}. The times of a day are the same on each day the cron runs,
+     * so the first ones show how near they are; which days follow each other changes with the
+     * month and the year.
+     */
+    private static void requireIntervalAcrossDays(ScheduleTimes times, Instant now,
+            Instant until, long minInterval, ZoneId zone) {
+        java.time.LocalDate day = now.atZone(zone).toLocalDate().plusDays(1);
+        while (true) {
+            Instant midnight = day.atStartOfDay(zone).toInstant();
+            Instant from = midnight.minusMillis(minInterval + 1);
+            Instant near = times.next(from.isBefore(now) ? now : from).orElse(null);
+            if (near == null || near.isAfter(until)) {
+                return;
+            }
+            if (near.isBefore(midnight)) {
+                requireInterval(times, near, min(until, midnight.plusMillis(minInterval)),
+                        minInterval);
+                day = day.plusDays(1);
+            } else {
+                // Nothing before this midnight: on to the end of the next day the cron runs
+                day = near.atZone(zone).toLocalDate().plusDays(1);
+            }
         }
     }
 
@@ -531,15 +565,26 @@ public final class AgentSchedules {
     // Listing and cancelling
 
     /**
-     * The schedules of {@code principal} on the flows {@code flows}, or, for an administrator,
-     * every schedule on them, as a tool gives them. A caller's own schedules carry their inputs;
-     * an administrator's list carries who created each one instead.
+     * The schedules of {@code principal} on the flows {@code flows}, as a tool gives them, then,
+     * for an administrator, those of the other callers. A caller's own schedules carry their
+     * inputs; an administrator's list carries who created each one instead.
+     *
+     * @return {@code {"schedules": [...]}}, with {@code "truncated": true} when the oldest
+     *         {@value #MAX_LISTED} schedules an administrator is given are not all there are
      */
-    public ArrayNode list(Principal principal, Collection<String> flows, boolean all) {
+    public ObjectNode list(Principal principal, Collection<String> flows, boolean all) {
         Collection<String> known = known(flows);
-        List<StoredSchedule> found = all ? store.list(known, MAX_LISTED)
-                : store.listOwned(principal.owner(), known);
-        ArrayNode list = IkanosMappers.json().createArrayNode();
+        List<StoredSchedule> found = new ArrayList<>(store.listOwned(principal.owner(), known));
+        boolean truncated = false;
+        if (all) {
+            List<StoredSchedule> every = store.list(known, MAX_LISTED + 1);
+            truncated = every.size() > MAX_LISTED;
+            every.stream().limit(MAX_LISTED)
+                    .filter(schedule -> !schedule.owner().equals(principal.owner()))
+                    .forEach(found::add);
+        }
+        ObjectNode listed = IkanosMappers.json().createObjectNode();
+        ArrayNode list = listed.putArray("schedules");
         for (StoredSchedule schedule : found) {
             ObjectNode view = view(schedule);
             boolean own = schedule.owner().equals(principal.owner());
@@ -555,7 +600,10 @@ public final class AgentSchedules {
             }
             list.add(view);
         }
-        return list;
+        if (truncated) {
+            listed.put("truncated", true);
+        }
+        return listed;
     }
 
     /**
@@ -638,16 +686,21 @@ public final class AgentSchedules {
 
     // Operations
 
-    /** Every schedule, as operators see them: with who created each one, without its inputs. */
-    ArrayNode operatorView() {
-        ArrayNode list = IkanosMappers.json().createArrayNode();
-        for (StoredSchedule schedule : store.list(targets.keySet(), MAX_LISTED)) {
+    /**
+     * Adds the oldest {@value #MAX_LISTED} schedules to {@code list}, as operators see them:
+     * with who created each one, without its inputs.
+     *
+     * @return whether there are more
+     */
+    boolean operatorView(ArrayNode list) {
+        List<StoredSchedule> found = store.list(targets.keySet(), MAX_LISTED + 1);
+        for (StoredSchedule schedule : found.subList(0, Math.min(found.size(), MAX_LISTED))) {
             ObjectNode view = view(schedule);
             view.put("kind", "agent");
             putCreator(view, schedule);
             list.add(view);
         }
-        return list;
+        return found.size() > MAX_LISTED;
     }
 
     /**
@@ -776,6 +829,11 @@ public final class AgentSchedules {
     }
 
     private void fire(StoredSchedule schedule, Instant now) {
+        StoredSchedule current = store.get(schedule.id()).orElse(null);
+        if (current == null || !current.nextAt().equals(schedule.nextAt())) {
+            // Cancelled, or moved by another reader, since the batch was read
+            return;
+        }
         Target target = targets.get(schedule.flow());
         ScheduleTimes times = times(schedule);
         // The latest time that has come: those before it were missed, and fire as this one
@@ -801,17 +859,26 @@ public final class AgentSchedules {
             }
             return;
         }
+        boolean last = next == null || next.isAfter(schedule.expiresAt());
         String status;
         Map<String, Object> inputs = open(schedule);
-        if (inputs == null) {
+        if (starter.wasStarted(target.trigger(), eventId(schedule, scheduledAt))) {
+            // Started before, by a read whose move failed or by another replica
+            status = REPEATED;
+        } else if (inputs == null) {
             LOGGER.log(Level.WARNING, () -> "Schedule '" + schedule.id() + "' of flow '"
                     + schedule.flow() + "' cannot be opened with this capability's sealing key:"
                     + " its time " + schedule.nextAt() + " is skipped");
             skip(schedule.flow(), REFUSED);
             status = SKIPPED + REFUSED;
-        } else if (starter.wasStarted(target.trigger(), eventId(schedule, scheduledAt))) {
-            // Started before, by a read whose move failed or by another replica
-            status = REPEATED;
+            if (last && schedule.expiresAt().plus(UNOPENED_KEPT).isAfter(now)) {
+                // Its last time: kept a while for a replica, or a restart, that has its key
+                audit("fired", schedule, "scheduledAt=" + scheduledAt + " status=" + status);
+                synchronized (aside) {
+                    aside.put(schedule.id(), now.plus(UNREADABLE_RETRY));
+                }
+                return;
+            }
         } else if (starter.isRunning(schedule.id())) {
             skip(schedule.flow(), OVERLAP);
             status = SKIPPED + OVERLAP;
@@ -822,9 +889,10 @@ public final class AgentSchedules {
         }
         audit("fired", schedule, "scheduledAt=" + scheduledAt + " status=" + status
                 + (missed > 0 ? " missed=" + missed : ""));
-        if (next == null || next.isAfter(schedule.expiresAt())) {
+        if (last) {
             if (store.delete(schedule.id())) {
-                audit(times == null ? "completed" : "expired", schedule,
+                boolean ran = STARTED.equals(status) || REPEATED.equals(status);
+                audit(times == null && ran ? "completed" : "expired", schedule,
                         "expiresAt=" + schedule.expiresAt());
             }
         } else {

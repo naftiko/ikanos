@@ -339,20 +339,42 @@ final class TriggeredExecutions {
                 null, List.of());
     }
 
-    /** Whether the store keeps an execution of the trigger's flow started for {@code key}. */
+    /**
+     * Whether the store keeps an execution of the trigger's flow started for {@code key}. A
+     * start cut short before its input was recorded does not count: {@link #startRecorded}
+     * decides what follows it.
+     */
     boolean wasStarted(FlowTrigger trigger, String key) {
-        return runner != null
-                && runner.record(new ExecutionId(baseId(trigger.ref(), key))).isPresent();
+        if (runner == null) {
+            return false;
+        }
+        String base = baseId(trigger.ref(), key);
+        for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
+            ExecutionId id = generationId(base, generation);
+            if (runner.record(id).isEmpty()) {
+                return false;
+            }
+            if (runner.input(id).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ExecutionId generationId(String base, int generation) {
+        return new ExecutionId(generation == 1 ? base : base + "~" + generation);
     }
 
     /**
      * Whether an execution the schedule {@code scheduleId} started is still going: one that
      * runs, waits for its next attempt or is parked on an {@code await} step, on any replica.
+     * One whose input was never recorded runs nothing, so it does not count.
      */
     boolean isScheduleRunning(String scheduleId) {
         return runner != null
-                && (!runner.listLabelled(ExecutionStatus.RUNNING, AgentSchedules.LABEL,
-                        scheduleId, null, 1).isEmpty()
+                && (runner.listLabelled(ExecutionStatus.RUNNING, AgentSchedules.LABEL,
+                        scheduleId, null, MAX_GENERATIONS).stream()
+                        .anyMatch(record -> runner.input(record.executionId()).isPresent())
                         || !runner.listLabelled(ExecutionStatus.SUSPENDED, AgentSchedules.LABEL,
                                 scheduleId, null, 1).isEmpty());
     }
@@ -385,7 +407,7 @@ final class TriggeredExecutions {
         }
         String base = baseId(trigger.ref(), key);
         for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
-            ExecutionId id = new ExecutionId(generation == 1 ? base : base + "~" + generation);
+            ExecutionId id = generationId(base, generation);
             // A repeat of an execution fully recorded is decided without its lock: while the
             // flow runs, its run holds the lock (and, on a shared store, the lease), so a start
             // would wait for the flow to end, or fail on another replica, rather than drop the

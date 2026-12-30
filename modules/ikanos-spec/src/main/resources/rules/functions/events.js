@@ -1181,21 +1181,32 @@ function checkSchedules(document, check, results) {
 const SCHEDULABLE_BOUNDS = ["minIntervalMs", "maxPerPrincipal", "maxLifetimeMs"];
 const SCHEDULABLE_FORMS = ["at", "cron", "everyMs"];
 /** A read of the caller's validated token, in a template, a guard or a body marker. */
-const CALLER_CLAIMS = /(^|[^A-Za-z0-9_.$-])auth\.claims\b/;
+const CALLER_CLAIMS = new RegExp("(^|[^A-Za-z0-9_.$-])(this\\s*\\.\\s*)*auth\\s*(\\.\\s*this\\s*)*"
+  + "(\\.\\s*claims\\b|\\[\\s*[\"']claims[\"']\\s*\\])");
+/** A section over the root, in which `claims` is read relative to it. */
+const CALLER_SECTION = /\{\{\s*#\s*(this\s*\.\s*)*auth\s*\}\}[^]*\{\{[^}]*\bclaims\b/;
 /** The fields whose text describes rather than runs. */
 const PROSE = ["description", "title", "summary", "examples", "tags"];
+/** The maps whose keys are names the author gives, so that none of those is prose. */
+const NAMES = ["inputParameters", "outputParameters", "outParameters", "properties", "mappings",
+  "fields", "documents", "operations", "resources", "procedures", "tools", "steps"];
+/** The fields whose value is the author's own, at any depth: nothing in it is prose. */
+const VALUES = ["with", "body", "data", "value", "const", "default", "arguments", "headers",
+  "tokenRequestParameters"];
 
 /** Whether a declaration reads the caller's token in anything but its prose. */
-function readsCaller(node, skipped) {
+function readsCaller(node, skipped, names = false, values = false) {
   if (typeof node === "string") {
-    return CALLER_CLAIMS.test(node);
+    return CALLER_CLAIMS.test(node) || CALLER_SECTION.test(node);
   }
   if (Array.isArray(node)) {
-    return node.some((item) => readsCaller(item, []));
+    return node.some((item) => readsCaller(item, [], false, values));
   }
   if (isObject(node)) {
     return Object.entries(node).some(([key, value]) => CALLER_CLAIMS.test(key)
-      || (!PROSE.includes(key) && !skipped.includes(key) && readsCaller(value, [])));
+      || ((names || values || !PROSE.includes(key)) && !skipped.includes(key)
+        && readsCaller(value, [], !names && NAMES.includes(key),
+          values || (!names && VALUES.includes(key)))));
   }
   return false;
 }

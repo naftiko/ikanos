@@ -305,6 +305,16 @@ class AgentSchedulesTest {
                 .path("scheduleId").asString();
     }
 
+    private ArrayNode listed(Principal principal, String flow, boolean all) {
+        return (ArrayNode) replica.schedules.list(principal, Set.of(flow), all).get("schedules");
+    }
+
+    private ArrayNode operatorView() {
+        ArrayNode list = IkanosMappers.json().createArrayNode();
+        assertFalse(replica.schedules.operatorView(list));
+        return list;
+    }
+
     private String refusal(String schedule) {
         return assertThrows(RefusedException.class, () -> replica.schedules.create(FLOW, ALICE,
                 quote("Q-1"), schedule(schedule))).getMessage();
@@ -550,7 +560,7 @@ class AgentSchedulesTest {
         String mine = create(ALICE, "Q-1", "{\"cron\": \"0 9 * * *\"}");
         create(BOB, "Q-2", "{\"everyMs\": 7200000}");
 
-        ArrayNode listed = replica.schedules.list(ALICE, Set.of(FLOW), false);
+        ArrayNode listed = listed(ALICE, FLOW, false);
 
         assertEquals(1, listed.size());
         assertEquals(mine, listed.get(0).path("scheduleId").asString());
@@ -568,7 +578,7 @@ class AgentSchedulesTest {
         clock.plus(Duration.ofSeconds(1));
         create(BOB, "Q-2", "{\"everyMs\": 7200000}");
 
-        ArrayNode listed = replica.schedules.list(ALICE, Set.of(FLOW), true);
+        ArrayNode listed = listed(ALICE, FLOW, true);
 
         assertEquals(2, listed.size());
         JsonNode bobs = listed.get(1);
@@ -579,11 +589,34 @@ class AgentSchedulesTest {
     }
 
     @Test
+    void anAdministratorsListShouldSayWhenItIsCutAndStillGiveTheirOwn() {
+        Instant due = clock.instant().plus(Duration.ofDays(1));
+        for (int i = 0; i < AgentSchedules.MAX_LISTED; i++) {
+            stores.schedules().create(new StoredSchedule("sch_" + i, FLOW, BOB.owner(), "bob",
+                    null, "everyMs", "7200000", null, due, due.plus(Duration.ofDays(1)),
+                    clock.instant(), null, null, new byte[] {1}), 10_000);
+        }
+        assertFalse(replica.schedules.list(ALICE, Set.of(FLOW), true).has("truncated"));
+        clock.plus(Duration.ofSeconds(1));
+        String mine = create(ALICE, "Q-1", "{\"everyMs\": 7200000}");
+
+        JsonNode administrators = replica.schedules.list(ALICE, Set.of(FLOW), true);
+
+        assertTrue(administrators.path("truncated").asBoolean());
+        assertEquals(AgentSchedules.MAX_LISTED + 1, administrators.path("schedules").size());
+        assertEquals(mine, administrators.path("schedules").get(0).path("scheduleId").asString());
+        assertFalse(replica.schedules.list(ALICE, Set.of(FLOW), false).has("truncated"));
+        ArrayNode operators = IkanosMappers.json().createArrayNode();
+        assertTrue(replica.schedules.operatorView(operators));
+        assertEquals(AgentSchedules.MAX_LISTED, operators.size());
+    }
+
+    @Test
     void listShouldKeepToTheFlowsItIsAskedFor() {
         create(ALICE, "Q-1", "{\"everyMs\": 7200000}");
 
-        assertEquals(0, replica.schedules.list(ALICE, Set.of(OTHER_FLOW), true).size());
-        assertEquals(0, replica.schedules.list(ALICE, Set.of("sales.unknown"), true).size());
+        assertEquals(0, listed(ALICE, OTHER_FLOW, true).size());
+        assertEquals(0, listed(ALICE, "sales.unknown", true).size());
     }
 
     @Test
@@ -812,6 +845,94 @@ class AgentSchedulesTest {
     }
 
     @Test
+    void fireDueShouldKeepAOneTimeScheduleAnotherSealingKeyWroteForAReplicaThatOpensIt() {
+        String id = create(ALICE, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
+        Replica rekeyed = rekeyed();
+        clock.plus(Duration.ofHours(2));
+
+        rekeyed.schedules.fireDue();
+
+        assertTrue(stores.schedules().get(id).isPresent());
+        assertTrue(audit.getLast().endsWith("status=skipped: refused"), audit.getLast());
+        replica.schedules.fireDue();
+        assertEquals(1, replica.started.size());
+        assertTrue(audit.getLast().startsWith("schedule.completed id=" + id), audit.getLast());
+    }
+
+    @Test
+    void fireDueShouldRemoveAOneTimeScheduleNoKeyOpenedForADayAsExpired() {
+        String id = create(ALICE, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
+        Replica rekeyed = rekeyed();
+        clock.plus(Duration.ofHours(2).plus(AgentSchedules.UNOPENED_KEPT));
+
+        rekeyed.schedules.fireDue();
+
+        assertTrue(stores.schedules().get(id).isEmpty());
+        assertTrue(audit.getLast().startsWith("schedule.expired id=" + id), audit.getLast());
+    }
+
+    private Replica rekeyed() {
+        byte[] other = new byte[16];
+        other[0] = 1;
+        return replica("a", stores.schedules(), new SecretKeySpec(other, "AES"));
+    }
+
+    @Test
+    void fireDueShouldStartATimeWhoseFirstStartWasCutShortBeforeItsInputWasRecorded() {
+        String id = create(ALICE, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
+        AtomicInteger failing = new AtomicInteger(1);
+        io.ikanos.durable.store.JournalStore journal = stores.journal();
+        stores = new Stores((io.ikanos.durable.store.JournalStore) java.lang.reflect.Proxy
+                .newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[] {io.ikanos.durable.store.JournalStore.class},
+                        (proxy, method, arguments) -> {
+                            if ("append".equals(method.getName())
+                                    && failing.getAndDecrement() > 0) {
+                                throw new IllegalStateException("The journal is away");
+                            }
+                            try {
+                                return method.invoke(journal, arguments);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        }), stores.index(), stores.queue(), stores.inbox(), stores.blobs(),
+                stores.events(), stores.subscriptions(), stores.schedules(), stores.onClose());
+        Replica cut = replica("a", stores.schedules(), key);
+        clock.plus(Duration.ofHours(2));
+        assertThrows(IllegalStateException.class, cut.schedules::fireDue);
+        assertThrows(IllegalStateException.class, cut.schedules::fireDue,
+                "That start may still be in progress on another replica");
+        assertTrue(stores.schedules().get(id).isPresent());
+
+        clock.plus(Duration.ofSeconds(31));
+        cut.schedules.fireDue();
+
+        assertEquals(1, cut.started.size());
+        assertTrue(stores.schedules().get(id).isEmpty());
+        assertTrue(audit.getLast().startsWith("schedule.completed id=" + id), audit.getLast());
+    }
+
+    @Test
+    void fireDueShouldNotStartAScheduleCancelledAfterTheBatchWasRead() {
+        String id = create(ALICE, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
+        Replica late = replica("a", new Forwarding(stores.schedules()) {
+            @Override
+            public List<StoredSchedule> due(Collection<String> flows, Instant upTo, int limit) {
+                List<StoredSchedule> read = super.due(flows, upTo, limit);
+                super.delete(id);
+                return read;
+            }
+        }, key);
+        clock.plus(Duration.ofHours(2));
+
+        late.schedules.fireDue();
+
+        assertEquals(0, late.started.size());
+        assertTrue(audit.stream().noneMatch(line -> line.startsWith("schedule.fired")),
+                audit.toString());
+    }
+
+    @Test
     void fireDueShouldLeaveTheSchedulesOfAFlowThatTakesNoneAnyMore() {
         String id = create(ALICE, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
         AgentSchedules narrowed = new AgentSchedules(stores.schedules(), new JsonPayloadCodec(),
@@ -973,6 +1094,22 @@ class AgentSchedulesTest {
     }
 
     @Test
+    void planShouldRefuseACronWhoseTimesMeetOnlyBetweenTwoMonths() {
+        SchedulableSpec spec = bounds(List.of("cron"), 660_000, 2, 90 * DAY);
+        // Odd days only: the 31st and the 1st are the only two in a row
+        JsonNode odd = schedule("{\"cron\": \"*/11 0-20/2,23 1-31/2 * *\"}");
+
+        String message = assertThrows(RefusedException.class, () -> AgentSchedules.plan(spec,
+                odd, Instant.parse("2027-01-01T00:00:00Z"))).getMessage();
+
+        assertTrue(message.contains("2027-01-31T23:55:00Z and 2027-02-01T00:00:00Z"), message);
+        // February has no 31st, nor a 29th that year
+        assertEquals(Instant.parse("2027-02-01T00:11:00Z"), AgentSchedules.plan(
+                bounds(List.of("cron"), 660_000, 2, 30 * DAY), odd,
+                Instant.parse("2027-02-01T00:00:00Z").plusMillis(1)).first());
+    }
+
+    @Test
     void planShouldAcceptTheSameCronInAZoneWithoutDaylightSaving() {
         SchedulableSpec bounds = bounds(List.of("cron"), HOUR, 5, 3 * 365 * DAY);
 
@@ -1020,8 +1157,8 @@ class AgentSchedulesTest {
             create(alice, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
             clock.plus(Duration.ofSeconds(1));
         }
-        ArrayNode operators = replica.schedules.operatorView();
-        ArrayNode administrators = replica.schedules.list(BOB, Set.of(FLOW), true);
+        ArrayNode operators = operatorView();
+        ArrayNode administrators = listed(BOB, FLOW, true);
         String extra = create(alices.get(0), "Q-2", "{\"at\": \"2026-12-24T12:00:00Z\"}");
         assertTrue(replica.schedules.cancel(extra, alices.get(1), Set.of(FLOW), true));
         assertTrue(audit.getLast().endsWith("administrator=alice administratorClientId=null"
@@ -1060,7 +1197,7 @@ class AgentSchedulesTest {
     void operatorViewShouldListEveryScheduleWithWhoCreatedItAndNoInput() {
         String id = create(ALICE, "Q-1", "{\"everyMs\": 7200000}");
 
-        ArrayNode view = replica.schedules.operatorView();
+        ArrayNode view = operatorView();
 
         assertEquals(1, view.size());
         assertEquals(id, view.get(0).path("scheduleId").asString());

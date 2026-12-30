@@ -63,6 +63,20 @@ capability:
               what: quotes.get-quote
               onlyIf: "auth.claims.role == 'sales'"
               with: { quoteId: "{{quoteId}}" }
+        titles-caller:
+          description: Reads the caller's token in an argument named as a prose field
+          schedulable:
+            forms: [cron]
+            minIntervalMs: 3600000
+            maxPerPrincipal: 20
+            maxLifetimeMs: 7776000000
+          inputParameters:
+            quoteId: { type: string, description: The quote, required: true }
+          steps:
+            - name: quote
+              type: call
+              what: quotes.get-quote
+              with: { quoteId: "{{quoteId}}", title: "For {{auth.this.claims.email}}" }
         reaches-caller:
           description: Calls a flow whose consumed operation forwards the caller
           schedulable:
