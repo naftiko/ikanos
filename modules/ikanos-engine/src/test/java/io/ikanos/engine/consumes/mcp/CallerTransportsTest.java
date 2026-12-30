@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -24,6 +27,8 @@ import static org.mockito.Mockito.verify;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +43,8 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 class CallerTransportsTest {
 
     private final List<RestletUpstreamTransport> created = new ArrayList<>();
+    /** Counted down when the transport of the same rank is stopped, on whatever thread. */
+    private final List<CountDownLatch> stopped = new ArrayList<>();
     private CallerTransports transports;
 
     @BeforeEach
@@ -50,10 +57,24 @@ class CallerTransportsTest {
         transports = new CallerTransports(
                 new OAuth2TokenManager("tools", spec, Map.of(), null, mock(Restlet.class)), () -> {
                     RestletUpstreamTransport transport = mock(RestletUpstreamTransport.class);
+                    CountDownLatch stop = new CountDownLatch(1);
+                    doAnswer(call -> {
+                        stop.countDown();
+                        return null;
+                    }).when(transport).stop();
                     created.add(transport);
+                    stopped.add(stop);
                     return transport;
                 });
         transports.open();
+    }
+
+    /**
+     * Waits for a stop on another thread. Mockito's timeout() would hold the monitor of the
+     * synchronized stop() it waits for.
+     */
+    private void assertStopped(int rank) throws InterruptedException {
+        assertTrue(stopped.get(rank).await(10, TimeUnit.SECONDS), "transport " + rank);
     }
 
     private <T> T use(String subject, String token, Function<RestletUpstreamTransport, T> work) {
@@ -78,7 +99,7 @@ class CallerTransportsTest {
     }
 
     @Test
-    void useShouldStopTheLeastRecentlyUsedTransportPastTheBound() {
+    void useShouldStopTheLeastRecentlyUsedTransportPastTheBound() throws Exception {
         for (int i = 0; i < CallerTransports.MAX_CALLERS; i++) {
             use("caller-" + i, "token-" + i, Function.identity());
         }
@@ -88,11 +109,11 @@ class CallerTransportsTest {
 
         assertEquals(CallerTransports.MAX_CALLERS, transports.size());
         verify(created.get(0), never()).stop();
-        verify(created.get(1)).stop();
+        assertStopped(1);
     }
 
     @Test
-    void aTransportDroppedDuringACallShouldBeStoppedOnceTheCallEnds() {
+    void aTransportDroppedDuringACallShouldBeStoppedOnceTheCallEnds() throws Exception {
         use("alice", "alice-1", mine -> {
             for (int i = 0; i < CallerTransports.MAX_CALLERS; i++) {
                 use("caller-" + i, "token-" + i, Function.identity());
@@ -101,7 +122,40 @@ class CallerTransportsTest {
             return null;
         });
 
+        assertStopped(0);
+    }
+
+    @Test
+    void useShouldNotWaitForTheStopOfTheTransportOfAnotherCaller() throws Exception {
+        use("slow", "token-slow", Function.identity());
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch ended = new CountDownLatch(1);
+        doAnswer(stop -> {
+            stopped.get(0).countDown();
+            release.await(30, TimeUnit.SECONDS);
+            ended.countDown();
+            return null;
+        }).when(created.get(0)).stop();
+
+        for (int i = 0; i < CallerTransports.MAX_CALLERS; i++) {
+            use("caller-" + i, "token-" + i, Function.identity());
+        }
+
+        assertStopped(0);
+        assertEquals(1, ended.getCount(), "the calls came back while the stop still waits");
+        release.countDown();
+    }
+
+    @Test
+    void aTransportThatFailsToStopShouldNotKeepAnotherFromBeingStopped() {
+        use("alice", "alice-1", Function.identity());
+        use("bob", "bob-1", Function.identity());
+        created.forEach(one -> doThrow(new IllegalStateException("broken")).when(one).stop());
+
+        transports.stop();
+
         verify(created.get(0)).stop();
+        verify(created.get(1)).stop();
     }
 
     @Test

@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import org.restlet.Context;
 import io.ikanos.engine.consumes.oauth2.CallerKey;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 
@@ -81,7 +83,7 @@ final class CallerTransports {
             all = new ArrayList<>(held.values());
             held.clear();
         }
-        all.forEach(one -> one.transport.stop());
+        all.forEach(this::stop);
     }
 
     /**
@@ -109,7 +111,7 @@ final class CallerTransports {
             drop(idle);
         }
         try {
-            idle.forEach(one -> one.transport.stop());
+            idle.forEach(this::stopLater);
             return work.apply(mine.transport);
         } finally {
             boolean last;
@@ -119,8 +121,23 @@ final class CallerTransports {
                 last = mine.dropped && mine.calls == 0;
             }
             if (last) {
-                mine.transport.stop();
+                stopLater(mine);
             }
+        }
+    }
+
+    /** Stops a dropped transport on a thread of its own: no caller waits for another's. */
+    private void stopLater(Held one) {
+        Thread.ofVirtual().name("mcp-caller-transport-stop").start(() -> stop(one));
+    }
+
+    /** Stops one transport; a failure is logged, and keeps no other from being stopped. */
+    private void stop(Held one) {
+        try {
+            one.transport.stop();
+        } catch (RuntimeException e) {
+            Context.getCurrentLogger().log(Level.WARNING, "consumes '" + tokens.getNamespace()
+                    + "': a transport of a former caller did not stop cleanly", e);
         }
     }
 
