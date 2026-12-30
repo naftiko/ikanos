@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.restlet.Client;
 import org.restlet.Context;
@@ -41,12 +43,16 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.Error;
 import io.ikanos.engine.execution.ClientState;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.observability.OtelNullSafety;
+import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
@@ -63,6 +69,7 @@ import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
 import tools.jackson.core.JacksonException;
@@ -134,6 +141,8 @@ public class McpClientAdapter extends ClientAdapter {
     /** The transport to the upstream, on Restlet's MCP client: started and stopped with the adapter. */
     private final RestletUpstreamTransport transport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
+    /** The declared tools the upstream annotated idempotent or read-only at start-up. */
+    private final Set<String> annotatedIdempotent = ConcurrentHashMap.newKeySet();
     /**
      * The resource reads the upstream said are public and fresh for a while ({@code ttlMs}),
      * keyed by URI: a later read of the same URI within that time is answered from here.
@@ -260,9 +269,10 @@ public class McpClientAdapter extends ClientAdapter {
                     capability != null ? capability.getBindings() : null, resource, client,
                     discovery).keepIn(ClientState.of(capability, spec.getNamespace()));
         }
+        RetryPolicy retry = RetryPolicy.of(spec.getNamespace(), spec.getResiliency());
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
-                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card))
+                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card)).retrying(retry)
                 .keepIn(ClientState.of(capability, spec.getNamespace()));
     }
 
@@ -761,6 +771,101 @@ public class McpClientAdapter extends ClientAdapter {
         }
     }
 
+    /**
+     * The policy of a call that journals nothing, whose attempts are those of
+     * {@link ConsumedInvocation#invoke()}. In a journaled run each send is an action, retried
+     * inside it ({@link #sendInAction}): around the whole call, a next attempt would restore the
+     * failure the first one recorded.
+     */
+    RetryPolicy retryPolicyOfACall() {
+        return DurableScope.isJournaled() ? null : transport.retryPolicy();
+    }
+
+    /** Whether the adapter was stopped, so that nothing more may be sent. */
+    boolean isStopped() {
+        return !transport.isOpen();
+    }
+
+    /** For the tests, which replace the policy's clock and wait. Set before the start. */
+    void setRetryPolicy(RetryPolicy policy) {
+        transport.retrying(policy);
+    }
+
+    /**
+     * Sends a request that is, or belongs to, an action of a journaled run, again if the adapter
+     * retries. Each attempt has its own client span under the call's, except the first of a
+     * {@code tasks/*} request, as a wait sends one at each poll.
+     *
+     * @param target the consumed tool, resource or prompt
+     * @param mayBeSentAgain whether a second send has no other effect than one
+     */
+    JsonNode sendInAction(String method, String target, BooleanSupplier mayBeSentAgain,
+            Supplier<JsonNode> send) {
+        RetryPolicy policy = transport.retryPolicy();
+        if (policy == null) {
+            return send.get();
+        }
+        try {
+            return policy.run(new RetryPolicy.Call<JsonNode>() {
+
+                @Override
+                public JsonNode attempt(int resends) {
+                    return resends == 0 && method.startsWith("tasks/") ? send.get()
+                            : inClientSpan(method, resends, send);
+                }
+
+                @Override
+                public RetryPolicy.Answer answerOf(JsonNode result) {
+                    // Failures are exceptions here, and an error result is an answer
+                    return null;
+                }
+
+                @Override
+                public boolean mayBeSentAgain() {
+                    return mayBeSentAgain.getAsBoolean();
+                }
+
+                @Override
+                public boolean isStopped() {
+                    return McpClientAdapter.this.isStopped();
+                }
+
+                @Override
+                public void discard(JsonNode result) {
+                    // Holds no connection
+                }
+
+                @Override
+                public String target() {
+                    return getNamespace() + "." + target;
+                }
+            });
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            // send throws none
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private JsonNode inClientSpan(String method, int resends, Supplier<JsonNode> send) {
+        Span span = TelemetryBootstrap.get().startClientSpan(method, getEndpoint(),
+                getNamespace());
+        if (resends > 0) {
+            span.setAttribute(
+                    OtelNullSafety.nonNullLongKey(TelemetryBootstrap.ATTR_HTTP_RESEND_COUNT),
+                    resends);
+        }
+        try (Scope ignored = span.makeCurrent()) {
+            return send.get();
+        } catch (RuntimeException e) {
+            TelemetryBootstrap.recordError(span, e);
+            throw e;
+        } finally {
+            TelemetryBootstrap.endSpan(span);
+        }
+    }
+
     /** Execute {@code tools/call} and select the response body. Called inside the client span. */
     ConsumedResult callTool(String toolName, ObjectNode arguments, ConsumedOperationView view,
             Map<String, Object> templates) {
@@ -1062,6 +1167,11 @@ public class McpClientAdapter extends ClientAdapter {
                             + " upstream argument '" + required + "'");
                 }
             }
+            if (annotatedIdempotent(upstream)) {
+                annotatedIdempotent.add(tool.getName());
+            } else {
+                annotatedIdempotent.remove(tool.getName());
+            }
             warnOnHintMismatch(tool, upstream.path("annotations"));
             JsonNode outputSchema = upstream.get("outputSchema");
             if (outputSchema != null && outputSchema.isObject()) {
@@ -1090,22 +1200,14 @@ public class McpClientAdapter extends ClientAdapter {
      * list the tool, says no.
      */
     boolean isIdempotent(String toolName) {
-        McpClientToolSpec tool = getMcpClientSpec().getTools().get(toolName);
-        if (tool != null && tool.getHints() != null) {
-            if (Boolean.TRUE.equals(tool.getHints().getReadOnly())
-                    || Boolean.TRUE.equals(tool.getHints().getIdempotent())) {
-                return true;
-            }
-            if (Boolean.FALSE.equals(tool.getHints().getIdempotent())) {
-                return false;
-            }
+        Boolean declared = declaredIdempotent(toolName);
+        if (declared != null) {
+            return declared;
         }
         try {
             for (JsonNode upstream : listTools()) {
                 if (toolName.equals(upstream.path("name").asString())) {
-                    JsonNode annotations = upstream.path("annotations");
-                    return annotations.path("idempotentHint").asBoolean(false)
-                            || annotations.path("readOnlyHint").asBoolean(false);
+                    return annotatedIdempotent(upstream);
                 }
             }
         } catch (RuntimeException e) {
@@ -1114,6 +1216,36 @@ public class McpClientAdapter extends ClientAdapter {
                     + e.getMessage() + "): it is not sent again");
         }
         return false;
+    }
+
+    /**
+     * Whether a call to {@code toolName} that just failed may be sent again (#384): by the tool's
+     * local hints, else by the annotations the upstream gave at start-up. Unlike
+     * {@link #isIdempotent}, it asks the upstream nothing, as that one is failing: a tool that no
+     * hint and no discovery says is idempotent is not sent again.
+     */
+    boolean mayBeSentAgain(String toolName) {
+        Boolean declared = declaredIdempotent(toolName);
+        return declared != null ? declared : annotatedIdempotent.contains(toolName);
+    }
+
+    /** What the tool's local hints say of a second call, or {@code null} when they do not. */
+    private Boolean declaredIdempotent(String toolName) {
+        McpClientToolSpec tool = getMcpClientSpec().getTools().get(toolName);
+        if (tool == null || tool.getHints() == null) {
+            return null;
+        }
+        if (Boolean.TRUE.equals(tool.getHints().getReadOnly())
+                || Boolean.TRUE.equals(tool.getHints().getIdempotent())) {
+            return true;
+        }
+        return Boolean.FALSE.equals(tool.getHints().getIdempotent()) ? false : null;
+    }
+
+    private static boolean annotatedIdempotent(JsonNode upstream) {
+        JsonNode annotations = upstream.path("annotations");
+        return annotations.path("idempotentHint").asBoolean(false)
+                || annotations.path("readOnlyHint").asBoolean(false);
     }
 
     private void warnOnHintMismatch(McpClientToolSpec tool, JsonNode annotations) {

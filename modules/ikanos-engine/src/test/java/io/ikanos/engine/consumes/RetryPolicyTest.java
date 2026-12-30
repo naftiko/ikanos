@@ -38,21 +38,25 @@ class RetryPolicyTest {
 
     private final FakeRetryTiming timing = new FakeRetryTiming();
 
+    private static RetryPolicy.Answer answer(StubResult result) {
+        return RetryPolicy.Answer.of(result);
+    }
+
     @ParameterizedTest
     @CsvSource({"429, true", "502, true", "503, true", "504, true", "0, true", "1000, true",
         "1001, true", "1002, false", "200, false", "304, false", "400, false", "401, false",
         "403, false", "404, false", "408, false", "409, false", "500, false", "501, false",
         "505, false"})
     void coversShouldAcceptOnlyAnswersThatMayImprove(int status, boolean expected) {
-        assertEquals(expected, RetryPolicy.covers(new StubResult(status)));
+        assertEquals(expected, RetryPolicy.covers(answer(new StubResult(status))));
     }
 
     @Test
     void coversShouldRefuseATlsFailureAnywhereInTheCauseChain() {
         Throwable failure = new IOException("closed", new SSLHandshakeException("refused"));
 
-        assertFalse(RetryPolicy.covers(new StubResult(1001, failure)));
-        assertTrue(RetryPolicy.covers(new StubResult(1000, new ConnectException("refused"))));
+        assertFalse(RetryPolicy.covers(answer(new StubResult(1001, failure))));
+        assertTrue(RetryPolicy.covers(answer(new StubResult(1000, new ConnectException("refused")))));
     }
 
     /** What Restlet's client throws when a handshake fails, the TLS error left out. */
@@ -88,22 +92,22 @@ class RetryPolicyTest {
     @ParameterizedTest
     @CsvSource({"1, 200", "2, 400", "3, 800", "4, 1600", "6, 5000"})
     void delayShouldDoubleItsUpperBoundUpToTheCap(int attempts, long expected) {
-        assertEquals(expected, timing.policy(5).delayMillis(attempts, new StubResult(503)));
+        assertEquals(expected, timing.policy(5).delayMillis(attempts, answer(new StubResult(503))));
     }
 
     @Test
     void delayShouldBeDrawnFromZero() {
         timing.random(0);
 
-        assertEquals(0, timing.policy(5).delayMillis(1, new StubResult(503)));
+        assertEquals(0, timing.policy(5).delayMillis(1, answer(new StubResult(503))));
     }
 
     @Test
     void delayShouldTakeRetryAfterAsAMinimumOnly() {
         RetryPolicy policy = timing.policy(5);
 
-        assertEquals(2000, policy.delayMillis(1, new StubResult(429).retryAfter("2")));
-        assertEquals(1600, policy.delayMillis(4, new StubResult(429).retryAfter("1")));
+        assertEquals(2000, policy.delayMillis(1, answer(new StubResult(429).retryAfter("2"))));
+        assertEquals(1600, policy.delayMillis(4, answer(new StubResult(429).retryAfter("1"))));
     }
 
     @ParameterizedTest

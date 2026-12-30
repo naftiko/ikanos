@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.opentelemetry.api.common.AttributeKey;
@@ -75,6 +76,21 @@ final class McpInvocation extends ConsumedInvocation {
     @Override
     protected boolean journalsItsSends() {
         return DurableScope.isJournaled();
+    }
+
+    @Override
+    protected boolean mayBeSentAgain() {
+        return adapter.mayBeSentAgain(toolName);
+    }
+
+    @Override
+    protected RetryPolicy retryPolicy() {
+        return adapter.retryPolicyOfACall();
+    }
+
+    @Override
+    protected boolean isStopped() {
+        return adapter.isStopped();
     }
 
     @Override

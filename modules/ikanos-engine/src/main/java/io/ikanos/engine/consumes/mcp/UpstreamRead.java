@@ -37,9 +37,10 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>Inside a journaled run, the request is one action of a small journaled run of its own,
  * {@code read}: a restart restores what it recorded, so the upstream is not asked twice and the
- * run gets the same content. Without a journal, the request is sent directly. Either way it is sent
- * once: an upstream that answers with a question, which no read or get declares it may ask
- * ({@code mayElicit} is a tool's), fails it. A resource the upstream says does not exist fails it
+ * run gets the same content. Without a journal, the request is sent directly. Either way only a
+ * request that got no usable answer is sent again, when the adapter declares
+ * {@code resiliency.retry}: an upstream that answers with a question, which no read or get declares
+ * it may ask ({@code mayElicit} is a tool's), fails it. A resource the upstream says does not exist fails it
  * with the {@code not-found} outcome, which a step's success criteria may accept.</p>
  */
 final class UpstreamRead {
@@ -79,7 +80,7 @@ final class UpstreamRead {
         }
         ExecutionResult result = DurableScope.runJournaled(interpreter(), action -> {
             try {
-                return send();
+                return adapter.sendInAction(method, target, () -> true, this::send);
             } catch (InsufficientScopeException e) {
                 throw new ActionFailedException(new Failure(
                         InsufficientScopeException.FAILURE_CLASS, e.toRecord()), e);

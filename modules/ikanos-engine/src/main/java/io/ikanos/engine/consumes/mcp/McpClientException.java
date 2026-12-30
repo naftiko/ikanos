@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.execution.StepOutcomes;
 
 /**
@@ -26,11 +27,13 @@ import io.ikanos.engine.execution.StepOutcomes;
  * ({@code unreachable}).</p>
  */
 public class McpClientException extends RuntimeException
-        implements StepOutcomes.Reported {
+        implements StepOutcomes.Reported, RetryPolicy.AnsweredFailure {
 
     private static final long serialVersionUID = 1L;
 
     private final String outcome;
+    /** What the upstream answered, when a request of its own failed the call. */
+    private final transient RetryPolicy.Answer answer;
 
     public McpClientException(String message) {
         this(message, (Throwable) null, StepOutcomes.FAILURE);
@@ -45,8 +48,20 @@ public class McpClientException extends RuntimeException
     }
 
     public McpClientException(String message, Throwable cause, String outcome) {
+        this(message, cause, outcome, null);
+    }
+
+    /** @param answer what the upstream answered to the request that failed, or {@code null} */
+    McpClientException(String message, Throwable cause, String outcome,
+            RetryPolicy.Answer answer) {
         super(message, cause);
         this.outcome = outcome;
+        this.answer = answer;
+    }
+
+    @Override
+    public RetryPolicy.Answer upstreamAnswer() {
+        return answer;
     }
 
     @Override
