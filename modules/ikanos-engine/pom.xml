@@ -290,6 +290,7 @@
                         </goals>
                         <configuration>
                             <outputDirectory>${project.build.directory}/minimum-sql-drivers</outputDirectory>
+                            <overWriteReleases>true</overWriteReleases>
                             <artifactItems>
                                 <artifactItem>
                                     <groupId>org.postgresql</groupId>
