@@ -9,7 +9,7 @@
 # user. The JVM must trust the Amazon RDS certificate authorities: `sslrootcert` names the bundle
 # to download from AWS.
 #
-# Google Cloud SQL and AlloyDB use `type: gcpIam`, Azure Database and Azure SQL
+# Google Cloud SQL uses `type: gcpIam` (AlloyDB is not supported), Azure Database and Azure SQL
 # `type: azureEntra`. Add the matching module (ikanos-sql-iam-aws, -gcp or -azure) and the JDBC
 # driver to the class path (in the image, the `/app/lib` extension directory).
 ikanos: "1.0.0-beta12"

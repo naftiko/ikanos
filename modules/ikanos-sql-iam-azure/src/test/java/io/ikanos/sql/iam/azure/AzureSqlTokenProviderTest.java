@@ -161,7 +161,7 @@ class AzureSqlTokenProviderTest {
     }
 
     private static SqlTokenRequest request(String driver, String host, String clientId) {
-        return new SqlTokenRequest(driver, host, 5432, "app", null, null, clientId);
+        return new SqlTokenRequest(driver, host, 5432, "app", null, clientId);
     }
 
     @Test

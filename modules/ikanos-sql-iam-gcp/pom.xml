@@ -13,7 +13,7 @@
 
     <artifactId>ikanos-sql-iam-gcp</artifactId>
     <name>Ikanos SQL cloud login — Google Cloud</name>
-    <description>Signs the sql client adapter in to Google Cloud SQL (PostgreSQL, MySQL) and AlloyDB with IAM database authentication tokens. Drop this jar on the classpath to use connection.authentication of type gcpIam.</description>
+    <description>Signs the sql client adapter in to Google Cloud SQL (PostgreSQL, MySQL) with IAM database authentication tokens. Drop this jar on the classpath to use connection.authentication of type gcpIam.</description>
 
     <dependencies>
         <!-- SqlTokenProvider SPI -->

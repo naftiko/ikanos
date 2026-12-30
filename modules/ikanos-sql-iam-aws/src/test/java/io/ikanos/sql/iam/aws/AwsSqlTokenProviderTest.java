@@ -41,7 +41,7 @@ class AwsSqlTokenProviderTest {
     private static final String HOST = "db.abc123.eu-west-1.rds.amazonaws.com";
 
     private static SqlTokenRequest request(String driver, String host, String region) {
-        return new SqlTokenRequest(driver, host, 5432, "app", region, null, null);
+        return new SqlTokenRequest(driver, host, 5432, "app", region, null);
     }
 
     private static AwsSqlTokenProvider provider(AwsCredentialsProvider chain) {

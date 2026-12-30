@@ -31,7 +31,7 @@ public class SqlAuthenticationSpec {
     /** Amazon RDS and Aurora, with the standard AWS credential chain. */
     public static final String AWS = AwsCredentialChainAuthenticationSpec.TYPE;
 
-    /** Google Cloud SQL and AlloyDB, with the application default credentials. */
+    /** Google Cloud SQL, with the application default credentials. */
     public static final String GCP = "gcpIam";
 
     /** Azure databases, with a Microsoft Entra workload or managed identity. */
@@ -40,15 +40,8 @@ public class SqlAuthenticationSpec {
     /** The accepted values of {@code type}. */
     public static final List<String> TYPES = List.of(AWS, GCP, AZURE);
 
-    /** {@code service: cloudSql}, the default of {@code gcpIam}. */
-    public static final String SERVICE_CLOUD_SQL = "cloudSql";
-
-    /** {@code service: alloyDb}. */
-    public static final String SERVICE_ALLOY_DB = "alloyDb";
-
     private final AtomicReference<String> type = new AtomicReference<>();
     private final AtomicReference<String> region = new AtomicReference<>();
-    private final AtomicReference<String> service = new AtomicReference<>();
     private final AtomicReference<String> clientId = new AtomicReference<>();
 
     public SqlAuthenticationSpec() {
@@ -75,16 +68,6 @@ public class SqlAuthenticationSpec {
 
     public void setRegion(String region) {
         this.region.set(region);
-    }
-
-    /** @return {@code cloudSql} or {@code alloyDb}, or {@code null} for {@code cloudSql} */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public String getService() {
-        return service.get();
-    }
-
-    public void setService(String service) {
-        this.service.set(service);
     }
 
     /** @return the client ID of a user-assigned Azure identity, or {@code null} */

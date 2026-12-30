@@ -22,9 +22,8 @@ package io.ikanos.engine.consumes.sql;
  * @param port the port, the driver's default when the URL names none
  * @param username the database user
  * @param region {@code authentication.region}, or {@code null}
- * @param service {@code authentication.service}, or {@code null}
  * @param clientId {@code authentication.clientId}, or {@code null}
  */
 public record SqlTokenRequest(String driver, String host, int port, String username,
-        String region, String service, String clientId) {
+        String region, String clientId) {
 }

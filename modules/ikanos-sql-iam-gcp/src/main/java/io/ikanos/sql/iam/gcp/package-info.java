@@ -12,7 +12,7 @@
  * the License.
  */
 /**
- * Cloud login of the {@code sql} adapter for Google Cloud SQL and AlloyDB
+ * Cloud login of the {@code sql} adapter for Google Cloud SQL
  * ({@code connection.authentication: {type: gcpIam}}).
  */
 package io.ikanos.sql.iam.gcp;

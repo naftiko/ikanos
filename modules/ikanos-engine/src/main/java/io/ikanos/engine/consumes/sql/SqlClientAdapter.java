@@ -189,7 +189,6 @@ public class SqlClientAdapter extends ClientAdapter {
             Iterable<SqlTokenProvider> tokenProviders) {
         SqlAuthenticationSpec declared = connection.getAuthentication();
         SqlAuthenticationSpec resolved = new SqlAuthenticationSpec(declared.getType());
-        resolved.setService(declared.getService());
         resolved.setRegion(resolveFromBindings(getNamespace(), "connection.authentication.region",
                 declared.getRegion(), bindings));
         resolved.setClientId(resolveFromBindings(getNamespace(),

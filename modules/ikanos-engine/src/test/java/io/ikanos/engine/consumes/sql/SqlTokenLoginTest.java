@@ -90,7 +90,6 @@ class SqlTokenLoginTest {
         "username: app, password: x, authentication: { type: gcpIam } | replaces connection.password",
         "username: app, authentication: { type: other } | use one of awsCredentialChain, gcpIam",
         "username: app, authentication: { type: gcpIam, region: x } | takes no region",
-        "username: app, authentication: { type: azureEntra, service: x } | takes no service",
         "username: app, authentication: { type: gcpIam, clientId: x } | takes no clientId",
         "username: app, authentication: { type: azureEntra, clientId: ' ' } | clientId is empty"})
     void loadShouldRefuseAMistakenLogin(String fields, String expected) {
@@ -116,13 +115,6 @@ class SqlTokenLoginTest {
         assertTrue(refusal(connection.formatted("awsCredentialChain"), ALL)
                 .contains("'sslmode' must be verify-full"));
         assertTrue(refusal(connection.formatted("azureEntra"), ALL)
-                .contains("'sslmode' must be verify-full"));
-    }
-
-    @Test
-    void loadShouldRefuseAnAuthorityCheckOnlyOnAlloyDb() {
-        assertTrue(refusal("url: jdbc:postgresql://db.example.com/erp?sslmode=verify-ca&sslrootcert=/ca.pem\n"
-                + "username: app\nauthentication: { type: gcpIam, service: alloyDb }", ALL)
                 .contains("'sslmode' must be verify-full"));
     }
 

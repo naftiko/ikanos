@@ -25,19 +25,27 @@ import io.ikanos.engine.consumes.sql.SqlTokenSource;
 import io.ikanos.spec.consumes.sql.SqlAuthenticationSpec;
 
 /**
- * IAM database authentication tokens of Google Cloud SQL and AlloyDB, from the application default
- * credentials.
+ * IAM database authentication tokens of Google Cloud SQL, from the application default credentials.
  *
  * <p>The token is an OAuth 2.0 access token limited to the login scope of the service, the one
  * Google's own connectors ask for, so the database never holds a token that opens other Google
  * APIs. The library caches it and renews it on the thread that asks, shortly before it expires; it
  * never returns one with less than three minutes left. The gcloud credentials of a user cannot be
  * limited: their token keeps the scopes the user consented to.</p>
+ *
+ * <p>AlloyDB is not supported: a direct connection to it cannot check the server's certificate, by
+ * <a href="https://docs.cloud.google.com/alloydb/docs/choose-alloydb-connectivity">Google's
+ * documentation</a>, and a token goes only to a server that was checked.</p>
  */
 public class GcpSqlTokenProvider implements SqlTokenProvider {
 
-    static final String CLOUD_SQL_SCOPE = "https://www.googleapis.com/auth/sqlservice.login";
-    static final String ALLOY_DB_SCOPE = "https://www.googleapis.com/auth/alloydb.login";
+    static final String SCOPE = "https://www.googleapis.com/auth/sqlservice.login";
+
+    private static final Set<String> DRIVERS = Set.of("postgresql", "mysql", "mariadb");
+
+    /** The DNS names Google gives AlloyDB instances. One reached by address cannot be told. */
+    private static final List<String> ALLOY_DB_DOMAINS =
+            List.of(".alloydb.goog", ".alloydb-psc.goog");
 
     /** Where the unscoped credentials come from. */
     @FunctionalInterface
@@ -62,31 +70,21 @@ public class GcpSqlTokenProvider implements SqlTokenProvider {
 
     @Override
     public void check(SqlTokenRequest request) {
-        Set<String> drivers = SqlAuthenticationSpec.SERVICE_ALLOY_DB.equals(request.service())
-                ? Set.of("postgresql") : Set.of("postgresql", "mysql", "mariadb");
-        scope(request.service());
-        if (!drivers.contains(request.driver())) {
-            throw new IllegalArgumentException("signs in to PostgreSQL and MySQL on Cloud SQL and"
-                    + " to PostgreSQL on AlloyDB only, not with the " + request.driver()
-                    + " driver");
+        String host = request.host().endsWith(".")
+                ? request.host().substring(0, request.host().length() - 1) : request.host();
+        if (ALLOY_DB_DOMAINS.stream().anyMatch(host::endsWith)) {
+            throw new IllegalArgumentException("does not support AlloyDB: a direct connection to"
+                    + " it cannot check the server's certificate, which a token needs");
         }
-    }
-
-    static String scope(String service) {
-        if (service == null || SqlAuthenticationSpec.SERVICE_CLOUD_SQL.equals(service)) {
-            return CLOUD_SQL_SCOPE;
+        if (!DRIVERS.contains(request.driver())) {
+            throw new IllegalArgumentException("signs in to PostgreSQL and MySQL on Cloud SQL"
+                    + " only, not with the " + request.driver() + " driver");
         }
-        if (SqlAuthenticationSpec.SERVICE_ALLOY_DB.equals(service)) {
-            return ALLOY_DB_SCOPE;
-        }
-        throw new IllegalArgumentException("has service '" + service + "': use "
-                + SqlAuthenticationSpec.SERVICE_CLOUD_SQL + " or "
-                + SqlAuthenticationSpec.SERVICE_ALLOY_DB);
     }
 
     @Override
     public SqlTokenSource open(SqlTokenRequest request) {
-        return new Tokens(credentials, scope(request.service()));
+        return new Tokens(credentials, SCOPE);
     }
 
     private static final class Tokens implements SqlTokenSource {

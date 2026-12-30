@@ -99,8 +99,12 @@ class GcpSqlTokenProviderTest {
                 new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static SqlTokenRequest request(String driver, String service) {
-        return new SqlTokenRequest(driver, "10.0.0.3", 5432, "app@test.iam", null, service, null);
+    private static SqlTokenRequest request(String driver) {
+        return request(driver, "10.0.0.3");
+    }
+
+    private static SqlTokenRequest request(String driver, String host) {
+        return new SqlTokenRequest(driver, host, 5432, "app@test.iam", null, null);
     }
 
     @Test
@@ -110,30 +114,28 @@ class GcpSqlTokenProviderTest {
         assertEquals("gcpIam", new GcpSqlTokenProvider().type());
     }
 
-    @ParameterizedTest
-    @CsvSource({", https://www.googleapis.com/auth/sqlservice.login",
-        "cloudSql, https://www.googleapis.com/auth/sqlservice.login",
-        "alloyDb, https://www.googleapis.com/auth/alloydb.login"})
-    void tokenShouldBeAskedWithTheLoginScopeOnly(String service, String scope) throws Exception {
+    @Test
+    void tokenShouldBeAskedWithTheLoginScopeOnly() throws Exception {
         SqlTokenSource source = new GcpSqlTokenProvider(this::serviceAccount)
-                .open(request("postgresql", service));
+                .open(request("postgresql"));
 
         assertEquals("token-1", source.token());
 
-        assertTrue(assertions.get(0).contains("\"scope\":\"" + scope + "\""), assertions.get(0));
+        assertTrue(assertions.get(0).contains(
+                "\"scope\":\"https://www.googleapis.com/auth/sqlservice.login\""), assertions.get(0));
     }
 
     @Test
     void tokenShouldBeKeptWhileItLivesAndRenewedBeforeItExpires() throws Exception {
         SqlTokenSource source = new GcpSqlTokenProvider(this::serviceAccount)
-                .open(request("mysql", null));
+                .open(request("mysql"));
         assertEquals("token-1", source.token());
         assertEquals("token-1", source.token());
 
         // Two minutes left is inside the library's margin
         lifetime = 120;
         SqlTokenSource shortLived = new GcpSqlTokenProvider(this::serviceAccount)
-                .open(request("mysql", null));
+                .open(request("mysql"));
         assertEquals("token-2", shortLived.token());
         assertEquals("token-3", shortLived.token());
     }
@@ -141,7 +143,7 @@ class GcpSqlTokenProviderTest {
     @Test
     void tokenShouldReportARefusalAndRecover() throws Exception {
         SqlTokenSource source = new GcpSqlTokenProvider(this::serviceAccount)
-                .open(request("mysql", null));
+                .open(request("mysql"));
         status = 400;
 
         SqlTokenException failed = assertThrows(SqlTokenException.class, source::token);
@@ -157,7 +159,7 @@ class GcpSqlTokenProviderTest {
     void tokenShouldReportMissingCredentials() {
         SqlTokenSource source = new GcpSqlTokenProvider(() -> {
             throw new IOException("none here");
-        }).open(request("postgresql", null));
+        }).open(request("postgresql"));
 
         assertInstanceOf(IOException.class,
                 assertThrows(SqlTokenException.class, source::token).getCause());
@@ -167,18 +169,20 @@ class GcpSqlTokenProviderTest {
     void checkShouldAcceptPostgresAndMySqlDrivers() {
         GcpSqlTokenProvider provider = new GcpSqlTokenProvider();
         for (String driver : List.of("postgresql", "mysql", "mariadb")) {
-            provider.check(request(driver, "cloudSql"));
+            provider.check(request(driver));
         }
-        provider.check(request("postgresql", "alloyDb"));
+        // A name that only looks like one of AlloyDB
+        provider.check(request("postgresql", "myalloydb.goog"));
         assertFalse(assertions.iterator().hasNext());
     }
 
     @ParameterizedTest
-    @CsvSource({"sqlserver, cloudSql, not with the sqlserver driver",
-        "mysql, alloyDb, not with the mysql driver", "postgresql, spanner, use cloudSql or alloyDb"})
-    void checkShouldRefuseWhatGoogleDoesNotOffer(String driver, String service, String expected) {
+    @CsvSource({"sqlserver, 10.0.0.3, not with the sqlserver driver",
+        "postgresql, i.c.us-central1.alloydb.goog, does not support AlloyDB",
+        "postgresql, i.c.us-central1.alloydb-psc.goog., does not support AlloyDB"})
+    void checkShouldRefuseWhatCannotSignInSafely(String driver, String host, String expected) {
         String message = assertThrows(IllegalArgumentException.class,
-                () -> new GcpSqlTokenProvider().check(request(driver, service))).getMessage();
+                () -> new GcpSqlTokenProvider().check(request(driver, host))).getMessage();
 
         assertTrue(message.contains(expected), message);
     }

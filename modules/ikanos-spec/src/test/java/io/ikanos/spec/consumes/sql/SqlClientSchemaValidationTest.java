@@ -458,7 +458,7 @@ class SqlClientSchemaValidationTest {
     @ParameterizedTest
     @ValueSource(strings = {"{ type: awsCredentialChain }",
         "{ type: awsCredentialChain, region: eu-west-1 }", "{ type: gcpIam }",
-        "{ type: gcpIam, service: alloyDb }", "{ type: azureEntra }",
+        "{ type: azureEntra }",
         "{ type: azureEntra, clientId: \"{{CLIENT_ID}}\" }"})
     void schemaShouldAcceptEachCloudLogin(String authentication) throws Exception {
         List<Error> errors = validate(signedIn(authentication));
@@ -468,7 +468,7 @@ class SqlClientSchemaValidationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"{ type: basic }", "{ region: eu-west-1 }",
-        "{ type: gcpIam, region: eu-west-1 }", "{ type: gcpIam, service: spanner }",
+        "{ type: gcpIam, region: eu-west-1 }", "{ type: gcpIam, service: alloyDb }",
         "{ type: awsCredentialChain, clientId: x }", "{ type: azureEntra, token: x }"})
     void schemaShouldRejectAnUnknownCloudLogin(String authentication) throws Exception {
         assertFalse(validate(signedIn(authentication)).isEmpty(), authentication);
@@ -492,7 +492,6 @@ class SqlClientSchemaValidationTest {
         assertEquals("awsCredentialChain", login.getType());
         assertEquals("eu-west-1", login.getRegion());
 
-        assertEquals("alloyDb", login("{ type: gcpIam, service: alloyDb }").getService());
         assertEquals("app-id", login("{ type: azureEntra, clientId: app-id }").getClientId());
     }
 

@@ -63,22 +63,19 @@ final class SqlTokenLogin {
             throw new IllegalArgumentException(where + " requires connection.username");
         }
         only(where, "region", authentication.getRegion(), SqlAuthenticationSpec.AWS, type);
-        only(where, "service", authentication.getService(), SqlAuthenticationSpec.GCP, type);
         only(where, "clientId", authentication.getClientId(), SqlAuthenticationSpec.AZURE, type);
         // A Cloud SQL instance has a certificate authority of its own by default, whose
         // certificate names no host: checking the authority then checks the server. The other
         // authorities sign for more than one server, so there the host name must be checked: the
         // ones of AWS and Azure, and the shared one a Cloud SQL instance may use instead. Google
         // documents nothing in its certificate that tells the shared one, so it cannot be refused
-        // here. AlloyDB documents no authority check for direct connections.
-        boolean ownAuthority = SqlAuthenticationSpec.GCP.equals(type)
-                && !SqlAuthenticationSpec.SERVICE_ALLOY_DB.equals(authentication.getService());
+        // here.
         SqlTokenTarget target = SqlTokenTarget.of(where, connection.url(),
-                connection.properties(), ownAuthority,
+                connection.properties(), SqlAuthenticationSpec.GCP.equals(type),
                 connection.callTimeoutSeconds());
         SqlTokenRequest request = new SqlTokenRequest(target.driver(), target.host(),
                 target.port(), connection.username(), authentication.getRegion(),
-                authentication.getService(), authentication.getClientId());
+                authentication.getClientId());
         try {
             provider.check(request);
         } catch (IllegalArgumentException e) {
