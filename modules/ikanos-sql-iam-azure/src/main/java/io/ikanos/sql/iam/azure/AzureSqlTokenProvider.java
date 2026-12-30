@@ -72,7 +72,14 @@ public class AzureSqlTokenProvider implements SqlTokenProvider {
                 : host.endsWith("." + CHINA) ? CHINA : PUBLIC;
     }
 
-    /** @return the scope of the database service, which no other Azure API accepts */
+    /**
+     * The scopes of PostgreSQL and MySQL are the ones Microsoft gives in the {@code
+     * ossrdbms_resource_id} of its cloud endpoints (Azure CLI documentation, azure-cli-endpoints)
+     * and in {@code AccessTokenResolverOptions} of its Azure SDK for Java, for the public,
+     * Government and China clouds.
+     *
+     * @return the scope of the database service, which no other Azure API accepts
+     */
     static String scope(SqlTokenRequest request) {
         String service = "sqlserver".equals(request.driver()) ? "" : "ossrdbms-aad.";
         return "https://" + service + "database." + cloud(request.host()) + "/.default";

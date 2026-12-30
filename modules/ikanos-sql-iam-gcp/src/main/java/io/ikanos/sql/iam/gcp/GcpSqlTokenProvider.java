@@ -30,8 +30,8 @@ import io.ikanos.spec.consumes.sql.SqlAuthenticationSpec;
  *
  * <p>The token is an OAuth 2.0 access token limited to the login scope of the service, the one
  * Google's own connectors ask for, so the database never holds a token that opens other Google
- * APIs. The library caches it, renews it in the background shortly before it expires, and never
- * returns one with less than three minutes left. The gcloud credentials of a user cannot be
+ * APIs. The library caches it and renews it on the thread that asks, shortly before it expires; it
+ * never returns one with less than three minutes left. The gcloud credentials of a user cannot be
  * limited: their token keeps the scopes the user consented to.</p>
  */
 public class GcpSqlTokenProvider implements SqlTokenProvider {

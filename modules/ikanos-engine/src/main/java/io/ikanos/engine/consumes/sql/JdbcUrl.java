@@ -15,7 +15,9 @@ package io.ikanos.engine.consumes.sql;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -71,6 +73,13 @@ final class JdbcUrl {
     /** A SQL Server braced property value, in which "}}" stands for "}". */
     private static final Pattern BRACED_VALUE = Pattern.compile("\\{(?:\\}\\}|[^}])*\\}");
 
+    /** The braced value of a SQL Server setting, which starts right after its {@code =}. */
+    private static final Pattern BRACED_SETTING =
+            Pattern.compile("=\\s*\\{(?:\\}\\}|[^}])*+\\}");
+
+    /** A setting in the host part of a MySQL URL: {@code (host=…,key=…)}, {@code (key=…)}. */
+    private static final Pattern HOST_SETTING = Pattern.compile("[(,]([^(),=]+)=");
+
     /**
      * {@code //[userinfo@]host[:port][/database]}. The user information runs to the last
      * {@code @} before the path or the properties, as MySQL reads {@code //app:p@ss@db/sales}, so
@@ -116,11 +125,57 @@ final class JdbcUrl {
         while (name.find()) {
             refuseIfDenied(namespace, name.group(1), "connection.url");
         }
+        JdbcUrl parsed = parse(url);
+        settingNames(parsed.system, url).forEach(setting -> refuseUnlessAscii(namespace, setting,
+                "connection.url"));
         if (properties != null) {
-            properties.keySet().forEach(key -> refuseIfDenied(namespace, key,
-                    "connection.properties"));
+            properties.keySet().forEach(key -> {
+                refuseUnlessAscii(namespace, key, "connection.properties");
+                refuseIfDenied(namespace, key, "connection.properties");
+            });
         }
-        return parse(url);
+        return parsed;
+    }
+
+    /**
+     * No driver has a setting named outside ASCII, but some fold case in a way that turns such a
+     * letter into an ASCII one (the long s, U+017F, into {@code s}), which would hide a refused
+     * setting from {@link #DENIED_PROPERTIES}.
+     */
+    private static void refuseUnlessAscii(String namespace, String setting, String where) {
+        if (!SqlTokenDriver.isAscii(setting)) {
+            throw new IllegalArgumentException("consumes '" + namespace + "' " + where
+                    + " sets driver property '" + setting.trim() + "', whose name is not in ASCII;"
+                    + " it is refused");
+        }
+    }
+
+    /**
+     * The names of the settings in a URL, split as its driver splits them, so that a value (a
+     * password, which may hold any letter) is never taken for a name.
+     */
+    static List<String> settingNames(String system, String url) {
+        List<String> names = new ArrayList<>();
+        boolean sqlServer = "sqlserver".equals(system);
+        boolean mysql = system.startsWith("mysql") || "mariadb".equals(system);
+        boolean query = mysql || "postgresql".equals(system);
+        String text = sqlServer ? BRACED_SETTING.matcher(url).replaceAll("=") : url;
+        int start = indexOfAny(text, 0, sqlServer ? ";" : query ? "?" : "?;");
+        if (mysql) {
+            Matcher hostSetting = HOST_SETTING.matcher(text.substring(0, start));
+            while (hostSetting.find()) {
+                names.add(percentDecoded(hostSetting.group(1)));
+            }
+        }
+        String separators = sqlServer ? ";" : query ? "&" : "[&;]";
+        for (String pair : text.substring(Math.min(start + 1, text.length()))
+                .split(separators)) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                names.add(percentDecoded(pair.substring(0, eq)));
+            }
+        }
+        return names;
     }
 
     /** Drivers decode {@code %xx} in property names, so the check reads the decoded URL. */

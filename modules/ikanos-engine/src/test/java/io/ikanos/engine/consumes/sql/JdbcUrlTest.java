@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes.sql;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -292,5 +293,33 @@ class JdbcUrlTest {
     void refuseIfDeniedShouldLetAnOrdinaryOrAbsentPropertyThrough() {
         JdbcUrl.refuseIfDenied("erp", "applicationName", "connection.properties");
         JdbcUrl.refuseIfDenied("erp", null, "connection.properties");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc:mariadb://h/d?\u017FocketFactory=x",
+        "jdbc:mysql://h/d?a=b&\u017FocketFactory=x", "jdbc:mysql://h/d?%C5%BFocketFactory=x",
+        "jdbc:mysql://(host=h,\u017FocketFactory=x)/d",
+        "jdbc:sqlserver://h;a={x;y=1}; \u017FocketFactoryClass=x", "jdbc:h2:mem:d;\u0131nit=x"})
+    void checkShouldRefuseASettingNamedOutsideAscii(String url) {
+        String message = assertThrows(IllegalArgumentException.class,
+                () -> JdbcUrl.check("erp", url, null)).getMessage();
+
+        assertTrue(message.contains("whose name is not in ASCII"), message);
+    }
+
+    @Test
+    void checkShouldRefuseAPropertyNamedOutsideAscii() {
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> JdbcUrl.check("erp",
+                "jdbc:mysql://h/d", Map.of("\u017FocketFactory", "x"))).getMessage()
+                .contains("whose name is not in ASCII"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc:postgresql://h/d?password=a;\u00E9=b",
+        "jdbc:mysql://h/d?password=\u00E9%26\u00E9=b", "jdbc:mysql://app:\u00E9;\u00E9@h/d",
+        "jdbc:sqlserver://h;password={a;\u00E9=}}b};x=1", "jdbc:sqlserver://h;password=\u00E9&\u00E9=b",
+        "jdbc:h2:mem:d;PASSWORD=\u00E9"})
+    void checkShouldNotTakeAPasswordForASettingName(String url) {
+        assertDoesNotThrow(() -> JdbcUrl.check("erp", url, null));
     }
 }

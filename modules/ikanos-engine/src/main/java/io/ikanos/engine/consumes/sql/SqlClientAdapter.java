@@ -20,6 +20,7 @@ import java.sql.JDBCType;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Types;
 import java.util.ArrayList;
@@ -461,6 +462,15 @@ public class SqlClientAdapter extends ClientAdapter {
         return new SqlInvocation(this, procedure, List.copyOf(binds));
     }
 
+    private Connection connect(HikariDataSource current) throws SQLException {
+        try {
+            return current.getConnection();
+        } catch (SQLTransientConnectionException e) {
+            SqlTokenDataSource tokens = tokenConnections;
+            throw tokens == null ? e : tokens.explained(e);
+        }
+    }
+
     /** Run one call. Called inside the client span by {@link SqlInvocation}. */
     ConsumedResult execute(Procedure procedure, List<SqlBind> binds) {
         HikariDataSource current = dataSource();
@@ -471,7 +481,7 @@ public class SqlClientAdapter extends ClientAdapter {
         if (!procedure.readOnly()) {
             return executeWrite(current, procedure, binds);
         }
-        try (Connection connection = current.getConnection()) {
+        try (Connection connection = connect(current)) {
             return read(connection, procedure, binds);
         } catch (SQLException e) {
             log(procedure, e);
@@ -618,7 +628,7 @@ public class SqlClientAdapter extends ClientAdapter {
      */
     ConsumedResult executeWrite(HikariDataSource current, Procedure procedure,
             List<SqlBind> binds) {
-        try (Connection connection = current.getConnection()) {
+        try (Connection connection = connect(current)) {
             connection.setAutoCommit(false);
             try {
                 ConsumedResult result = runWrite(connection, procedure, binds);
@@ -882,7 +892,10 @@ public class SqlClientAdapter extends ClientAdapter {
             return null;
         }
         try {
-            return tokenLogin.open();
+            SqlPoolSpec bounds = getSqlClientSpec().getPool();
+            return tokenLogin.open(bounds != null && bounds.getConnectionTimeoutMs() != null
+                    ? bounds.getConnectionTimeoutMs()
+                    : new HikariConfig().getConnectionTimeout());
         } catch (RuntimeException e) {
             throw new IllegalStateException("consumes type sql '" + getNamespace()
                     + "' (system " + jdbcUrl.system() + ") cannot prepare its cloud login: "

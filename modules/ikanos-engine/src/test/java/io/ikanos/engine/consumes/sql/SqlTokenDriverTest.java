@@ -1,0 +1,160 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.consumes.sql;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.DriverManager;
+import java.sql.DriverPropertyInfo;
+import java.util.Properties;
+import java.util.logging.Logger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+/** Which drivers get a token. */
+class SqlTokenDriverTest {
+
+    @ParameterizedTest
+    @CsvSource({"postgresql,42,2,42.2.5", "postgresql,42,2,42.2.5.jre7",
+        "postgresql,42,3,", "postgresql,43,0,", "mysql,8,0,8.0.13", "mysql,8,1,", "mysql,9,7,",
+        "mariadb,3,0,3.0.4", "mariadb,3,1,", "mariadb,3,3,",
+        "mariadb,3,5,3.5.9", "mariadb,4,0,", "sqlserver,10,2,10.2.4", "sqlserver,11,2,11.2.4",
+        "sqlserver,12,4,12.4.3", "sqlserver,12,10,12.10.2", "sqlserver,13,2,13.2.1",
+        "sqlserver,13,2,13.2.1.jre11", "sqlserver,13,4,"})
+    void problemShouldAcceptAVersionThatChecksTheServer(String driver, int major, int minor,
+            String full) {
+        assertNull(SqlTokenDriver.of(driver).problem(major, minor, full));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"postgresql,42,2,42.2.4,42.2.5 or later", "postgresql,42,1,42.1.4,42.2.5 or later",
+        "postgresql,9,4,,42.2.5 or later", "mysql,5,1,5.1.49,8.0.13 or later",
+        "mysql,8,0,8.0.12,8.0.13 or later", "mariadb,2,7,2.7.12,3.5.9 or later",
+        "mariadb,3,0,3.0.3,3.0.4", "mariadb,3,4,3.4.5,3.5.9 or later",
+        "mariadb,3,5,3.5.8,3.5.9 or later",
+        "sqlserver,12,8,12.8.1,one of 10.2.4", "sqlserver,12,7,12.7.0,13.2.1 or later",
+        "sqlserver,13,2,13.2.0,13.2.1 or later", "sqlserver,9,4,9.4.1,13.2.1 or later"})
+    void problemShouldRefuseAnOldVersionAndNameTheMinimum(String driver, int major, int minor,
+            String full, String expected) {
+        String problem = SqlTokenDriver.of(driver).problem(major, minor, full);
+
+        assertTrue(problem.contains("does not check the server"), problem);
+        assertTrue(problem.contains(expected), problem);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"mysql,8,0,", "mysql,8,0,unknown", "mysql,8,0,8.0", "mysql,8,0,9.7.0",
+        "postgresql,42,2,1.0.0", "mariadb,3,0,", "sqlserver,13,2,"})
+    void problemShouldRefuseAVersionItCannotRead(String driver, int major, int minor,
+            String full) {
+        assertTrue(SqlTokenDriver.of(driver).problem(major, minor, full)
+                .startsWith("cannot read the full version of the " + driver + " driver"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"postgresql,jdbc:postgresql://h/d", "mysql,jdbc:mysql://h/d",
+        "mariadb,jdbc:mariadb://h/d", "sqlserver,jdbc:sqlserver://h"})
+    void findShouldAcceptTheDriversOfTheseTests(String name, String url) {
+        Driver driver = SqlTokenDriver.of(name).find(url, null);
+
+        assertTrue(SqlTokenDriver.manifestVersion(driver.getClass()).startsWith(
+                driver.getMajorVersion() + "." + driver.getMinorVersion() + "."));
+        assertNotNull(SqlTokenDriver.of(name).find(url, driver.getClass().getName()));
+    }
+
+    @Test
+    void manifestVersionShouldBeAbsentOutsideAJar() {
+        assertNull(SqlTokenDriver.manifestVersion(SqlTokenDriver.class));
+        assertNull(SqlTokenDriver.manifestVersion(String.class));
+    }
+
+    /** A driver of someone else for the same URLs. */
+    public static class Other implements Driver {
+
+        @Override
+        public Connection connect(String url, Properties info) {
+            throw new IllegalStateException("must not be asked");
+        }
+
+        @Override
+        public boolean acceptsURL(String url) {
+            return url.startsWith("jdbc:mysql:");
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+            return new DriverPropertyInfo[0];
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return 99;
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return 0;
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return false;
+        }
+
+        @Override
+        public Logger getParentLogger() {
+            return Logger.getGlobal();
+        }
+    }
+
+    private static String problem(String url, String className) {
+        return assertThrows(IllegalStateException.class,
+                () -> SqlTokenDriver.MYSQL.find(url, className)).getMessage();
+    }
+
+    @Test
+    void findShouldRefuseADriverThatIsNotTheOneOfTheVendor() {
+        assertEquals("a token goes only to the driver of the vendor (com.mysql.cj.jdbc.Driver),"
+                + " not to " + Other.class.getName(),
+                problem("jdbc:mysql://x", Other.class.getName()));
+    }
+
+    @Test
+    void findShouldPreferTheDriverOfTheVendorAmongThoseThatAccept() throws Exception {
+        Driver other = new Other();
+        DriverManager.registerDriver(other);
+        try {
+            assertEquals("com.mysql.cj.jdbc.Driver", SqlTokenDriver.MYSQL
+                    .find("jdbc:mysql://x", null).getClass().getName());
+        } finally {
+            DriverManager.deregisterDriver(other);
+        }
+    }
+
+    @Test
+    void findShouldSayThatNoDriverAcceptsTheUrl() {
+        assertTrue(problem("jdbc:none://x", null)
+                .contains("no JDBC driver accepts connection.url"));
+        assertTrue(problem("jdbc:mysql://x", "org.postgresql.Driver")
+                .contains("does not accept connection.url"));
+        assertTrue(problem("jdbc:mysql://x", "no.such.Driver").contains("cannot load"));
+    }
+}

@@ -16,6 +16,7 @@ package io.ikanos.engine.consumes.sql;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,37 +42,18 @@ import java.util.regex.Pattern;
 record SqlTokenTarget(String driver, String url, String host, int port,
         Map<String, String> properties) {
 
-    private static final Map<String, Integer> DEFAULT_PORTS = Map.of("postgresql", 5432,
-            "mysql", 3306, "mariadb", 3306, "sqlserver", 1433);
-
     /** One host by name or address: no user information, list of hosts, or named instance. */
     private static final Pattern URL = Pattern.compile("jdbc:(postgresql|mysql|mariadb|sqlserver)"
             + "://([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+\\])(?::([0-9]{1,5}))?(/[^?;]*)?([?;].*)?",
             Pattern.DOTALL);
 
-    /** Settings that carry another credential. */
+    /** Settings that carry another credential, refused first so that no error quotes a part. */
     private static final Set<String> CREDENTIALS = Set.of("user", "username", "uid", "password",
-            "pwd", "password1", "password2", "password3", "accesstoken", "authentication",
-            "authenticationscheme", "integratedsecurity", "trusted_connection",
-            "credentialtype", "msiclientid");
-
-    /** Settings that replace the host of the URL, or lead to another one. */
-    private static final Set<String> ROUTES = Set.of("host", "port", "dbname", "service",
-            "pghost", "pgport", "pgdbname", "server", "servername", "portnumber",
-            "instancename", "failoverpartner", "dnssrv", "localsocket", "pipe",
-            "permitmysqlscheme");
-
-    /** Older TLS switches, which could weaken or contradict the mode this class sets. */
-    private static final Map<String, List<String>> OLDER_TLS_SWITCHES = Map.of(
-            "postgresql", List.of("ssl"),
-            "mysql", List.of("useSSL", "requireSSL", "verifyServerCertificate"),
-            "mariadb", List.of("useSsl", "trustServerCertificate",
-                    "disableSslHostnameVerification"),
-            "sqlserver", List.of());
+            "pwd", "password1", "password2", "password3", "accesstoken");
 
     /**
      * @param where the start of an error message
-     * @param url the resolved URL, already through {@link JdbcUrl#check}
+     * @param connectionUrl the resolved URL, already through {@link JdbcUrl#check}
      * @param declared {@code connection.properties}, resolved
      * @param certificateAuthorityOnly whether a TLS mode that checks the certificate authority but
      *     not the host name is accepted, when it is asked for
@@ -79,16 +61,17 @@ record SqlTokenTarget(String driver, String url, String host, int port,
      * @throws IllegalArgumentException when the URL or a property is not safe for a token. The
      *     message never quotes the URL or a value.
      */
-    static SqlTokenTarget of(String where, String url, Map<String, String> declared,
-            boolean certificateAuthorityOnly, int callTimeoutSeconds) {
-        Matcher parts = URL.matcher(url);
+    static SqlTokenTarget of(String where, String connectionUrl,
+            Map<String, String> declared, boolean certificateAuthorityOnly,
+            int callTimeoutSeconds) {
+        Matcher parts = URL.matcher(connectionUrl);
         if (!parts.matches()) {
             throw new IllegalArgumentException(where + " needs a connection.url of the form"
                     + " jdbc:<postgresql, mysql, mariadb or sqlserver>://<host>:<port>, with one"
                     + " host and no credentials");
         }
-        String driver = parts.group(1);
-        boolean sqlServer = "sqlserver".equals(driver);
+        SqlTokenDriver driver = SqlTokenDriver.of(parts.group(1));
+        boolean sqlServer = driver == SqlTokenDriver.SQLSERVER;
         String path = parts.group(4) == null ? "" : parts.group(4);
         String settings = parts.group(5) == null ? "" : parts.group(5);
         if ((sqlServer && !path.isEmpty())
@@ -97,57 +80,57 @@ record SqlTokenTarget(String driver, String url, String host, int port,
                     + " connection.url: they follow " + (sqlServer ? "';'" : "'?'")
                     + " for this driver");
         }
-        Map<String, String> properties = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        properties.putAll(declared);
+        // By exact name: the driver decides which names are the same one
+        Map<String, String> url = new LinkedHashMap<>();
         if (sqlServer) {
-            readSemicolons(where, settings, properties);
+            readSemicolons(where, settings, url);
         } else if (!settings.isEmpty()) {
-            readQuery(where, settings.substring(1), properties);
+            readQuery(where, settings.substring(1), url);
         }
-        for (String name : properties.keySet()) {
-            String lower = name.toLowerCase(Locale.ROOT);
-            if (CREDENTIALS.contains(lower)) {
-                throw new IllegalArgumentException(where + " signs in with a token: remove the '"
-                        + name + "' setting");
-            }
-            if (ROUTES.contains(lower)) {
-                throw new IllegalArgumentException(where + " sends its token to the host of"
-                        + " connection.url only: remove the '" + name + "' setting");
+        for (Map<String, String> source : List.of(declared, url)) {
+            for (String name : source.keySet()) {
+                if (CREDENTIALS.contains(name.toLowerCase(Locale.ROOT))) {
+                    throw new IllegalArgumentException(where + " signs in with a token: remove"
+                            + " the '" + name + "' setting");
+                }
             }
         }
-        for (String older : OLDER_TLS_SWITCHES.get(driver)) {
-            if (properties.containsKey(older)) {
-                throw new IllegalArgumentException(where + " sets TLS itself: remove the '" + older
-                        + "' setting" + ("postgresql".equals(driver) ? " or use sslmode"
-                                : " or use sslMode"));
-            }
-        }
+        Map<String, String> properties = new TreeMap<>();
+        // The URL wins over connection.properties
+        declared.forEach((name, value) -> properties.put(driver.accept(where, name), value));
+        url.forEach((name, value) -> properties.put(driver.accept(where, name), value));
         switch (driver) {
-            case "postgresql" -> postgres(where, properties, certificateAuthorityOnly);
-            case "mysql" -> {
+            case POSTGRESQL -> postgres(where, properties, certificateAuthorityOnly);
+            case MYSQL -> {
                 require(where, properties, "sslMode", certificateAuthorityOnly
                         ? List.of("VERIFY_IDENTITY", "VERIFY_CA") : List.of("VERIFY_IDENTITY"));
-                // Connector/J enforces a query timeout by signing in again with the token of the
-                // connection, which may have expired since. This bounds the call even so.
-                properties.putIfAbsent("socketTimeout",
-                        String.valueOf((callTimeoutSeconds + 5) * 1000L));
+                boundReads(properties, callTimeoutSeconds);
             }
-            case "mariadb" -> {
+            case MARIADB -> {
                 require(where, properties, "sslMode", certificateAuthorityOnly
                         ? List.of("verify-full", "verify-ca") : List.of("verify-full"));
-                require(where, properties, "permitRedirect", List.of("false"));
+                properties.put("permitRedirect", "false");
+                boundReads(properties, callTimeoutSeconds);
             }
-            default -> {
+            case SQLSERVER -> {
                 require(where, properties, "encrypt", List.of("true", "strict", "mandatory"));
                 require(where, properties, "trustServerCertificate", List.of("false"));
             }
         }
         requireOwnAuthority(where, driver, properties);
         String host = parts.group(2).toLowerCase(Locale.ROOT);
-        int port = parts.group(3) == null ? DEFAULT_PORTS.get(driver)
+        int port = parts.group(3) == null ? driver.defaultPort()
                 : Integer.parseInt(parts.group(3));
-        return new SqlTokenTarget(driver, "jdbc:" + driver + "://" + host + ":" + port + path,
-                host, port, Collections.unmodifiableMap(properties));
+        return new SqlTokenTarget(driver.subprotocol(), "jdbc:" + driver.subprotocol() + "://"
+                + host + ":" + port + path, host, port, Collections.unmodifiableMap(properties));
+    }
+
+    /**
+     * The MySQL and MariaDB drivers end a query that takes too long by signing in again, with the
+     * token of the connection, which may have expired since. This bounds the call even so.
+     */
+    private static void boundReads(Map<String, String> properties, int callTimeoutSeconds) {
+        properties.putIfAbsent("socketTimeout", String.valueOf((callTimeoutSeconds + 5) * 1000L));
     }
 
     private static void postgres(String where, Map<String, String> properties,
@@ -155,26 +138,20 @@ record SqlTokenTarget(String driver, String url, String host, int port,
         require(where, properties, "sslmode", certificateAuthorityOnly
                 ? List.of("verify-full", "verify-ca") : List.of("verify-full"));
         // GSS encryption would be tried before TLS
-        require(where, properties, "gssEncMode", List.of("disable"));
-        // pgjdbc reads its settings by exact case
-        canonical(properties, "sslrootcert");
-        canonical(properties, "sslcert");
-        canonical(properties, "sslkey");
+        properties.put("gssEncMode", "disable");
         if (!properties.containsKey("sslrootcert") && !properties.containsKey("sslcert")
                 && !properties.containsKey("sslkey")) {
             // Trust what the JVM trusts, as the other drivers do, rather than a file in the home
             // directory. pgjdbc still checks the host name.
             properties.put("sslfactory", "org.postgresql.ssl.DefaultJavaSSLFactory");
         }
-        if (!properties.containsKey("readOnlyMode")) {
-            // pgjdbc ignores setReadOnly(true) in autocommit unless readOnlyMode is always
-            properties.put("readOnlyMode", "always");
-        }
+        // pgjdbc ignores setReadOnly(true) in autocommit unless readOnlyMode is always
+        properties.putIfAbsent("readOnlyMode", "always");
     }
 
     /**
      * Keep a setting that has one of the accepted values, set the first one when it is absent, and
-     * refuse any other. It is written under its exact name, which some drivers compare by case.
+     * refuse any other.
      */
     private static void require(String where, Map<String, String> properties, String name,
             List<String> accepted) {
@@ -196,14 +173,15 @@ record SqlTokenTarget(String driver, String url, String host, int port,
 
     /**
      * A mode that does not check the host name is only as good as its certificate authority: with
-     * the public ones, which the JVM trusts, any site's certificate would do.
+     * the public ones, which the JVM trusts, any site's certificate would do. Whether the one named
+     * signs for a single instance cannot be told from here: the documentation says it must.
      */
-    private static void requireOwnAuthority(String where, String driver,
+    private static void requireOwnAuthority(String where, SqlTokenDriver driver,
             Map<String, String> properties) {
-        String mode = properties.get("postgresql".equals(driver) ? "sslmode" : "sslMode");
+        String mode = properties.get(driver == SqlTokenDriver.POSTGRESQL ? "sslmode" : "sslMode");
         List<String> authority = switch (driver) {
-            case "postgresql" -> List.of("sslrootcert");
-            case "mysql" -> List.of("trustCertificateKeyStoreUrl");
+            case POSTGRESQL -> List.of("sslrootcert");
+            case MYSQL -> List.of("trustCertificateKeyStoreUrl");
             default -> List.of("serverSslCert", "trustStore");
         };
         if (mode != null && mode.toLowerCase(Locale.ROOT).replace('_', '-').equals("verify-ca")
@@ -215,13 +193,6 @@ record SqlTokenTarget(String driver, String url, String host, int port,
         }
     }
 
-    private static void canonical(Map<String, String> properties, String name) {
-        String value = properties.remove(name);
-        if (value != null) {
-            properties.put(name, value);
-        }
-    }
-
     private static void readQuery(String where, String query, Map<String, String> into) {
         for (String pair : query.split("&")) {
             if (pair.isEmpty()) {
@@ -229,7 +200,7 @@ record SqlTokenTarget(String driver, String url, String host, int port,
             }
             int eq = pair.indexOf('=');
             try {
-                put(into, URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq),
+                into.put(URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq),
                         StandardCharsets.UTF_8), eq < 0 ? ""
                                 : URLDecoder.decode(pair.substring(eq + 1),
                                         StandardCharsets.UTF_8));
@@ -258,7 +229,7 @@ record SqlTokenTarget(String driver, String url, String host, int port,
                 throw unreadable(where);
             }
             String name = settings.substring(at, eq);
-            at = eq + 1;
+            at = afterSpaces(settings, eq + 1);
             if (at < settings.length() && settings.charAt(at) == '{') {
                 StringBuilder value = new StringBuilder();
                 at++;
@@ -276,14 +247,15 @@ record SqlTokenTarget(String driver, String url, String host, int port,
                     }
                     break;
                 }
+                at = afterSpaces(settings, at);
                 if (at < settings.length() && settings.charAt(at) != ';') {
                     throw unreadable(where);
                 }
-                put(into, name, value.toString());
+                into.put(name.trim(), value.toString());
             } else {
                 end = settings.indexOf(';', at);
                 end = end < 0 ? settings.length() : end;
-                put(into, name, settings.substring(at, end));
+                into.put(name.trim(), settings.substring(at, end).trim());
                 at = end;
             }
         }
@@ -294,10 +266,11 @@ record SqlTokenTarget(String driver, String url, String host, int port,
                 + " not a list of ;name=value");
     }
 
-    /** The URL wins over {@code connection.properties}, and keeps the case it writes a name in. */
-    private static void put(Map<String, String> into, String name, String value) {
-        String trimmed = name.trim();
-        into.remove(trimmed);
-        into.put(trimmed, value);
+    private static int afterSpaces(String text, int from) {
+        int at = from;
+        while (at < text.length() && text.charAt(at) <= ' ') {
+            at++;
+        }
+        return at;
     }
 }

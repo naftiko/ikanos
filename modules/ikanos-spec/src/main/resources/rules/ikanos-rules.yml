@@ -1520,7 +1520,11 @@ rules:
       (`sslmode=require`, `useSSL=false`, `encrypt=false`,
       `trustServerCertificate=true`). Remove the setting, and name the
       certificate authority of the database if the JVM does not trust it. This
-      rule reports the literal URLs before they are deployed.
+      rule reports the literal URLs before they are deployed. It does not report
+      `verify-ca`, which the engine accepts for Cloud SQL (`gcpIam`) only: use
+      it only with the certificate authority of a single instance. The shared
+      authority of Cloud SQL signs for other customers' instances too, so with
+      it the host name must be checked, which is the default mode.
     severity: error
     recommended: true
     given:

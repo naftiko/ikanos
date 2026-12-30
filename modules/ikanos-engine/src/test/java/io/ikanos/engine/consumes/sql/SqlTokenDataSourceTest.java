@@ -16,7 +16,9 @@ package io.ikanos.engine.consumes.sql;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.PrintWriter;
@@ -24,19 +26,26 @@ import java.io.StringWriter;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
+import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import io.ikanos.engine.consumes.http.TestPki;
 
 /**
- * What the MySQL, MariaDB and SQL Server drivers do with a token, with a server that only plays
- * the login.
+ * What the drivers do with a token, with a server that only plays the login.
  */
 class SqlTokenDataSourceTest {
 
@@ -46,8 +55,7 @@ class SqlTokenDataSourceTest {
     @TempDir
     static Path directory;
     private static TestPki trusted;
-    private static Map<String, String> mysqlTrust;
-    private static Map<String, String> mariadbTrust;
+    private static Map<String, Map<String, String>> trust;
 
     @BeforeAll
     static void createTrust() throws Exception {
@@ -61,32 +69,68 @@ class SqlTokenDataSourceTest {
         try (java.io.OutputStream out = Files.newOutputStream(store)) {
             keys.store(out, "changeit".toCharArray());
         }
-        mysqlTrust = Map.of("trustCertificateKeyStoreUrl", store.toUri().toString(),
-                "trustCertificateKeyStoreType", "PKCS12",
-                "trustCertificateKeyStorePassword", "changeit");
-        mariadbTrust = Map.of("serverSslCert", pem.toString());
+        trust = Map.of("postgresql", Map.of("sslrootcert", pem.toString()),
+                "mysql", Map.of("trustCertificateKeyStoreUrl", store.toUri().toString(),
+                        "trustCertificateKeyStoreType", "PKCS12",
+                        "trustCertificateKeyStorePassword", "changeit"),
+                "mariadb", Map.of("serverSslCert", pem.toString()),
+                "sqlserver", Map.of("trustStore", store.toString(), "trustStoreType", "PKCS12",
+                        "trustStorePassword", "changeit", "connectRetryCount", "0"));
+    }
+
+    private static FakeDatabaseServer server(String driver, TestPki.Issued certificate)
+            throws Exception {
+        return switch (driver) {
+            case "postgresql" -> new FakePostgresServer(certificate);
+            case "sqlserver" -> new FakeSqlServer(certificate);
+            default -> new FakeMySqlServer(certificate, false);
+        };
+    }
+
+    private static SqlTokenSource always(String token) {
+        return new SqlTokenSource() {
+            @Override
+            public String token() {
+                return token;
+            }
+
+            @Override
+            public void close() {
+                // nothing to close
+            }
+        };
     }
 
     private static SqlTokenDataSource source(String driver, String host, int port,
             Map<String, String> properties) {
-        SqlTokenTarget target = SqlTokenTarget.of("here",
-                "jdbc:" + driver + "://" + host + ":" + port, properties, false, 30);
-        return new SqlTokenDataSource(SqlTokenDataSource.driver(target.url(), null), target,
-                "app", "test", new SqlTokenSource() {
-                    @Override
-                    public String token() {
-                        return TOKEN;
-                    }
-
-                    @Override
-                    public void close() {
-                        // nothing to close
-                    }
-                });
+        return source(driver, host, port, properties, 30);
     }
 
-    private static Map<String, String> trust(String driver) {
-        return "mysql".equals(driver) ? mysqlTrust : mariadbTrust;
+    private static SqlTokenDataSource source(String driver, String host, int port,
+            Map<String, String> properties, int callTimeoutSeconds) {
+        SqlTokenTarget target = SqlTokenTarget.of("here",
+                "jdbc:" + driver + "://" + host + ":" + port + ("postgresql".equals(driver)
+                        ? "/" : ""), properties, false, callTimeoutSeconds);
+        return source(target, always(TOKEN), 20_000);
+    }
+
+    private static SqlTokenDataSource source(SqlTokenTarget target, SqlTokenSource tokens,
+            long wait) {
+        return new SqlTokenDataSource(SqlTokenDriver.of(target.driver()).find(target.url(), null),
+                target, "app", "test", tokens, wait);
+    }
+
+    private static Map<String, String> trust(String driver, String... more) {
+        Map<String, String> properties = new java.util.HashMap<>(trust.get(driver));
+        for (int i = 0; i < more.length; i += 2) {
+            properties.put(more[i], more[i + 1]);
+        }
+        return properties;
+    }
+
+    /** The trust store of the JVM, which does not know the authorities of these tests. */
+    private static Map<String, String> untrusted(String driver) {
+        return "sqlserver".equals(driver) ? Map.of("connectRetryCount", "0") : Map.of();
     }
 
     private static String trace(Throwable e) {
@@ -96,9 +140,9 @@ class SqlTokenDataSourceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"mysql", "mariadb"})
+    @ValueSource(strings = {"postgresql", "mysql", "mariadb", "sqlserver"})
     void getConnectionShouldSendTheWholeTokenOverCheckedTls(String driver) throws Exception {
-        try (FakeMySqlServer server = new FakeMySqlServer(trusted.server(), false)) {
+        try (FakeDatabaseServer server = server(driver, trusted.server())) {
             SqlTokenDataSource source = source(driver, "localhost", server.port(), trust(driver));
 
             SQLException refused = assertThrows(SQLException.class, source::getConnection);
@@ -110,38 +154,38 @@ class SqlTokenDataSourceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"mysql", "mariadb"})
+    @ValueSource(strings = {"postgresql", "mysql", "mariadb", "sqlserver"})
     void getConnectionShouldSendNothingToAServerOfAnUnknownAuthority(String driver)
             throws Exception {
         TestPki.Issued unknown = TestPki.authority("Other CA").server();
-        try (FakeMySqlServer server = new FakeMySqlServer(unknown, false)) {
+        try (FakeDatabaseServer server = server(driver, unknown)) {
             assertThrows(SQLException.class,
                     source(driver, "localhost", server.port(), trust(driver))::getConnection);
             // and with the trust store of the JVM
             assertThrows(SQLException.class,
-                    source(driver, "localhost", server.port(), Map.of())::getConnection);
+                    source(driver, "localhost", server.port(), untrusted(driver))::getConnection);
 
             assertEquals(List.of(), server.passwords());
         }
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"mysql", "mariadb"})
+    @ValueSource(strings = {"postgresql", "mysql", "mariadb", "sqlserver"})
     void getConnectionShouldSendNothingToASelfSignedServer(String driver) throws Exception {
         TestPki.Issued selfSigned = TestPki.authority("localhost").authority();
-        try (FakeMySqlServer server = new FakeMySqlServer(selfSigned, false)) {
+        try (FakeDatabaseServer server = server(driver, selfSigned)) {
             assertThrows(SQLException.class,
-                    source(driver, "localhost", server.port(), Map.of())::getConnection);
+                    source(driver, "localhost", server.port(), untrusted(driver))::getConnection);
 
             assertEquals(List.of(), server.passwords());
         }
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"mysql", "mariadb"})
+    @ValueSource(strings = {"postgresql", "mysql", "mariadb", "sqlserver"})
     void getConnectionShouldSendNothingToAServerOfAnotherName(String driver) throws Exception {
-        try (FakeMySqlServer server = new FakeMySqlServer(trusted.server("other.example.com"),
-                false)) {
+        try (FakeDatabaseServer server = server(driver,
+                trusted.server("other.example.com"))) {
             assertThrows(SQLException.class,
                     source(driver, "localhost", server.port(), trust(driver))::getConnection);
 
@@ -149,10 +193,24 @@ class SqlTokenDataSourceTest {
         }
     }
 
+    /** The MariaDB driver sent the token to such a server before 3.5.9. */
     @ParameterizedTest
     @ValueSource(strings = {"mysql", "mariadb"})
+    void getConnectionShouldSendNothingToASelfSignedServerThatAsksInItsGreeting(String driver)
+            throws Exception {
+        try (FakeMySqlServer server = FakeMySqlServer.askingAtOnce(
+                TestPki.authority("localhost").server())) {
+            assertThrows(SQLException.class,
+                    source(driver, "localhost", server.port(), Map.of())::getConnection);
+
+            assertEquals(List.of(), server.passwords());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"postgresql", "mysql", "mariadb", "sqlserver"})
     void getConnectionShouldSendNothingToAServerWithoutTls(String driver) throws Exception {
-        try (FakeMySqlServer server = new FakeMySqlServer(null, false)) {
+        try (FakeDatabaseServer server = server(driver, null)) {
             assertThrows(SQLException.class,
                     source(driver, "localhost", server.port(), trust(driver))::getConnection);
 
@@ -194,19 +252,17 @@ class SqlTokenDataSourceTest {
     void getConnectionShouldSayThatTheCloudGaveNoToken() {
         SqlTokenTarget target = SqlTokenTarget.of("here", "jdbc:mysql://localhost:1/erp",
                 Map.of(), false, 30);
-        SqlTokenDataSource source = new SqlTokenDataSource(
-                SqlTokenDataSource.driver(target.url(), null), target, "app", "test",
-                new SqlTokenSource() {
-                    @Override
-                    public String token() throws SqlTokenException {
-                        throw new SqlTokenException("nobody home", null);
-                    }
+        SqlTokenDataSource source = source(target, new SqlTokenSource() {
+            @Override
+            public String token() throws SqlTokenException {
+                throw new SqlTokenException("nobody home", null);
+            }
 
-                    @Override
-                    public void close() {
-                        // nothing to close
-                    }
-                });
+            @Override
+            public void close() {
+                // nothing to close
+            }
+        }, 20_000);
 
         SQLException none = assertThrows(SQLException.class, source::getConnection);
 
@@ -227,16 +283,119 @@ class SqlTokenDataSourceTest {
         assertFalse(SqlTokenDataSource.quotes(new SQLException("Access denied"), TOKEN));
     }
 
+    /** Settings that make a driver skip or replace the check of the host name, or keep a token. */
+    @ParameterizedTest
+    @CsvSource({"sqlserver,fips,true", "sqlserver,hostNameInCertificate,other.example.com",
+        "sqlserver,ho\u017FtNameInCertificate,other.example.com",
+        "sqlserver,tru\u017FtServerCertificate,true",
+        "postgresql,sslmode,verify-ca", "mysql,sslMode,VERIFY_CA", "mariadb,sslMode,verify-ca"})
+    void getConnectionShouldSendNothingToAServerOfAnotherNameWhateverTheSettings(String driver,
+            String setting, String value) throws Exception {
+        try (FakeDatabaseServer server = server(driver, trusted.server("other.example.com"))) {
+            assertThrows(Exception.class, () -> source(driver, "localhost", server.port(),
+                    trust(driver, setting, value)).getConnection());
+
+            assertEquals(List.of(), server.passwords());
+        }
+    }
+
     @Test
-    void driverShouldSayThatNoneAcceptsTheUrl() {
-        assertTrue(assertThrows(IllegalStateException.class,
-                () -> SqlTokenDataSource.driver("jdbc:none://x", null)).getMessage()
-                .contains("no JDBC driver accepts connection.url"));
-        assertTrue(assertThrows(IllegalStateException.class,
-                () -> SqlTokenDataSource.driver("jdbc:mysql://x", "org.postgresql.Driver"))
-                .getMessage().contains("does not accept connection.url"));
-        assertTrue(assertThrows(IllegalStateException.class,
-                () -> SqlTokenDataSource.driver("jdbc:mysql://x", "no.such.Driver"))
-                .getMessage().contains("cannot load"));
+    void getConnectionShouldCheckAStrictSqlServerToo() throws Exception {
+        try (FakeSqlServer good = new FakeSqlServer(trusted.server());
+                FakeSqlServer other = new FakeSqlServer(trusted.server("other.example.com"))) {
+            assertThrows(SQLException.class, source("sqlserver", "localhost", good.port(),
+                    trust("sqlserver", "encrypt", "strict"))::getConnection);
+            assertThrows(SQLException.class, source("sqlserver", "localhost", other.port(),
+                    trust("sqlserver", "encrypt", "strict"))::getConnection);
+
+            assertEquals(List.of(TOKEN), good.passwords());
+            assertEquals(List.of(), other.passwords());
+        }
+    }
+
+    /** The driver ends the query by signing in again, which an expired token cannot do. */
+    @ParameterizedTest
+    @ValueSource(strings = {"mysql", "mariadb"})
+    void callShouldEndWhenTheTokenOfItsConnectionExpiredAndTheServerHangs(String driver)
+            throws Exception {
+        try (FakeMySqlServer server = FakeMySqlServer.takingOneLogin(trusted.server());
+                Connection connection = source(driver, "localhost", server.port(), trust(driver),
+                        1).getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(1);
+
+            try {
+                assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertThrows(
+                        SQLException.class, () -> statement.executeQuery("select sleep(3600)")));
+            } finally {
+                // A driver that still waits would hold up the close of its connection
+                server.close();
+            }
+
+            assertEquals(List.of(TOKEN, TOKEN), server.passwords());
+        }
+    }
+
+    /** A cloud that answers when told to. */
+    private static final class SlowTokens implements SqlTokenSource {
+
+        final CountDownLatch answer = new CountDownLatch(1);
+        final AtomicInteger asked = new AtomicInteger();
+        final CountDownLatch interrupted = new CountDownLatch(1);
+
+        @Override
+        public String token() throws SqlTokenException {
+            asked.incrementAndGet();
+            try {
+                answer.await();
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                throw new SqlTokenException("interrupted", e);
+            }
+            return TOKEN;
+        }
+
+        @Override
+        public void close() {
+            // nothing to close
+        }
+    }
+
+    @Test
+    void getConnectionShouldNotWaitForASlowCloudAndShouldJoinItsAnswer() throws Exception {
+        SlowTokens tokens = new SlowTokens();
+        try (FakeDatabaseServer server = server("mysql", trusted.server());
+                SqlTokenDataSource source = source(SqlTokenTarget.of("here",
+                        "jdbc:mysql://localhost:" + server.port(), trust("mysql"), false, 30),
+                        tokens, 200)) {
+            for (int i = 0; i < 2; i++) {
+                SQLException late = assertThrows(SQLException.class, source::getConnection);
+                assertEquals("test: no token after 200 ms; pool.connectionTimeoutMs sets how long"
+                        + " a call waits", late.getMessage());
+            }
+            assertEquals(1, tokens.asked.get());
+            SQLTransientConnectionException timeout =
+                    new SQLTransientConnectionException("timed out", null, null);
+            assertEquals("No cloud credential to sign in to the database with",
+                    SqlConsumedResult.loginProblem(source.explained(timeout)));
+
+            tokens.answer.countDown();
+            assertThrows(SQLException.class, source::getConnection);
+
+            assertEquals(List.of(TOKEN), server.passwords());
+            assertNull(source.explained(timeout).getCause());
+        }
+    }
+
+    @Test
+    void closeShouldInterruptARequestThatIsStillRunning() throws Exception {
+        SlowTokens tokens = new SlowTokens();
+        SqlTokenDataSource source = source(SqlTokenTarget.of("here",
+                "jdbc:mysql://localhost:1/erp", Map.of(), false, 30), tokens, 100);
+        assertThrows(SQLException.class, source::getConnection);
+
+        source.close();
+
+        assertTrue(tokens.interrupted.await(10, TimeUnit.SECONDS));
     }
 }

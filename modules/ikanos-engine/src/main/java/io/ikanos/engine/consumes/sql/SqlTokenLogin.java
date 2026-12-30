@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes.sql;
 
+import java.sql.Driver;
 import java.util.Map;
 import io.ikanos.spec.consumes.sql.SqlAuthenticationSpec;
 
@@ -64,11 +65,16 @@ final class SqlTokenLogin {
         only(where, "region", authentication.getRegion(), SqlAuthenticationSpec.AWS, type);
         only(where, "service", authentication.getService(), SqlAuthenticationSpec.GCP, type);
         only(where, "clientId", authentication.getClientId(), SqlAuthenticationSpec.AZURE, type);
-        // A Cloud SQL instance may have a certificate authority of its own, whose certificate
-        // names no host: checking the authority then checks the server. The authorities of AWS and
-        // Azure sign for every customer, so there the host name must be checked.
+        // A Cloud SQL instance has a certificate authority of its own by default, whose
+        // certificate names no host: checking the authority then checks the server. The other
+        // authorities sign for more than one server, so there the host name must be checked: the
+        // ones of AWS and Azure, and the shared one a Cloud SQL instance may use instead. Google
+        // documents nothing in its certificate that tells the shared one, so it cannot be refused
+        // here. AlloyDB documents no authority check for direct connections.
+        boolean ownAuthority = SqlAuthenticationSpec.GCP.equals(type)
+                && !SqlAuthenticationSpec.SERVICE_ALLOY_DB.equals(authentication.getService());
         SqlTokenTarget target = SqlTokenTarget.of(where, connection.url(),
-                connection.properties(), SqlAuthenticationSpec.GCP.equals(type),
+                connection.properties(), ownAuthority,
                 connection.callTimeoutSeconds());
         SqlTokenRequest request = new SqlTokenRequest(target.driver(), target.host(),
                 target.port(), connection.username(), authentication.getRegion(),
@@ -96,10 +102,17 @@ final class SqlTokenLogin {
         return target;
     }
 
-    /** Open the source of tokens and the connections made with them. */
-    SqlTokenDataSource open() {
-        java.sql.Driver driver = SqlTokenDataSource.driver(target.url(), driverClassName);
+    /**
+     * Open the source of tokens and the connections made with them.
+     *
+     * @param connectionTimeoutMillis how long a call waits for a connection of the pool
+     * @throws IllegalStateException when no driver, or one that does not check the server as
+     *     told, would get the tokens; none is asked for then
+     */
+    SqlTokenDataSource open(long connectionTimeoutMillis) {
+        Driver driver = SqlTokenDriver.of(target.driver()).find(target.url(), driverClassName);
+        // What is left of the wait is for the login itself, and for the pool to report a failure
         return new SqlTokenDataSource(driver, target, request.username(), provider.type(),
-                provider.open(request));
+                provider.open(request), connectionTimeoutMillis * 3 / 4);
     }
 }

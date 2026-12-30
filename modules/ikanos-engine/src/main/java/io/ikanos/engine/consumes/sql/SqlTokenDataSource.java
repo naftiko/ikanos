@@ -22,12 +22,18 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTransientConnectionException;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 
@@ -51,14 +57,19 @@ final class SqlTokenDataSource implements DataSource, AutoCloseable {
     private final String username;
     private final String type;
     private final SqlTokenSource tokens;
+    private final long tokenWaitMillis;
+    private FutureTask<String> running;
+    private volatile NoTokenException withoutToken;
 
+    /** @param tokenWaitMillis how long a new connection waits for its token */
     SqlTokenDataSource(Driver driver, SqlTokenTarget target, String username, String type,
-            SqlTokenSource tokens) {
+            SqlTokenSource tokens, long tokenWaitMillis) {
         this.driver = driver;
         this.target = target;
         this.username = username;
         this.type = type;
         this.tokens = tokens;
+        this.tokenWaitMillis = tokenWaitMillis;
     }
 
     /** No connection could be tried: the cloud gave no token. It has no SQLState. */
@@ -71,48 +82,15 @@ final class SqlTokenDataSource implements DataSource, AutoCloseable {
         }
     }
 
-    /**
-     * @param className {@code connection.driverClassName}, or {@code null}
-     * @return the driver of a URL
-     * @throws IllegalStateException when there is none
-     */
-    static Driver driver(String url, String className) {
-        if (className != null) {
-            try {
-                Driver named = (Driver) Class.forName(className).getDeclaredConstructor()
-                        .newInstance();
-                if (named.acceptsURL(url)) {
-                    return named;
-                }
-            } catch (ReflectiveOperationException | ClassCastException | LinkageError
-                    | SQLException e) {
-                throw new IllegalStateException("cannot load the connection.driverClassName"
-                        + " driver (" + e.getClass().getName() + ")", e);
-            }
-            throw new IllegalStateException(
-                    "the connection.driverClassName driver does not accept connection.url");
-        }
-        try {
-            return DriverManager.getDriver(url);
-        } catch (SQLException none) {
-            throw new IllegalStateException("no JDBC driver accepts connection.url; add the driver"
-                    + " to the extension directory");
-        }
-    }
-
     @Override
     public Connection getConnection() throws SQLException {
         String token;
         try {
-            token = tokens.token();
-        } catch (SqlTokenException e) {
-            throw new NoTokenException(type + ": " + e.getMessage(), e);
-        } catch (RuntimeException e) {
-            throw new NoTokenException(type + ": the token request failed with "
-                    + e.getClass().getName(), e);
-        }
-        if (token == null || token.isEmpty()) {
-            throw new NoTokenException(type + ": the token is empty", null);
+            token = token();
+            withoutToken = null;
+        } catch (NoTokenException e) {
+            withoutToken = e;
+            throw e;
         }
         Properties login = new Properties();
         login.putAll(target.properties());
@@ -148,6 +126,53 @@ final class SqlTokenDataSource implements DataSource, AutoCloseable {
         return connection;
     }
 
+    /**
+     * Ask for a token, for less time than a call waits for a connection: the call then gets the
+     * reason. A request that is still running is joined by the next attempt, not started again.
+     */
+    private String token() throws NoTokenException {
+        FutureTask<String> request;
+        synchronized (this) {
+            if (running == null || running.isDone()) {
+                running = new FutureTask<>(tokens::token);
+                Thread.ofVirtual().name("ikanos-sql-token").start(running);
+            }
+            request = running;
+        }
+        String token;
+        try {
+            token = request.get(tokenWaitMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new NoTokenException(type + ": no token after " + tokenWaitMillis
+                    + " ms; pool.connectionTimeoutMs sets how long a call waits", null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new NoTokenException(type + ": interrupted while waiting for a token", null);
+        } catch (CancellationException e) {
+            throw new NoTokenException(type + ": the login is closed", null);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            throw new NoTokenException(type + ": " + (cause instanceof SqlTokenException
+                    ? cause.getMessage()
+                    : "the token request failed with " + cause.getClass().getName()), cause);
+        }
+        if (token == null || token.isEmpty()) {
+            throw new NoTokenException(type + ": the token is empty", null);
+        }
+        return token;
+    }
+
+    /**
+     * @param e what the pool answered a call that got no connection in time
+     * @return the same, with the reason when the pool does not have it: the last attempt got no
+     *     token
+     */
+    SQLException explained(SQLTransientConnectionException e) {
+        NoTokenException last = withoutToken;
+        return last == null || e.getCause() != null ? e
+                : new SQLTransientConnectionException(e.getMessage(), e.getSQLState(), last);
+    }
+
     /** @return whether a message of {@code e}, or of an exception it leads to, holds the token */
     static boolean quotes(Throwable e, String token) {
         String encoded = URLEncoder.encode(token, StandardCharsets.UTF_8);
@@ -177,6 +202,11 @@ final class SqlTokenDataSource implements DataSource, AutoCloseable {
 
     @Override
     public void close() {
+        synchronized (this) {
+            if (running != null) {
+                running.cancel(true);
+            }
+        }
         tokens.close();
     }
 

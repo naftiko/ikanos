@@ -45,6 +45,7 @@ class SqlTokenTargetTest {
         "jdbc:mysql://db.example.com/erp | socketTimeout | 35000",
         "jdbc:mariadb://db.example.com/erp | sslMode | verify-full",
         "jdbc:mariadb://db.example.com/erp | permitRedirect | false",
+        "jdbc:mariadb://db.example.com/erp | socketTimeout | 35000",
         "jdbc:sqlserver://db.example.com;databaseName=erp | encrypt | true",
         "jdbc:sqlserver://db.example.com;databaseName=erp | trustServerCertificate | false"})
     void ofShouldCheckTheServerByDefault(String url, String property, String value) {
@@ -80,7 +81,43 @@ class SqlTokenTargetTest {
     @Test
     void ofShouldRefuseAPropertyThatWeakensTls() {
         assertTrue(refusal("jdbc:postgresql://db.example.com/erp", Map.of("SslMode", "prefer"))
+                .contains("'SslMode'"));
+        assertTrue(refusal("jdbc:postgresql://db.example.com/erp", Map.of("sslmode", "prefer"))
                 .contains("'sslmode' must be verify-full"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "jdbc:sqlserver://db.example.com;fips=true | fips",
+        "jdbc:sqlserver://db.example.com;hostNameInCertificate=x | hostNameInCertificate",
+        "jdbc:sqlserver://db.example.com;serverCertificate=/x.pem | serverCertificate",
+        "jdbc:sqlserver://db.example.com;multiSubnetFailover=true | multiSubnetFailover",
+        "jdbc:sqlserver://db.example.com;tru\u017FtServerCertificate=true | tru\u017FtServerCertificate",
+        "jdbc:mariadb://db.example.com/erp?pool=true | pool",
+        "jdbc:mariadb://db.example.com/erp?credentialType=AWS-IAM | credentialType",
+        "jdbc:mariadb://db.example.com/erp?\u017F\u017FlMode=trust | \u017F\u017FlMode",
+        "jdbc:mysql://db.example.com/erp?u%C5%BFeSSL=false | u\u017FeSSL",
+        "jdbc:mysql://db.example.com/erp?socksProxyHost=x | socksProxyHost",
+        "jdbc:mysql://db.example.com/erp?paranoid=false | paranoid",
+        "jdbc:postgresql://db.example.com/erp?channelBinding=disable | channelBinding",
+        "jdbc:postgresql://db.example.com/erp?applicationname=x | applicationname",
+        "jdbc:postgresql://db.example.com/erp?noSuchSetting | noSuchSetting"})
+    void ofShouldRefuseASettingThatIsNotListed(String url, String setting) {
+        String message = refusal(url, Map.of());
+
+        assertTrue(message.startsWith("here does not accept the '" + setting + "' setting: with a"
+                + " token, the "), message);
+        String base = url.split("[?;]")[0];
+        assertEquals(message, refusal(base, Map.of(setting, "x")));
+    }
+
+    @Test
+    void ofShouldHandEachSettingUnderTheNameOfTheDriver() {
+        Map<String, String> properties = target("jdbc:sqlserver://db.example.com; DATABASE = {a;b} "
+                + ";ApplicationName= x ;TRUSTSTORE=/t", Map.of("app", "other")).properties();
+
+        assertEquals(Map.of("databaseName", "a;b", "applicationName", "x", "trustStore", "/t",
+                "encrypt", "true", "trustServerCertificate", "false"), properties);
     }
 
     @ParameterizedTest
@@ -112,9 +149,8 @@ class SqlTokenTargetTest {
     @ValueSource(strings = {
         "jdbc:postgresql://db.example.com/erp?user=a&password=hunter2",
         "jdbc:mysql://db.example.com/erp?password1=hunter2",
-        "jdbc:mariadb://db.example.com/erp?credentialType=AWS-IAM",
         "jdbc:sqlserver://db.example.com;accessToken=hunter2",
-        "jdbc:sqlserver://db.example.com;authentication=ActiveDirectoryMSI",
+        "jdbc:sqlserver://db.example.com;password=x;hunter2=y",
         "jdbc:sqlserver://db.example.com;uid=sa;pwd={hunter2}"})
     void ofShouldRefuseAnotherCredentialWithoutQuotingIt(String url) {
         String message = refusal(url, Map.of());
@@ -143,16 +179,6 @@ class SqlTokenTargetTest {
         assertEquals("a;b}c", target.properties().get("databaseName"));
         assertEquals("strict", target.properties().get("encrypt"));
         assertEquals("jdbc:sqlserver://s.database.windows.net:1433", target.url());
-    }
-
-    @Test
-    void ofShouldWriteThePostgresTlsModeInTheCaseTheDriverReads() {
-        SqlTokenTarget target = target("jdbc:postgresql://db.example.com/erp",
-                Map.of("SSLMODE", "VERIFY-FULL"));
-
-        assertTrue(target.properties().entrySet().stream().anyMatch(
-                entry -> entry.getKey().equals("sslmode") && entry.getValue().equals("verify-full")),
-                target.properties().toString());
     }
 
     @Test
