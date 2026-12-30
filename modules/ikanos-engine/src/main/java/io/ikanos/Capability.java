@@ -207,6 +207,9 @@ public class Capability {
         for (String warning : OasClientExpander.expand(spec, this.capabilityDir.get())) {
             Context.getCurrentLogger().log(Level.WARNING, warning);
         }
+        // A body's $inputs becomes the members it stands for (#1511), on the HTTP operations
+        // the OpenAPI adapters just became too, before anything reads the bodies
+        ConsumedTemplateValidator.expandBodyInputs(spec);
 
         // A namespace has one owner across all sections, so `call: namespace.name` resolves to
         // either a consumed operation or an aggregate flow, never both.

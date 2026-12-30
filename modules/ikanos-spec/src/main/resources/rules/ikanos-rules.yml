@@ -1650,14 +1650,17 @@ rules:
   ikanos-body-markers:
     message: "{{error}}"
     description: >
-      The `$onlyIf`, `$first` and `$keep` markers of a consumed body's inline
-      `data` are well formed: `$onlyIf` names an input or a caller claim
-      (`auth.claims.<name>`) without braces, a dashed input in snake_case
+      The `$onlyIf`, `$first`, `$keep` and `$inputs` markers of a consumed
+      body's inline `data` are well formed: `$onlyIf` names an input or a caller
+      claim (`auth.claims.<name>`) without braces, a dashed input in snake_case
       (`is_admin` for `is-admin`), and is not on the root object; `$keep` is
       `true`; an object whose `$first` is a list has no other member, and its
       variants are objects, none after a variant without `$onlyIf`, which would
-      never be used. A `formUrlEncoded` body has no field named like a marker.
-      Write `$$onlyIf`, `$$first` or `$$keep` to send a member of that name.
+      never be used; `$inputs` is a non-empty list of input names without braces
+      or dots, each listed once and none the key of another member of its
+      object. A `formUrlEncoded` body has no field named like a marker. Write
+      `$$onlyIf`, `$$first`, `$$keep` or `$$inputs` to send a member of that
+      name.
     severity: error
     recommended: true
     given: "$"

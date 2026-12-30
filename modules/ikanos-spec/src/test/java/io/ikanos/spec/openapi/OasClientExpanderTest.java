@@ -1886,6 +1886,184 @@ class OasClientExpanderTest {
                 """, "input 'color' writes the request body, which body replaces");
     }
 
+    // -- wrapping objects (#1511) ---------------------------------------------------------------
+
+    /** A body wrapped in one object, as Lago's {"invoice": {...}}. */
+    private static final String WRAPPED = """
+            openapi: 3.0.3
+            info: { title: t, version: '1' }
+            servers: [ { url: 'https://api.example.com' } ]
+            paths:
+              /invoices/{id}:
+                put:
+                  operationId: updateInvoice
+                  parameters:
+                    - { name: id, in: path, required: true, schema: { type: string } }
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [invoice]
+                          properties:
+                            invoice:
+                              type: object
+                              required: [payment_status]
+                              properties:
+                                lago_id: { type: string, readOnly: true }
+                                payment_status:
+                                  type: string
+                                  enum: [pending, succeeded]
+                                metadata: { type: array, items: { type: object } }
+                  responses: { '200': { description: ok } }
+              /metrics:
+                post:
+                  operationId: createMetric
+                  requestBody:
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            billable_metric:
+                              type: object
+                              properties:
+                                code: { type: string }
+                                name: { type: string }
+                  responses: { '200': { description: ok } }
+              /things/{id}:
+                put:
+                  operationId: updateThing
+                  parameters:
+                    - { name: id, in: path, required: true, schema: { type: string } }
+                  requestBody:
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            thing:
+                              type: object
+                              properties:
+                                id: { type: string }
+                                label: { type: string }
+                  responses: { '200': { description: ok } }
+              /notes:
+                post:
+                  operationId: createNote
+                  requestBody:
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            note:
+                              type: object
+                              properties:
+                                $inputs: { type: string }
+                                $$tag: { type: string }
+                                text: { type: string }
+                  responses: { '200': { description: ok } }
+            """;
+
+    private HttpClientOperationSpec wrapped(String operations, String name) throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), WRAPPED);
+        return operation(expand(client("./api.yaml", null, "", operations)), name);
+    }
+
+    private static Map<?, ?> bodyData(HttpClientOperationSpec op) {
+        return (Map<?, ?>) ((Map<?, ?>) op.getBody()).get("data");
+    }
+
+    @Test
+    void expandShouldWriteFieldsOfWrappingObjectFromInputsOfTheirName() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                updateInvoice: {}
+                """, "updateInvoice");
+
+        Map<String, Object> invoice = new java.util.LinkedHashMap<>();
+        invoice.put("payment_status", "{{payment_status}}");
+        invoice.put("metadata", "{{metadata}}");
+        invoice.put("$keep", true);
+        assertEquals(Map.of("invoice", invoice), bodyData(op));
+    }
+
+    @Test
+    void expandShouldTypeFieldInputsOfWrappingObjectFromContract() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                updateInvoice: {}
+                """, "updateInvoice");
+
+        InputParameterSpec status = contractInput(op, "payment_status");
+        assertTrue(status.isRequired());
+        assertEquals(List.of("pending", "succeeded"), status.getEnumeration());
+        assertEquals("array", contractInput(op, "metadata").getType());
+    }
+
+    @Test
+    void expandShouldOfferNoInputForWrappingObjectNorItsReadOnlyFields() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                updateInvoice: {}
+                """, "updateInvoice");
+
+        assertNull(contractInput(op, "invoice"));
+        assertNull(contractInput(op, "lago_id"));
+    }
+
+    @Test
+    void expandShouldLeaveOptionalWrappingObjectOutWhenNoFieldIsSent() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                createMetric: {}
+                """, "createMetric");
+
+        assertEquals(Map.of("billable_metric", Map.of("code", "{{code}}", "name", "{{name}}")),
+                bodyData(op));
+    }
+
+    @Test
+    void expandShouldKeepWrappingObjectAsOneInputWhenAnEntrySelectsIt() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                updateInvoice:
+                  inputParameters:
+                    invoice: {}
+                """, "updateInvoice");
+
+        assertEquals(Map.of("invoice", "{{invoice}}"), bodyData(op));
+        assertNull(contractInput(op, "payment_status"));
+    }
+
+    @Test
+    void expandShouldKeepOtherFieldsAsInputsWhenDottedEntryRenamesOne() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                createMetric:
+                  inputParameters:
+                    new_code: { wireName: billable_metric.code }
+                """, "createMetric");
+
+        assertEquals(Map.of("billable_metric",
+                Map.of("code", "{{new_code}}", "name", "{{name}}")), bodyData(op));
+    }
+
+    @Test
+    void expandShouldKeepWrappingObjectAsOneInputWhenFieldNameIsTaken() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                updateThing: {}
+                """, "updateThing");
+
+        assertEquals(Map.of("thing", "{{thing}}"), bodyData(op));
+    }
+
+    @Test
+    void expandShouldEscapeFieldsNamedLikeBodyMarkers() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                createNote: {}
+                """, "createNote");
+
+        assertEquals(Map.of("note", Map.of("$$inputs", "{{inputs}}", "$$$tag", "{{tag}}",
+                "text", "{{text}}")), bodyData(op));
+    }
+
     // -- helpers --------------------------------------------------------------------------------
 
     private HttpClientSpec expanded(String operations) throws IOException {

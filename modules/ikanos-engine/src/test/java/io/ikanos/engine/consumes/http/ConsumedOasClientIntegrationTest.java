@@ -85,6 +85,23 @@ public class ConsumedOasClientIntegrationTest {
                               properties:
                                 email: { type: string }
                   responses: { '201': { description: created } }
+              /invoices:
+                put:
+                  operationId: updateInvoice
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [invoice]
+                          properties:
+                            invoice:
+                              type: object
+                              properties:
+                                payment_status: { type: string }
+                                note: { type: string }
+                  responses: { '200': { description: ok } }
               /pets/{petId}:
                 get:
                   operationId: getPetById
@@ -174,6 +191,39 @@ public class ConsumedOasClientIntegrationTest {
 
         assertEquals(MAPPER.readTree("{\"name\":\"Rex\",\"owner\":{\"email\":\"ann@example.com\"}}"),
                 MAPPER.readTree(received.get(0).body()));
+    }
+
+    @Test
+    void toolCallShouldWriteInputsInsideTheWrappingObjectOfTheBody() throws Exception {
+        callTool(wrappedYaml(), "update-invoice",
+                MAPPER.createObjectNode().put("payment_status", "succeeded"));
+
+        assertEquals(MAPPER.readTree("{\"invoice\":{\"payment_status\":\"succeeded\"}}"),
+                MAPPER.readTree(received.get(0).body()));
+    }
+
+    @Test
+    void toolCallShouldSendRequiredWrappingObjectEmptyWhenNoFieldIsGiven() throws Exception {
+        callTool(wrappedYaml(), "update-invoice", MAPPER.createObjectNode());
+
+        assertEquals(MAPPER.readTree("{\"invoice\":{}}"), MAPPER.readTree(received.get(0).body()));
+    }
+
+    /** The capability, with an updateInvoice whose body wraps its fields, as Lago's (#1511). */
+    private String wrappedYaml() {
+        return capabilityYaml().replace("""
+                        createPet:
+                """, """
+                        updateInvoice: {}
+                        createPet:
+                """) + """
+                        update-invoice:
+                          description: "Update an invoice"
+                          call: petstore.updateInvoice
+                          inputParameters:
+                            payment_status: { type: string, description: "Payment status" }
+                            note: { type: string, description: "Note" }
+                """;
     }
 
     @Test

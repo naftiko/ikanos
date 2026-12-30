@@ -38,6 +38,9 @@ import java.util.regex.Pattern;
  * accumulator {@code {$first: "$items"}}, it is a member sent as written.</li>
  * <li>{@code $keep: true} on an object: the object is sent as {@code {}} when all its members are
  * left out, instead of being left out itself (#985).</li>
+ * <li>{@code $inputs: [names]} in an object: one member per input name, {@code name:
+ * "{{name}}"}, where the marker is written (#1511). Expanded when the capability loads
+ * ({@link #expandInputs}), so the request path only ever sees the members it stands for.</li>
  * </ul>
  *
  * <p>A key written {@code $$...} is sent with one {@code $} less, so a payload can still carry a
@@ -55,8 +58,14 @@ public final class JsonBodyMarkers {
     /** Sends the object as {@code {}} when all its members are left out. */
     public static final String KEEP = "$keep";
 
+    /** Stands for one {@code name: "{{name}}"} member per input it lists (#1511). */
+    public static final String INPUTS = "$inputs";
+
     /** The prefix of a key that is sent with one {@code $} less. */
     private static final String ESCAPE = "$$";
+
+    /** An input that {@code $inputs} lists: a plain name, sent as the member's key. */
+    private static final Pattern INPUT_NAME = Pattern.compile("^[A-Za-z0-9_\\-]+$");
 
     /**
      * The name an {@code $onlyIf} takes: what a {@code "{{name}}"} placeholder holds, a name or a
@@ -115,9 +124,10 @@ public final class JsonBodyMarkers {
         return key == null || key.equals(head) ? name : key + name.substring(head.length());
     }
 
-    /** @return whether {@code key}, as authored, is one of the three marker names */
+    /** @return whether {@code key}, as authored, is one of the marker names */
     public static boolean isMarker(String key) {
-        return ONLY_IF.equals(key) || FIRST.equals(key) || KEEP.equals(key);
+        return ONLY_IF.equals(key) || FIRST.equals(key) || KEEP.equals(key)
+                || INPUTS.equals(key);
     }
 
     /**
@@ -126,7 +136,8 @@ public final class JsonBodyMarkers {
      *         a list, so that a MongoDB {@code {$first: "$items"}} is sent as written
      */
     static boolean isMarkerIn(Map<?, ?> object, String key) {
-        return ONLY_IF.equals(key) || KEEP.equals(key) || FIRST.equals(key) && isChoice(object);
+        return ONLY_IF.equals(key) || KEEP.equals(key) || INPUTS.equals(key)
+                || FIRST.equals(key) && isChoice(object);
     }
 
     /** @return {@code key} with the escape removed: {@code $$onlyIf} becomes {@code $onlyIf} */
@@ -255,6 +266,12 @@ public final class JsonBodyMarkers {
         if (object.containsKey(KEEP) && !Boolean.TRUE.equals(object.get(KEEP))) {
             errors.add(where + ": $keep must be true; leave it out otherwise" + sendAsData(KEEP));
         }
+        if (object.containsKey(INPUTS)) {
+            String error = inputsError(object);
+            if (error != null) {
+                errors.add(where + ": " + error + sendAsData(INPUTS));
+            }
+        }
         if (!isChoice(object)) {
             // A $first that is not a list is data, such as a MongoDB accumulator
             return;
@@ -284,6 +301,75 @@ public final class JsonBodyMarkers {
                 fallbackSeen = true;
             }
         }
+    }
+
+    /**
+     * @param object an object of structured body data that has {@code $inputs}, as authored
+     * @return why its {@code $inputs} is misused, or {@code null}: it must be a non-empty list of
+     *         input names, each listed once and none the key of another member of the object
+     */
+    static String inputsError(Map<?, ?> object) {
+        if (!(object.get(INPUTS) instanceof Collection<?> names) || names.isEmpty()) {
+            return "$inputs must be a non-empty list of input names, such as"
+                    + " '$inputs: [name, email]'";
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (Object name : names) {
+            if (!(name instanceof String text) || !INPUT_NAME.matcher(text).matches()) {
+                return "$inputs lists input names, without braces or dots, such as"
+                        + " '$inputs: [name, email]'";
+            }
+            if (!seen.add(text)) {
+                return "$inputs lists '" + text + "' twice";
+            }
+        }
+        for (Object key : object.keySet()) {
+            String member = unescape(String.valueOf(key));
+            if (!isMarkerIn(object, String.valueOf(key)) && seen.contains(member)) {
+                return "$inputs lists '" + member + "', which is also a member of the object";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Replaces each well-formed {@code $inputs} of structured body data by the members it stands
+     * for, {@code name: "{{name}}"}, where the marker is written, so the request path, the
+     * load-time checks and the analyses of what a body reads all see the written form (#1511). A
+     * misused {@code $inputs} is kept, for {@link #findErrors} to report.
+     *
+     * @param data the structured body data, as authored
+     * @return {@code data} itself when it has no {@code $inputs} to expand, a copy otherwise
+     */
+    public static Object expandInputs(Object data) {
+        if (data instanceof Map<?, ?> object) {
+            boolean expands = object.containsKey(INPUTS) && inputsError(object) == null;
+            Map<Object, Object> copy = new java.util.LinkedHashMap<>();
+            boolean changed = expands;
+            for (Map.Entry<?, ?> entry : object.entrySet()) {
+                if (expands && INPUTS.equals(String.valueOf(entry.getKey()))) {
+                    for (Object name : (Collection<?>) entry.getValue()) {
+                        copy.put(name, "{{" + name + "}}");
+                    }
+                    continue;
+                }
+                Object value = expandInputs(entry.getValue());
+                changed |= value != entry.getValue();
+                copy.put(entry.getKey(), value);
+            }
+            return changed ? copy : data;
+        }
+        if (data instanceof java.util.List<?> items) {
+            List<Object> copy = new ArrayList<>(items.size());
+            boolean changed = false;
+            for (Object item : items) {
+                Object value = expandInputs(item);
+                changed |= value != item;
+                copy.add(value);
+            }
+            return changed ? copy : data;
+        }
+        return data;
     }
 
     /**

@@ -50,7 +50,7 @@ These rules are not covered there yet:
 - In a `json` body whose `data` is an object, a placeholder in a key is resolved too, but two
   members that resolve to the same key fail the call. In a string template, substituted values
   are JSON-encoded, so string placeholders must be quoted.
-- In a `json` body whose `data` is an object or array, three markers decide what is sent and
+- In a `json` body whose `data` is an object or array, four markers decide what is sent and
   are never sent themselves:
   - `$onlyIf: <input>` on an object other than the root sends it only when the input is present, not null and not
     `false` (`""`, `0` and the string `"false"` hold). Inputs are read after their defaults are
@@ -75,13 +75,16 @@ These rules are not covered there yet:
     to nothing. `$first` is a marker only when its value is a list: with any other value, such
     as the MongoDB accumulator `{$first: "$items"}`, it is sent as written.
   - `$keep: true` on an object sends it as `{}` when all its members are left out.
+  - `$inputs: [names]` in an object stands for one member per input it lists,
+    `name: "{{name}}"`, where it is written (#1511). It lists input names without braces or
+    dots, each once, and none of them may also be a member of the object.
 
-  A key that starts with `$$` is sent with one `$` less, so `$$onlyIf`, `$$first` and `$$keep`
-  send a member of that name. A misused marker fails when the capability loads, with a message
+  A key that starts with `$$` is sent with one `$` less, so `$$onlyIf`, `$$first`, `$$keep` and
+  `$$inputs` send a member of that name. A misused marker fails when the capability loads, with a message
   that names this escape.
 
   Form fields have no markers and no `$$` escape, so a `formUrlEncoded` field named `$onlyIf`,
-  `$first` or `$keep` also fails when the capability loads.
+  `$first`, `$keep` or `$inputs` also fails when the capability loads.
 
   `ikanos validate` warns about an `$onlyIf` that names no input of a tool, REST operation or flow
   that calls the operation, and fails on one that matches more than one of its inputs. For a

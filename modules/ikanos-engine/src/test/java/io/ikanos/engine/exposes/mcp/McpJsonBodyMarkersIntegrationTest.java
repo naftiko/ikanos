@@ -38,7 +38,7 @@ import io.ikanos.spec.util.VersionHelper;
  * Integration test for #1132 (YAML, then Capability, then MCP tools/call, then HTTP against a
  * local recording upstream): the {@code $onlyIf}, {@code $first} and {@code $keep} markers of a
  * structured JSON body, on the Notion {@code patch-page} and Gong {@code search-calls} bodies
- * that motivated them.
+ * that motivated them, and the {@code $inputs} marker (#1511) on Lago's {@code update-invoice}.
  */
 public class McpJsonBodyMarkersIntegrationTest {
 
@@ -81,6 +81,21 @@ public class McpJsonBodyMarkersIntegrationTest {
         assertEquals("{\"filter\":{\"fromDateTime\":\"2026-11-01T00:00:00Z\"},"
                 + "\"contentSelector\":{\"exposedFields\":{\"parties\":true,\"content\":"
                 + "{\"brief\":true,\"keyPoints\":true}}}}", body);
+    }
+
+    @Test
+    void handleToolCallShouldSendTheInputsThatInputsListsUnderTheirNames() throws Exception {
+        String body = call("update-invoice", MAPPER.createObjectNode().put("lago_id", "i1")
+                .put("payment_status", "succeeded"));
+
+        assertEquals("{\"invoice\":{\"payment_status\":\"succeeded\"}}", body);
+    }
+
+    @Test
+    void handleToolCallShouldKeepTheObjectOfInputsWhenNoListedInputIsGiven() throws Exception {
+        String body = call("update-invoice", MAPPER.createObjectNode().put("lago_id", "i1"));
+
+        assertEquals("{\"invoice\":{}}", body);
     }
 
     private String call(String tool, ObjectNode arguments) throws Exception {
@@ -165,6 +180,21 @@ public class McpJsonBodyMarkersIntegrationTest {
                                       parties: true
                                       content: {$onlyIf: includeContent, brief: true, keyPoints: true}
                                   cursor: "{{cursor}}"
+                    - namespace: lago
+                      type: http
+                      baseUri: "http://localhost:%d"
+                      resources:
+                        invoices:
+                          path: "/api/v1/invoices/{{lago_id}}"
+                          operations:
+                            update-invoice:
+                              method: PUT
+                              body:
+                                type: json
+                                data:
+                                  invoice:
+                                    $keep: true
+                                    $inputs: [payment_status, metadata]
                   exposes:
                     - type: mcp
                       port: 0
@@ -189,7 +219,14 @@ public class McpJsonBodyMarkersIntegrationTest {
                             includeContent: {type: boolean, description: "Include the content"}
                             cursor: {type: string, description: "Pagination cursor"}
                           call: gong.search-calls
-                """.formatted(schemaVersion, port, port);
+                        update-invoice:
+                          description: "Update an invoice"
+                          inputParameters:
+                            lago_id: {type: string, required: true, description: "Invoice ID"}
+                            payment_status: {type: string, description: "Payment status"}
+                            metadata: {type: array, items: {type: object}, description: "Metadata"}
+                          call: lago.update-invoice
+                """.formatted(schemaVersion, port, port, port);
     }
 
     private static Component createRecordingUpstream(int port, AtomicReference<String> body) {

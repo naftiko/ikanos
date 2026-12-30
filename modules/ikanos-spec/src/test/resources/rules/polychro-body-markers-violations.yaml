@@ -1,8 +1,9 @@
 # Spectral fixture — structured JSON body marker rules (#1132) MUST FIRE:
-#   ikanos-body-markers (9): an $onlyIf on the root, an $onlyIf written as a
+#   ikanos-body-markers (12): an $onlyIf on the root, an $onlyIf written as a
 #   placeholder, a dashed input in kebab case, $keep: false, a $first beside
 #   another member, an empty $first, a $first variant that is not an object, a
-#   variant after a fallback, and a form field named $onlyIf;
+#   variant after a fallback, a form field named $onlyIf, an $inputs that is
+#   no list, one that lists a name twice, and one that lists a written member;
 #   ikanos-body-onlyif-ambiguous (3): is_admin, for the inputs is_admin and is-admin;
 #   is_lead, for the inputs of promote, a tool with no call that calls the
 #   operation of its name; is_retired, for the inputs of the set retire lists;
@@ -44,6 +45,9 @@ capability:
                   badge: { $first: [] }
                   flag: { $first: [red] }
                   route: { $first: [{ type: direct }, { $onlyIf: urgent, type: fast }] }
+                  crew: { $inputs: team }
+                  cargo: { $inputs: [team, team] }
+                  orders: { team: fixed, $inputs: [team] }
             notify:
               method: POST
               description: "Notifies the crew."
