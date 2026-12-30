@@ -113,9 +113,15 @@ public final class SchedulableValidator {
             }
             if (!mcp.getTools().containsKey(schedules.getList())) {
                 McpServerToolSpec list = generated(schedules.getList(), ACTION_LIST,
-                        "Lists the schedules you created with this server's scheduling tools"
-                                + " that are still to run: each with its scheduleId, flow, form,"
-                                + " next time, expiry, inputs and what became of its last run.");
+                        (schedules.sharesOwner()
+                                ? "Lists the schedules created with this server's scheduling"
+                                        + " tools that are still to run, whoever created them:"
+                                        + " this server cannot tell its callers apart, so some"
+                                        + " may not be yours. Each comes"
+                                : "Lists the schedules you created, on the flows this server's"
+                                        + " scheduling tools run, that are still to run: each")
+                                + " with its scheduleId, flow, form, next time, expiry, inputs"
+                                + " and what became of its last run.");
                 McpToolHintsSpec hints = new McpToolHintsSpec();
                 hints.setReadOnly(true);
                 hints.setIdempotent(true);
@@ -125,8 +131,13 @@ public final class SchedulableValidator {
             }
             if (!mcp.getTools().containsKey(schedules.getCancel())) {
                 McpServerToolSpec cancel = generated(schedules.getCancel(), ACTION_CANCEL,
-                        "Cancels one of the schedules you created, by its scheduleId: it runs no"
-                                + " more. Cancelling a schedule that is already gone succeeds.");
+                        (schedules.sharesOwner()
+                                ? "Cancels one of the schedules this server lists, by its"
+                                        + " scheduleId, even one another caller created: it runs"
+                                        + " no more."
+                                : "Cancels one of the schedules you created, by its scheduleId:"
+                                        + " it runs no more.")
+                                + " Cancelling a schedule that is already gone succeeds.");
                 InputParameterSpec id = new InputParameterSpec();
                 id.setName(SCHEDULE_ID);
                 id.setType("string");

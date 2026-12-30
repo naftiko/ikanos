@@ -526,6 +526,27 @@ class SchedulableValidatorTest {
     }
 
     @Test
+    void expandShouldSayWhoseSchedulesTheGeneratedToolsActOn() {
+        IkanosSpec own = spec();
+        IkanosSpec shared = spec(AUTHENTICATION, "", "cancel: cancel-schedule", SHARED);
+        SchedulableValidator.expand(own);
+        SchedulableValidator.expand(shared);
+
+        for (String tool : List.of("list-schedules", "cancel-schedule")) {
+            assertTrue(description(own, tool).contains("you created"), description(own, tool));
+            assertFalse(description(shared, tool).contains("you created"),
+                    description(shared, tool));
+        }
+        assertTrue(description(shared, "list-schedules").contains("whoever created them"));
+        assertTrue(description(shared, "cancel-schedule").contains("another caller created"));
+    }
+
+    private static String description(IkanosSpec spec, String tool) {
+        return ((McpServerSpec) spec.getCapability().getExposes().get(0)).getTools().get(tool)
+                .getDescription();
+    }
+
+    @Test
     void expandShouldNotLetACreateToolInheritTheAdaptersReadOnlyHint() {
         IkanosSpec spec = spec();
 
