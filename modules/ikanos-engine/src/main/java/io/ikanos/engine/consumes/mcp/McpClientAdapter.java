@@ -1130,11 +1130,6 @@ public class McpClientAdapter extends ClientAdapter {
     }
 
     /**
-     * What a change of the upstream does: what is kept of it is dropped, then the change is
-     * relayed to the exposed MCP adapters. A connection that is not the first may have missed
-     * changes, so it counts as a change of everything listened to.
-     */
-    /**
      * Whether a listen stream was acknowledged once: from then on, a read is kept until a change
      * drops it, the first acknowledgement having dropped what was read before the stream.
      */
@@ -1142,6 +1137,11 @@ public class McpClientAdapter extends ClientAdapter {
         return subscribedOnce.get();
     }
 
+    /**
+     * What a change of the upstream does: what is kept of it is dropped, then the change is
+     * relayed to the exposed MCP adapters. A connection that is not the first may have missed
+     * changes, so it counts as a change of everything listened to.
+     */
     void changed(SubscriptionEvent event) {
         List<UpstreamChange> changes = new ArrayList<>();
         String namespace = getNamespace();
