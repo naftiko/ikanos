@@ -87,7 +87,7 @@ class CapabilityRuntimeValidationTest {
         assertTrue(e.getMessage().contains("[1] "), e.getMessage());
         assertTrue(e.getMessage().contains("description"), e.getMessage());
         assertTrue(e.getMessage().contains("surprise"), e.getMessage());
-        assertTrue(e.getMessage().endsWith("serve it anyway with --allow-invalid."),
+        assertTrue(e.getMessage().contains("serve it anyway with --allow-invalid (IKANOS_ALLOW_INVALID=true"),
                 e.getMessage());
     }
 

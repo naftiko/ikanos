@@ -27,6 +27,8 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import io.ikanos.bootstrap.CapabilityRuntime;
@@ -103,10 +105,51 @@ public class ServeCommandTest {
             }
         };
 
-        new CommandLine(new ServeCommand(runtime)).execute("capability.yaml");
+        new CommandLine(new ServeCommand(runtime, name -> null)).execute("capability.yaml");
         assertEquals(Boolean.FALSE, captured.get());
 
-        new CommandLine(new ServeCommand(runtime)).execute("--allow-invalid", "capability.yaml");
+        new CommandLine(new ServeCommand(runtime, name -> null))
+                .execute("--allow-invalid", "capability.yaml");
+        assertEquals(Boolean.TRUE, captured.get());
+    }
+
+    @Test
+    public void callShouldAllowAnInvalidFileOnlyWhenTheVariableIsTrue() {
+        AtomicReference<Boolean> captured = new AtomicReference<>();
+        CapabilityRuntime runtime = new CapabilityRuntime() {
+            @Override
+            public int serve(String filePath, String address, boolean allowInvalid) {
+                captured.set(allowInvalid);
+                return 0;
+            }
+        };
+
+        for (String value : List.of("true", "TRUE", " true ")) {
+            new CommandLine(new ServeCommand(runtime,
+                    Map.of("IKANOS_ALLOW_INVALID", value)::get)).execute("capability.yaml");
+            assertEquals(Boolean.TRUE, captured.get(), "'" + value + "' should allow it");
+        }
+        for (String value : List.of("false", "", "1", "yes")) {
+            new CommandLine(new ServeCommand(runtime,
+                    Map.of("IKANOS_ALLOW_INVALID", value)::get)).execute("capability.yaml");
+            assertEquals(Boolean.FALSE, captured.get(), "'" + value + "' should not allow it");
+        }
+    }
+
+    @Test
+    public void callShouldKeepTheOptionWhenTheVariableIsFalse() {
+        AtomicReference<Boolean> captured = new AtomicReference<>();
+        CapabilityRuntime runtime = new CapabilityRuntime() {
+            @Override
+            public int serve(String filePath, String address, boolean allowInvalid) {
+                captured.set(allowInvalid);
+                return 0;
+            }
+        };
+
+        new CommandLine(new ServeCommand(runtime, Map.of("IKANOS_ALLOW_INVALID", "false")::get))
+                .execute("--allow-invalid", "capability.yaml");
+
         assertEquals(Boolean.TRUE, captured.get());
     }
 

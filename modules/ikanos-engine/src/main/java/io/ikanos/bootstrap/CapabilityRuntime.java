@@ -132,7 +132,7 @@ public class CapabilityRuntime {
         }
         if (allowInvalid) {
             logger.warn("Serving {} although it fails validation with {} error(s) "
-                    + "(--allow-invalid)", filePath, errors.size());
+                    + "(--allow-invalid or IKANOS_ALLOW_INVALID)", filePath, errors.size());
             for (CapabilityValidation.Problem error : errors) {
                 logger.warn("{}: {}", filePath, describe(error));
             }
@@ -148,7 +148,8 @@ public class CapabilityRuntime {
             message.append("\n  ... and ").append(errors.size() - ERRORS_SHOWN)
                     .append(" more: run ikanos validate ").append(filePath).append(" for all");
         }
-        message.append("\nFix the file, or serve it anyway with --allow-invalid.");
+        message.append("\nFix the file, or serve it anyway with --allow-invalid"
+                + " (IKANOS_ALLOW_INVALID=true in a container).");
         throw new IllegalArgumentException(message.toString());
     }
 
