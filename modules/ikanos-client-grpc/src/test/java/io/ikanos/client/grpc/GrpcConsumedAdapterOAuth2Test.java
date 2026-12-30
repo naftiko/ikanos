@@ -35,6 +35,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.oauth2.ExchangeEndpoint;
+import io.ikanos.engine.consumes.oauth2.LiveCallers;
 import io.ikanos.engine.consumes.oauth2.TokenEndpoint;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
@@ -281,5 +283,23 @@ class GrpcConsumedAdapterOAuth2Test {
         assertEquals(1, tokens.requests.get());
         assertTrue(tunnel.dialed.contains("orders.tunnel.invalid:" + tokens.port()),
                 "the token endpoint is reached through the tunnel: " + tunnel.dialed);
+    }
+
+    /** The channel is shared by the callers, the call credentials are those of each (#1631). */
+    @Test
+    void exchangedTokenShouldBeThatOfTheCallerOfEachCall() throws Exception {
+        try (ExchangeEndpoint exchange = new ExchangeEndpoint()) {
+            GrpcClientSpec spec = spec("http://localhost:" + port, exchange.uri(), "");
+            ConsumedOAuth2AuthenticationSpec oauth2 =
+                    (ConsumedOAuth2AuthenticationSpec) spec.getAuthentication();
+            oauth2.setGrant(null);
+            oauth2.setPropagation("exchange");
+            GrpcConsumedAdapter adapter = started(spec, Map.of());
+
+            LiveCallers.assertEachCallCarriesItsOwnToken(exchange, () -> {
+                String headers = call(adapter, "headers").document().get("status").asString();
+                return headers.substring("authorization=".length(), headers.indexOf(';'));
+            });
+        }
     }
 }

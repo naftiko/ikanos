@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.execution;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -399,6 +400,13 @@ public class DurabilityTest {
     @Test
     void requireSealingKeyShouldLetLocalLoadWhenNoAdapterKeepsState() throws Exception {
         Durability.requireSealingKey(consuming(PLAIN_HTTP), local("tasks"));
+    }
+
+    /** What an exchange obtains is its caller's: it never reaches the store (#1631). */
+    @Test
+    void requireSealingKeyShouldLetLocalLoadWhenTokensAreExchangedPerCaller() throws Exception {
+        assertDoesNotThrow(() -> Durability.requireSealingKey(consuming(OAUTH2_HTTP
+                .replace("grant: clientCredentials", "propagation: exchange")), local("tasks")));
     }
 
     @Test

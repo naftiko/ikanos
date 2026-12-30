@@ -61,6 +61,8 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.ikanos.engine.consumes.ClientAdapterRegistry;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.contract.ContractResult;
+import io.ikanos.engine.consumes.oauth2.ExchangeEndpoint;
+import io.ikanos.engine.consumes.oauth2.LiveCallers;
 import io.ikanos.engine.consumes.oauth2.TokenEndpoint;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.ClientSpec;
@@ -914,5 +916,27 @@ class SmithyConsumedAdapterTest {
     @Test
     void factoryShouldBeFoundThroughServiceLoader() {
         assertTrue(ClientAdapterRegistry.getDefault().registeredTypes().contains("smithy"));
+    }
+
+    /** The client and its connections are shared, the credential is that of each call (#1631). */
+    @Test
+    void exchangedTokenShouldBeThatOfTheCallerOfEachCall() throws Exception {
+        try (ExchangeEndpoint tokens = new ExchangeEndpoint()) {
+            SmithyConsumedAdapter adapter = started(spec(HEADERS, """
+                    authentication:
+                      type: oauth2
+                      propagation: exchange
+                      tokenEndpoint: "%s"
+                      clientId: tracker-client
+                      clientSecret: test-secret
+                    """.formatted(tokens.uri())));
+            try {
+                LiveCallers.assertEachCallCarriesItsOwnToken(tokens,
+                        () -> call(adapter, "headers", Map.of()).document()
+                                .get("authorization").asString());
+            } finally {
+                adapter.stop();
+            }
+        }
     }
 }

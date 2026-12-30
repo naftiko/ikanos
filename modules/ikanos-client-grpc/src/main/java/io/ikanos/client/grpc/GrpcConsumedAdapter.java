@@ -635,9 +635,10 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
 
     /**
      * The call credentials of one call of an {@code oauth2} adapter: the adapter's current access
-     * token, or its caller's with {@code propagation: exchange} (#1631), as {@code authorization: Bearer}, taken when the call starts. It keeps the token it
-     * sent, which a renewal after {@code UNAUTHENTICATED} names as the refused one. When no token
-     * can be obtained, the call fails with {@code UNAUTHENTICATED} caused by the
+     * token, or its caller's with {@code propagation: exchange} (#1631), as
+     * {@code authorization: Bearer}, taken when the call starts. It keeps the token it sent, which
+     * a renewal after {@code UNAUTHENTICATED} names as the refused one. When no token can be
+     * obtained, the call fails with {@code UNAUTHENTICATED} caused by the
      * {@link io.ikanos.engine.consumes.oauth2.TokenUnavailableException}, and is not sent.
      */
     static final class BearerCredentials extends CallCredentials {

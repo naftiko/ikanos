@@ -46,7 +46,7 @@ public final class ExchangeEndpoint implements AutoCloseable {
     private final HttpServer server;
 
     public ExchangeEndpoint() throws IOException {
-        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 1000);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.createContext("/token", exchange -> {
             Map<String, String> form = form(new String(exchange.getRequestBody().readAllBytes(),

@@ -35,6 +35,8 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.oauth2.ExchangeEndpoint;
+import io.ikanos.engine.consumes.oauth2.LiveCallers;
 import io.ikanos.engine.consumes.oauth2.TokenEndpoint;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.spec.consumes.ClientSpec;
@@ -52,7 +54,7 @@ class GraphqlConsumedAdapterOAuth2Test {
     private static Component upstream;
     private static int port;
 
-    /** The only token the endpoint accepts. */
+    /** The only token the endpoint accepts, or {@code null} to accept any and echo it. */
     private static final AtomicReference<String> required = new AtomicReference<>();
 
     /** How the endpoint refuses another token: "200", "partial" or "401". */
@@ -75,7 +77,11 @@ class GraphqlConsumedAdapterOAuth2Test {
                 received.add(String.valueOf(authorization));
                 String unauthenticated = "{\"message\":\"Invalid token\","
                         + "\"extensions\":{\"code\":\"UNAUTHENTICATED\"}}";
-                if (("Bearer " + required.get()).equals(authorization)) {
+                if (required.get() == null) {
+                    // Any token does: the answer says which one came
+                    response.setEntity("{\"data\":{\"issue\":{\"title\":\"" + authorization
+                            + "\"}}}", MediaType.APPLICATION_JSON);
+                } else if (("Bearer " + required.get()).equals(authorization)) {
                     response.setEntity("{\"data\":{\"issue\":{\"title\":\"Bug 1\"}}}",
                             MediaType.APPLICATION_JSON);
                 } else if ("401".equals(refusal.get())) {
@@ -112,6 +118,7 @@ class GraphqlConsumedAdapterOAuth2Test {
         tokens = new TokenEndpoint();
         received.clear();
         refusal.set("200");
+        required.set("not set by this test");
     }
 
     @AfterEach
@@ -123,13 +130,18 @@ class GraphqlConsumedAdapterOAuth2Test {
     }
 
     private GraphqlConsumedAdapter started(String partialData) throws Exception {
+        return started("grant: clientCredentials", tokens.uri(), partialData);
+    }
+
+    private GraphqlConsumedAdapter started(String identity, String tokenEndpoint,
+            String partialData) throws Exception {
         String yaml = """
                 type: graphql
                 namespace: tracker
                 endpoint: "http://localhost:%d/graphql"
                 authentication:
                   type: oauth2
-                  grant: clientCredentials
+                  %s
                   tokenEndpoint: "%s"
                   clientId: tracker-client
                   clientSecret: test-secret
@@ -140,7 +152,7 @@ class GraphqlConsumedAdapterOAuth2Test {
                     %s
                     inputParameters:
                       id: { type: string, required: true, description: Issue id. }
-                """.formatted(port, tokens.uri(), partialData);
+                """.formatted(port, identity, tokenEndpoint, partialData);
         GraphqlClientSpec spec =
                 (GraphqlClientSpec) IkanosMappers.yaml().readValue(yaml, ClientSpec.class);
         adapter = new GraphqlConsumedAdapter(null, spec, Map.of());
@@ -276,5 +288,18 @@ class GraphqlConsumedAdapterOAuth2Test {
                 "a field error may come after the resolver ran");
         assertEquals(false, GraphqlConsumedAdapter.isRefused(nulledField),
                 "data, even with every field null, means execution started");
+    }
+
+    /** The client is shared by the callers, the credential is that of each call (#1631). */
+    @Test
+    void exchangedTokenShouldBeThatOfTheCallerOfEachCall() throws Exception {
+        required.set(null);
+        try (ExchangeEndpoint exchange = new ExchangeEndpoint()) {
+            GraphqlConsumedAdapter adapter =
+                    started("propagation: exchange", exchange.uri(), "");
+
+            LiveCallers.assertEachCallCarriesItsOwnToken(exchange, () -> call(adapter)
+                    .document().get("issue").get("title").asString());
+        }
     }
 }
