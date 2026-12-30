@@ -29,6 +29,7 @@ import javax.crypto.spec.SecretKeySpec;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.CallerBinding;
 import io.ikanos.engine.util.AesGcm;
 import io.ikanos.spec.util.IkanosMappers;
 
@@ -74,9 +75,12 @@ public final class McpRequestState {
      * @param uploads the upload request the state answers (files extension): the files to
      *        confirm and their stored objects; {@code null} when it answers none
      * @param expiresAt when the state expires, as it was sealed
+     * @param principal the binding it was sealed under: that of the call's first request, which
+     *        a state sealed for its next round keeps ({@link CallerBinding})
      */
     public record Content(ObjectNode answers, List<String> pending, String executionId,
-            int round, JsonNode bound, ObjectNode carried, JsonNode uploads, Instant expiresAt) {
+            int round, JsonNode bound, ObjectNode carried, JsonNode uploads, Instant expiresAt,
+            String principal) {
     }
 
     McpRequestState(SecretKey key, Clock clock) {
@@ -241,6 +245,7 @@ public final class McpRequestState {
     /**
      * Opens a state presented by a client.
      *
+     * @param principal the binding of the request that presents it ({@link CallerBinding#of})
      * @throws IllegalArgumentException when the state is malformed, tampered with, expired, or
      *         bound to another principal or request
      */
@@ -252,7 +257,8 @@ public final class McpRequestState {
         } catch (GeneralSecurityException | IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid requestState", e);
         }
-        if (!principal.equals(payload.path("p").asString())
+        String sealedFor = payload.path("p").asString();
+        if (!CallerBinding.admits(sealedFor, principal)
                 || !(scope + "\n" + requestDigest).equals(payload.path("d").asString())) {
             throw new IllegalArgumentException("requestState does not match this request");
         }
@@ -268,7 +274,7 @@ public final class McpRequestState {
                 payload.path("c").isObject() ? (ObjectNode) payload.get("c")
                         : MAPPER.createObjectNode(),
                 payload.has("u") ? payload.get("u") : null,
-                Instant.ofEpochMilli(payload.path("e").asLong()));
+                Instant.ofEpochMilli(payload.path("e").asLong()), sealedFor);
     }
 
     /**

@@ -166,6 +166,21 @@ class ConsumedCallerExposureTest {
         assertTrue(message.contains("needs authentication of type oauth2"), message);
     }
 
+    /** The token's audience is checked against one of the two: with neither, it is not. */
+    @Test
+    void oauth2WithoutResourceNorAudienceShouldBeRefused() {
+        String unchecked = "authentication:\n  type: oauth2\n"
+                + "  authorizationServerUri: https://idp.example.com\n";
+        String records = "record: { path: /record, operations: { get: "
+                + "{ method: GET, call: crm.get-record } } }";
+        String audience = unchecked + "  audience: https://api.example.com\n";
+
+        String message = refusal("", rest(unchecked, records));
+
+        assertTrue(message.contains("needs resource or audience"), message);
+        assertDoesNotThrow(() -> load("", rest(audience, records)));
+    }
+
     @Test
     void stdioShouldBeRefused() {
         String message = refusal("", "- type: mcp\n  transport: stdio\n  namespace: assistant\n"

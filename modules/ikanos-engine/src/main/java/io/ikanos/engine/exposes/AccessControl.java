@@ -241,7 +241,7 @@ public final class AccessControl extends AuthorizationRules {
      * The scopes granted by a token: its {@code scope} claim (RFC 8693 / RFC 9068, space-separated)
      * and its {@code scp} claim (Azure AD, Okta), each read as a string or an array of strings.
      */
-    static Set<String> tokenScopes(JWTClaimsSet claims) {
+    public static Set<String> tokenScopes(JWTClaimsSet claims) {
         Set<String> scopes = new LinkedHashSet<>();
         addScopes(claims.getClaim("scope"), scopes);
         addScopes(claims.getClaim("scp"), scopes);

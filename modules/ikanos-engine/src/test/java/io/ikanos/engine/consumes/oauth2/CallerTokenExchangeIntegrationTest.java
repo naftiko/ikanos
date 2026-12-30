@@ -46,6 +46,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
@@ -142,7 +145,26 @@ public class CallerTokenExchangeIntegrationTest {
                 """);
         restPort = freePort();
         mcpPort = freePort();
-        capability = new Capability(IkanosMappers.lenientYaml().readValue(yaml(),
+        load("memory");
+    }
+
+    /** Loads the capability with this durability mode, or {@code none} for no durability. */
+    private void load(String durability) throws Exception {
+        if (capability != null) {
+            capability.stop();
+        }
+        String key = Base64.getEncoder().encodeToString(new byte[16]);
+        String store = "local".equals(durability) ? "    store: { path: \"%s\" }\n"
+                .formatted(dir.resolve("state").toString().replace('\\', '/')) : "";
+        String control = "none".equals(durability) ? "" : ("""
+                - type: control
+                  address: 127.0.0.1
+                  port: 0
+                  durability:
+                    mode: %s
+                """.formatted(durability) + "    sealingKey: \"" + key + "\"\n").indent(4)
+                + store.indent(4);
+        capability = new Capability(IkanosMappers.lenientYaml().readValue(yaml() + control,
                 IkanosSpec.class), dir.toString());
         capability.start();
     }
@@ -174,6 +196,19 @@ public class CallerTokenExchangeIntegrationTest {
         return """
                 ikanos: "%1$s"
                 capability:
+                  aggregates:
+                    - label: Documents
+                      namespace: documents
+                      flows:
+                        store:
+                          description: Stores a report
+                          inputParameters:
+                            report:
+                              type: file
+                              maxSize: 64KiB
+                              required: true
+                              description: The report
+                          call: files.store
                   consumes:
                     - type: http
                       namespace: crm
@@ -187,7 +222,30 @@ public class CallerTokenExchangeIntegrationTest {
                     - type: http
                       namespace: files
                       baseUri: "http://127.0.0.1:%2$d/files"
-                %3$s    - type: oas
+                %3$s      resources:
+                        stored:
+                          path: "/stored"
+                          operations:
+                            download:
+                              method: GET
+                              outputRawFormat: binary
+                              outputMediaType: image/png
+                            store:
+                              method: PUT
+                              body:
+                                type: binary
+                                data: "{{report.data}}"
+                                contentType: "{{report.mimeType}}"
+                    - type: http
+                      namespace: public
+                      baseUri: "http://127.0.0.1:%2$d/public"
+                      resources:
+                        page:
+                          path: "/page"
+                          operations:
+                            get-page:
+                              method: GET
+                    - type: oas
                       namespace: contract
                       baseUri: "http://127.0.0.1:%2$d"
                       spec: ./records.yaml
@@ -280,13 +338,36 @@ public class CallerTokenExchangeIntegrationTest {
                                   type: call
                                   what: crm.get-record
                                   with: { expected: later }
-                    - type: mcp
+                        again:
+                          path: "/again"
+                          operations:
+                            get-again:
+                              method: POST
+                %7$s        public:
+                          path: "/public"
+                          operations:
+                            get-public:
+                              method: POST
+                %8$s    - type: mcp
                       address: 127.0.0.1
                       port: %5$d
                       namespace: records-mcp
                       description: Records
                 %6$s        required: false
+                      files:
+                        downloads: { inlineThreshold: 1B }
+                        uploads: { maxInlineBytes: 1B, hosted: true, quota: 16KiB, ttl: PT5M }
                       tools:
+                        again:
+                          description: Reads, asks, then reads again
+                %9$s        public:
+                          description: Asks between two reads of another API
+                %10$s        photo:
+                          description: The bytes of a photo
+                          call: files.download
+                        store:
+                          description: Stores a report
+                          ref: documents.store
                         http:
                           description: Over HTTP
                           call: crm.get-record
@@ -306,15 +387,68 @@ public class CallerTokenExchangeIntegrationTest {
                           with: { expected: "{{expected}}" }
                           inputParameters:
                             expected: { type: string, description: The caller, required: true }
-                    - type: control
-                      address: 127.0.0.1
-                      port: 0
-                      durability:
-                        mode: memory
-                        sealingKey: "%7$s"
+                      resources:
+                        again:
+                          uri: "records://again"
+                          description: Reads, asks, then reads again
+                %9$s        plain:
+                          uri: "records://plain"
+                          description: Reads once
+                          call: crm.get-record
+                          with: { expected: plain }
+                      prompts:
+                        again:
+                          description: Reads, asks, then reads again
+                %11$s          template:
+                            - { role: user, content: "From {{before.caller}} to {{after.caller}}" }
+                        embedding:
+                          description: Asks, then embeds what a resource reads
+                          steps:
+                            - name: confirm
+                              type: elicit
+                              message: Read it?
+                              fields:
+                                confirmed: { type: boolean, description: Whether it is read }
+                          template:
+                            - { role: user, resource: "records://plain" }
                 """.formatted(VersionHelper.getSchemaVersion(), api.getAddress().getPort(),
                 exchange, restPort, mcpPort, validated,
-                Base64.getEncoder().encodeToString(new byte[16]));
+                rounds("crm.get-record", "with: { expected: again }", 14),
+                rounds("public.get-page", "", 14),
+                rounds("crm.get-record", "with: { expected: again }", 10),
+                rounds("public.get-page", "", 10),
+                steps("crm.get-record", "with: { expected: again }", 10));
+    }
+
+    /** Steps that read, ask, then read again, and answer with what both reads gave. */
+    private static String rounds(String operation, String with, int indent) {
+        return steps(operation, with, indent) + """
+                mappings:
+                  - { target: before, value: "$.before.caller" }
+                  - { target: after, value: "$.after.caller" }
+                outputParameters:
+                  - { name: before, type: string }
+                  - { name: after, type: string }
+                """.indent(indent);
+    }
+
+    private static String steps(String operation, String with, int indent) {
+        return """
+                steps:
+                  - name: before
+                    type: call
+                    what: %1$s
+                    %2$s
+                  - name: confirm
+                    type: elicit
+                    message: Read again?
+                    fields:
+                      confirmed: { type: boolean, description: Whether it is read }
+                  - name: after
+                    type: call
+                    what: %1$s
+                    %2$s
+                """.formatted(operation, with).indent(indent);
     }
 
     /** Alice with two tokens and Bob, each with calls of their own on every path, all at once. */
@@ -325,22 +459,29 @@ public class CallerTokenExchangeIntegrationTest {
         // Few enough for the connections the engine's client opens to one host
         int rounds = 3;
         List<Future<HttpResponse<String>>> responses = new ArrayList<>();
+        List<String> expected = new ArrayList<>();
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             for (int i = 0; i < rounds; i++) {
                 callers.forEach((jti, token) -> {
                     for (String path : List.of("http", "oas", "mcp", "parallel", "files")) {
                         responses.add(pool.submit(() -> rest("/" + path + "/" + jti, token)));
+                        expected.add(jti);
                     }
                     responses.add(pool.submit(() -> tool("http", jti, token)));
                     responses.add(pool.submit(() -> tool("mcp", jti, token)));
+                    expected.addAll(List.of(jti, jti));
                 });
             }
         }
 
-        for (Future<HttpResponse<String>> response : responses) {
-            assertEquals(200, response.get().statusCode(), response.get().body());
-            assertFalse(response.get().body().contains("\"isError\":true"),
-                    response.get().body());
+        for (int i = 0; i < responses.size(); i++) {
+            HttpResponse<String> response = responses.get(i).get();
+            assertEquals(200, response.statusCode(), response.body());
+            assertFalse(response.body().contains("\"isError\":true"), response.body());
+            for (String jti : callers.keySet()) {
+                assertEquals(jti.equals(expected.get(i)), response.body().contains(jti),
+                        "the answer for " + expected.get(i) + ": " + response.body());
+            }
         }
         for (Arrived call : arrived) {
             assertEquals(call.expected(), call.actual(), "an access reached another caller: "
@@ -414,6 +555,143 @@ public class CallerTokenExchangeIntegrationTest {
         assertEquals(List.of("alice-2"), arrived.stream().map(Arrived::actual).toList());
     }
 
+    /**
+     * What a waiting run obtained before it asked is given back to the client and the scopes it
+     * was obtained with only, however the run is kept.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "memory", "local"})
+    public void aWaitingOperationShouldBeAnsweredOnlyWithTheClientAndScopesItStartedWith(
+            String durability) throws Exception {
+        load(durability);
+        HttpResponse<String> asked = post("/again", "{}",
+                token("alice", "alice-1", "app", "read write"));
+        assertEquals(202, asked.statusCode(), asked.body());
+        String handle = URI.create(asked.headers().firstValue("Location").orElseThrow())
+                .getPath();
+        assertEquals(1, arrived.size(), arrived.toString());
+
+        for (String other : others()) {
+            for (HttpResponse<String> refused : List.of(post(handle, ACCEPT, other),
+                    rest(handle, other), delete(handle, other))) {
+                assertTrue(refused.statusCode() >= 400, refused.statusCode() + refused.body());
+                assertFalse(refused.body().contains("alice-1"), refused.body());
+            }
+        }
+        assertEquals(1, arrived.size(), "a refused answer calls nothing: " + arrived);
+
+        HttpResponse<String> answered = post(handle, ACCEPT,
+                token("alice", "alice-2", "app", "write read more"));
+        assertEquals(200, answered.statusCode(), answered.body());
+        assertTrue(answered.body().contains("\"after\":\"alice-2\""), answered.body());
+        assertEquals("alice-2", arrived.getLast().actual());
+    }
+
+    /** The last prompt reads the API only through the resource it embeds. */
+    @ParameterizedTest
+    @CsvSource({
+        "none, tools/call, again", "memory, tools/call, again", "local, tools/call, again",
+        "none, resources/read, records://again", "local, resources/read, records://again",
+        "none, prompts/get, again", "local, prompts/get, again",
+        "none, prompts/get, embedding", "local, prompts/get, embedding"})
+    public void aWaitingMcpCallShouldBeAnsweredOnlyWithTheClientAndScopesItStartedWith(
+            String durability, String method, String name) throws Exception {
+        load(durability);
+        JsonNode asked = result(call(method, name, "{}", "",
+                token("alice", "alice-1", "app", "read write")));
+        assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
+        String answer = ",\"requestState\":" + asked.path("requestState") + ","
+                + ACCEPT.substring(1, ACCEPT.length() - 1);
+        int before = arrived.size();
+
+        for (String other : others()) {
+            HttpResponse<String> refused = call(method, name, "{}", answer, other);
+            assertTrue(IkanosMappers.json().readTree(refused.body()).has("error"),
+                    refused.body());
+            assertFalse(refused.body().contains("alice-1"), refused.body());
+        }
+        assertEquals(before, arrived.size(), "a refused answer calls nothing: " + arrived);
+
+        JsonNode answered = result(call(method, name, "{}", answer,
+                token("alice", "alice-2", "app", "write read more")));
+        assertEquals("complete", answered.path("resultType").asString(), answered.toString());
+        assertTrue(answered.toString().contains("alice-2"), answered.toString());
+        assertEquals("alice-2", arrived.getLast().actual());
+    }
+
+    /** An entry that exchanges no token keeps the binding to the owner alone. */
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "local"})
+    public void aRunThatReachesNoExchangeShouldBeAnsweredWithAnyTokenOfItsOwner(
+            String durability) throws Exception {
+        load(durability);
+        String first = token("alice", "alice-1", "app", "read write");
+        String other = token("alice", "alice-2", "another-app", "read");
+
+        HttpResponse<String> asked = post("/public", "{}", first);
+        String handle = URI.create(asked.headers().firstValue("Location").orElseThrow())
+                .getPath();
+        JsonNode askedTool = result(call("public", "{}", "", first));
+
+        assertEquals(200, post(handle, ACCEPT, other).statusCode());
+        JsonNode answered = result(call("public", "{}", ",\"requestState\":"
+                + askedTool.path("requestState") + "," + ACCEPT.substring(1,
+                        ACCEPT.length() - 1), other));
+        assertEquals("complete", answered.path("resultType").asString(), answered.toString());
+    }
+
+    @Test
+    public void aHostedDownloadShouldBeReadOnlyWithTheClientAndScopesItWasMadeWith()
+            throws Exception {
+        JsonNode result = result(call("photo", "{}", "",
+                token("alice", "alice-1", "app", "read write")));
+        String link = result.path("_meta").path("io.modelcontextprotocol/files")
+                .path("downloads").path(0).path("path").asString();
+        assertFalse(link.isEmpty(), result.toString());
+
+        for (String other : others()) {
+            assertEquals(404, file(link, "GET", null, other).statusCode());
+        }
+        assertEquals(200, file(link, "GET", null,
+                token("alice", "alice-2", "app", "read write")).statusCode());
+    }
+
+    @Test
+    public void aHostedUploadShouldBeSentAndUsedOnlyWithTheClientAndScopesItWasAskedWith()
+            throws Exception {
+        String arguments = "{\"report\":{\"id\":\"r1\",\"name\":\"r.txt\","
+                + "\"mimeType\":\"text/plain\",\"size\":6}}";
+        JsonNode asked = result(call("store", arguments, "",
+                token("alice", "alice-1", "app", "read write")));
+        assertEquals("upload_required", asked.path("resultType").asString(), asked.toString());
+        String link = asked.path("uploads").path(0).path("path").asString();
+        String retry = ",\"requestState\":" + asked.path("requestState");
+        String refreshed = token("alice", "alice-2", "app", "read write");
+
+        for (String other : others()) {
+            assertEquals(404, file(link, "PUT", "report", other).statusCode());
+        }
+        assertEquals(204, file(link, "PUT", "report", refreshed).statusCode());
+        for (String other : others()) {
+            HttpResponse<String> refused = call("store", arguments, retry, other);
+            assertTrue(IkanosMappers.json().readTree(refused.body()).has("error"),
+                    refused.body());
+        }
+        assertTrue(arrived.isEmpty(), arrived.toString());
+
+        JsonNode stored = result(call("store", arguments, retry, refreshed));
+        assertFalse(stored.path("isError").asBoolean(), stored.toString());
+        assertEquals(List.of("alice-2"), arrived.stream().map(Arrived::actual).toList());
+    }
+
+    /** Tokens of Alice that a run started with {@code app} and {@code read write} refuses. */
+    private static List<String> others() throws Exception {
+        return List.of(token("alice", "narrower", "app", "read"),
+                token("alice", "other-client", "another-app", "read write"),
+                token("alice", "no-client", null, "read write"),
+                token("bob", "bob-1", "app", "read write"));
+    }
+
     /** The authorization server echoes the caller's token in its error description. */
     @Test
     public void tokensShouldNotAppearInLogsSpansOrAnswers() throws Exception {
@@ -455,10 +733,16 @@ public class CallerTokenExchangeIntegrationTest {
     }
 
     private static String token(String subject, String jti) throws Exception {
+        return token(subject, jti, null, null);
+    }
+
+    private static String token(String subject, String jti, String party, String scope)
+            throws Exception {
         SignedJWT jwt = new SignedJWT(
                 new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(signingKey.getKeyID()).build(),
                 new JWTClaimsSet.Builder().issuer(issuer).subject(subject).jwtID(jti)
-                        .audience("http://127.0.0.1/api")
+                        .audience("http://127.0.0.1/api").claim("azp", party)
+                        .claim("scope", scope)
                         .expirationTime(new Date(System.currentTimeMillis() + 300_000)).build());
         jwt.sign(new RSASSASigner(signingKey));
         return jwt.serialize();
@@ -468,6 +752,10 @@ public class CallerTokenExchangeIntegrationTest {
     private void answer(HttpExchange exchange) throws IOException {
         String body = new String(exchange.getRequestBody().readAllBytes(),
                 StandardCharsets.UTF_8);
+        if (exchange.getRequestURI().getPath().startsWith("/public")) {
+            respond(exchange, 200, "{\"caller\":\"anyone\"}");
+            return;
+        }
         String actual = jti(authorizationServer.subjectOfHeader(
                 exchange.getRequestHeaders().getFirst("Authorization")));
         if (actual == null) {
@@ -526,20 +814,63 @@ public class CallerTokenExchangeIntegrationTest {
                 HttpResponse.BodyHandlers.ofString());
     }
 
+    private HttpResponse<String> delete(String path, String token) throws Exception {
+        return client.send(HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + restPort + path))
+                .header("Authorization", "Bearer " + token).DELETE().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** A request for a hosted file; HTTP/1.1, see restlet-framework-java#1782. */
+    private HttpResponse<String> file(String path, String method, String body, String token)
+            throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + mcpPort + path))
+                .version(HttpClient.Version.HTTP_1_1)
+                .header("Authorization", "Bearer " + token)
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body));
+        if (body != null) {
+            request.header("Content-Type", "text/plain");
+        }
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static JsonNode result(HttpResponse<String> response) {
+        JsonNode result = IkanosMappers.json().readTree(response.body()).path("result");
+        assertTrue(result.isObject(), response.statusCode() + " " + response.body());
+        return result;
+    }
+
     private HttpResponse<String> tool(String name, String expected, String token)
             throws Exception {
-        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
-                + "{\"name\":\"" + name + "\",\"arguments\":{\"expected\":\"" + expected
-                + "\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+        return call(name, "{\"expected\":\"" + expected + "\"}", "", token);
+    }
+
+    /** Calls a tool; {@code more} are further members of its params, such as an answer. */
+    private HttpResponse<String> call(String name, String arguments, String more, String token)
+            throws Exception {
+        return call("tools/call", name, arguments, more, token);
+    }
+
+    private HttpResponse<String> call(String method, String name, String arguments, String more,
+            String token) throws Exception {
+        String named = "resources/read".equals(method) ? "\"uri\":\"" + name + "\""
+                : "\"name\":\"" + name + "\",\"arguments\":" + arguments;
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method
+                + "\",\"params\":{" + named + more
+                + ",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION
-                + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+                + "\",\"io.modelcontextprotocol/clientCapabilities\":"
+                + "{\"elicitation\":{\"form\":{}},\"extensions\":{"
+                + "\"io.modelcontextprotocol/files\":{\"download\":{},\"upload\":{}}}}}}}";
         HttpRequest.Builder request = HttpRequest
                 .newBuilder(URI.create("http://127.0.0.1:" + mcpPort + "/"))
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
-                .header("Mcp-Method", "tools/call").header("Mcp-Name", name);
+                .header("Mcp-Method", method).header("Mcp-Name", name);
         if (token != null) {
             request.header("Authorization", "Bearer " + token);
         }

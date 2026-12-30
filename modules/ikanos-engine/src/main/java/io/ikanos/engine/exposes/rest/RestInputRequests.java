@@ -32,6 +32,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.consumes.ConsumedCallerExposure;
 import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.consumes.mcp.UpstreamTasks;
@@ -40,6 +41,7 @@ import io.ikanos.engine.execution.Elicitation;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.CallerBinding;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.AgentIdentityResolver;
 import io.ikanos.engine.exposes.mcp.InlineRounds;
@@ -129,7 +131,9 @@ public final class RestInputRequests {
     /** Runs the first round of an operation that may ask. */
     void first(ResourceRestlet restlet, RestServerOperationSpec operation, Request request,
             Response response, Map<String, Object> parameters) {
-        String principal = principal(request);
+        String principal = ConsumedCallerExposure.reaches(capability, operation.getRef(),
+                operation.getCall(), operation.getSteps()) ? presented(request)
+                        : principal(request);
         ObjectNode bound = bound(restlet, operation);
         // The caller's claims (#998) are never written into the handle or the journal: an answer
         // rebuilds them from its own validated token
@@ -176,14 +180,15 @@ public final class RestInputRequests {
     }
 
     void answer(Request request, Response response, String handle) {
-        String principal = principal(request);
         McpRequestState.Content state;
         try {
-            state = requestState.open(handle, principal, DIGEST);
+            state = requestState.open(handle, presented(request), DIGEST);
         } catch (IllegalArgumentException e) {
             gone(response);
             return;
         }
+        // Every round stays bound to the token the operation started with
+        String principal = state.principal();
         JsonNode bound = state.bound();
         // Adapters of one capability share the sealing key: a handle of another adapter, which
         // may serve the same path and method with other work, is not this adapter's.
@@ -395,11 +400,21 @@ public final class RestInputRequests {
     /**
      * Who the input request is bound to: the owner MCP binds its tasks and {@code requestState}
      * to ({@link AgentIdentityResolver#ownerOf}). Under {@code oauth2} it is the token's issuer
-     * and subject, so a token refreshed while a person answers still answers; otherwise nobody in
-     * particular, and the handle itself is the capability.
+     * and subject, so a token refreshed while a person answers still answers (see
+     * {@link #presented} for more); otherwise nobody in particular, and the handle itself is the
+     * capability.
      */
     String principal(Request request) {
         return AgentIdentityResolver.ownerOf(namespace, request, Optional.empty());
+    }
+
+    /**
+     * The binding of a request to its caller's token: what an input request of an operation that
+     * reaches a consumed adapter with {@code propagation: exchange} is bound to (#1631), so a
+     * token of another client, or with fewer scopes, does not answer it.
+     */
+    private String presented(Request request) {
+        return CallerBinding.of(principal(request), LiveCaller.of(request));
     }
 
     /**

@@ -17,6 +17,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
+import io.ikanos.engine.exposes.CallerBinding;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandlersFactory;
@@ -160,6 +162,11 @@ public class ProtocolDispatcher {
     String ownerOf(Request httpRequest) {
         return AgentIdentityResolver.ownerOf(namespace, httpRequest,
                 identityResolver.resolve(httpRequest));
+    }
+
+    /** The binding of an HTTP request to its caller's token, for a hosted file it asks for. */
+    String bindingOf(Request httpRequest) {
+        return CallerBinding.of(ownerOf(httpRequest), LiveCaller.of(httpRequest));
     }
 
     /** @return the resolver for this adapter's {@code trust} block. */

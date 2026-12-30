@@ -48,7 +48,8 @@ import io.ikanos.spec.util.OperationStepSpec;
  *
  * <ul>
  *   <li>an entry of an exposed adapter that does not validate the token of its callers
- *       ({@code authentication: oauth2}), such as one over {@code stdio};</li>
+ *       ({@code authentication: oauth2}), such as one over {@code stdio}, or does not check who
+ *       it was issued for (neither {@code resource} nor {@code audience});</li>
  *   <li>a flow with {@code semantics.interaction.mode: task}, which goes on after the request of
  *       its caller ended, and may resume in another process;</li>
  *   <li>an MCP tool or resource with {@code cache};</li>
@@ -76,11 +77,7 @@ public final class ConsumedCallerExposure {
      * @throws IllegalArgumentException naming the entry, the consumed adapter and the reason
      */
     public static void validate(IkanosSpec spec, Capability capability) {
-        Set<String> exchanging = ConsumedAuthentication.consumedClients(spec).stream()
-                .filter(client -> ConsumedAuthentication.authenticationOf(client)
-                        instanceof ConsumedOAuth2AuthenticationSpec oauth2
-                        && oauth2.exchangesCallerToken())
-                .map(ClientSpec::getNamespace).collect(Collectors.toSet());
+        Set<String> exchanging = exchanging(spec);
         if (exchanging.isEmpty()) {
             return;
         }
@@ -89,6 +86,41 @@ public final class ConsumedCallerExposure {
         if (spec.getCapability().getExposes() != null) {
             spec.getCapability().getExposes().forEach(exposure::check);
         }
+    }
+
+    /**
+     * Whether an exposed entry reaches a consumed adapter with {@code propagation: exchange}, so
+     * what a call of it leaves behind is bound to the caller's token
+     * ({@link io.ikanos.engine.exposes.CallerBinding}).
+     *
+     * @param ref   the flow the entry references, or {@code null}
+     * @param call  what the entry calls, or {@code null}
+     * @param steps the steps of the entry, or {@code null}
+     */
+    public static boolean reaches(Capability capability, String ref, ServerCallSpec call,
+            Map<String, OperationStepSpec> steps) {
+        IkanosSpec spec = capability == null ? null : capability.getSpec();
+        if (spec == null || spec.getCapability() == null) {
+            return false;
+        }
+        Set<String> exchanging = exchanging(spec);
+        return !exchanging.isEmpty() && new ConsumedCallerExposure(capability, exchanging)
+                .reached(ref, call, steps) != null;
+    }
+
+    /** {@link #reaches} for a prompt, whose {@code call} is a plain reference. */
+    public static boolean promptReaches(Capability capability, McpServerPromptSpec prompt) {
+        return reaches(capability, null, prompt.getCall() == null ? null
+                : new ServerCallSpec(prompt.getCall()), prompt.getSteps());
+    }
+
+    /** The namespaces of the consumed adapters that exchange the caller's token. */
+    private static Set<String> exchanging(IkanosSpec spec) {
+        return ConsumedAuthentication.consumedClients(spec).stream()
+                .filter(client -> ConsumedAuthentication.authenticationOf(client)
+                        instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                        && oauth2.exchangesCallerToken())
+                .map(ClientSpec::getNamespace).collect(Collectors.toSet());
     }
 
     private void refuseTasks() {
@@ -164,6 +196,11 @@ public final class ConsumedCallerExposure {
             throw refused(where, reached, "its exposed adapter does not validate an access token"
                     + " of its callers: it needs authentication of type oauth2, over HTTP");
         }
+        OAuth2AuthenticationSpec validated = (OAuth2AuthenticationSpec) server.getAuthentication();
+        if (isBlank(validated.getResource()) && isBlank(validated.getAudience())) {
+            throw refused(where, reached, "its exposed adapter does not check who the token of a"
+                    + " caller was issued for: its authentication needs resource or audience");
+        }
         if (cached) {
             throw refused(where, reached, "its cache would answer one caller with what the API"
                     + " gave another: remove cache");
@@ -172,6 +209,10 @@ public final class ConsumedCallerExposure {
             throw refused(where, reached, "cacheScope: public would let a shared cache answer one"
                     + " caller with what the API gave another: use private");
         }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static IllegalArgumentException refused(String entry, String reached, String why) {

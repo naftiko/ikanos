@@ -24,7 +24,8 @@ import java.util.List;
  *
  * @param issuer          the caller token's {@code iss}, or {@code null} for {@link #SERVICE}
  * @param subject         the caller token's {@code sub}, or {@code null} for {@link #SERVICE}
- * @param authorizedParty the caller token's {@code azp} or {@code client_id}, or {@code null}
+ * @param authorizedParty the caller token's {@code azp}, {@code client_id} or {@code appid}, or
+ *        {@code null}
  * @param scopes          the upstream scopes requested for this caller, never {@code null}
  * @param tokenDigest     the SHA-256 digest of the caller's token, or {@code null} for
  *                        {@link #SERVICE}

@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.restlet.Context;
 import org.restlet.data.Status;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.ikanos.engine.consumes.ConsumedCallerExposure;
 import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.exposes.CallerClaims;
@@ -995,7 +996,8 @@ public class ToolHandler {
         // instead, to a client that accepts download targets
         if (!isError && fileDownloads != null) {
             McpSchema.CallToolResult download = fileDownloads.hosted(toolSpec.getName(), bytes,
-                    mediaType, McpCallContext.principal());
+                    mediaType, McpCallContext.binding(ConsumedCallerExposure.reaches(capability,
+                            toolSpec.getRef(), toolSpec.getCall(), toolSpec.getSteps())));
             if (download != null) {
                 return download;
             }

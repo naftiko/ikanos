@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Optional;
+import io.ikanos.engine.exposes.CallerBinding;
 
 /**
  * An {@link UploadStore} in memory, bounded by the adapter's quota of bytes, a number of slots,
@@ -83,7 +84,8 @@ public final class MemoryUploadStore implements UploadStore {
 
     /** The key a slot of {@code principal} takes its bytes under in the budget. */
     private String budgetKey(String principal) {
-        return principal.equals(sharedPrincipal) ? null : principal;
+        String owner = CallerBinding.owner(principal);
+        return owner.equals(sharedPrincipal) ? null : owner;
     }
 
     @Override
@@ -136,7 +138,7 @@ public final class MemoryUploadStore implements UploadStore {
     @Override
     public synchronized Started beginWrite(String token, String principal, Instant now) {
         Entry entry = entries.get(token);
-        if (entry == null || !entry.slot.principal().equals(principal)
+        if (entry == null || !CallerBinding.admits(entry.slot.principal(), principal)
                 || !now.isBefore(entry.slot.writableUntil())) {
             return new Started(Write.NOT_FOUND, null);
         }

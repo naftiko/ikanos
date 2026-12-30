@@ -15,10 +15,14 @@ package io.ikanos.engine.consumes.oauth2;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.restlet.Request;
 import com.nimbusds.jwt.JWTClaimsSet;
+import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.engine.util.Digests;
 
@@ -45,14 +49,16 @@ public final class LiveCaller {
     private final String subject;
     private final String authorizedParty;
     private final Instant expiresAt;
+    private final Set<String> scopes;
 
     LiveCaller(String token, String issuer, String subject, String authorizedParty,
-            Instant expiresAt) {
+            Instant expiresAt, Set<String> scopes) {
         this.token = token;
         this.issuer = issuer;
         this.subject = subject;
         this.authorizedParty = authorizedParty;
         this.expiresAt = expiresAt;
+        this.scopes = Set.copyOf(scopes);
     }
 
     /**
@@ -67,11 +73,13 @@ public final class LiveCaller {
                         .VALIDATED_TOKEN_ATTRIBUTE) instanceof String token) || token.isBlank()) {
             return null;
         }
-        Object party = claims.getClaim("azp") != null ? claims.getClaim("azp")
-                : claims.getClaim("client_id");
+        // azp (OpenID Connect), client_id (RFC 9068), appid (Microsoft Entra ID, v1.0 tokens)
+        Object party = Stream.of("azp", "client_id", "appid").map(claims::getClaim)
+                .filter(Objects::nonNull).findFirst().orElse(null);
         return new LiveCaller(token, claims.getIssuer(), claims.getSubject(),
                 party == null ? null : party.toString(), claims.getExpirationTime() == null ? null
-                        : claims.getExpirationTime().toInstant());
+                        : claims.getExpirationTime().toInstant(),
+                AccessControl.tokenScopes(claims));
     }
 
     /** @return the caller bound to this thread, or {@code null} */
@@ -141,6 +149,16 @@ public final class LiveCaller {
     /** @return when the token expires, or {@code null} when it does not say */
     Instant expiresAt() {
         return expiresAt;
+    }
+
+    /** @return the client the token was issued to, or {@code null} when it does not say */
+    public String authorizedParty() {
+        return authorizedParty;
+    }
+
+    /** @return the scopes of the token, read as {@code authorization} reads them */
+    public Set<String> scopes() {
+        return scopes;
     }
 
     /** @return the token itself, for the exchange only */

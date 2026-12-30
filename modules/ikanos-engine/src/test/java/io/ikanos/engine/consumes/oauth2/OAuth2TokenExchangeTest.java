@@ -29,6 +29,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -140,7 +141,8 @@ class OAuth2TokenExchangeTest {
     }
 
     private static LiveCaller caller(String subject, String token, Instant expiresAt) {
-        return new LiveCaller(token, "https://idp.example.com", subject, "agent", expiresAt);
+        return new LiveCaller(token, "https://idp.example.com", subject, "agent", expiresAt,
+                Set.of());
     }
 
     /** The token a call of {@code caller} sends. */
@@ -257,9 +259,9 @@ class OAuth2TokenExchangeTest {
 
         assertEquals("no-caller", refused(manager, null).getReason());
         assertEquals("no-identity", refused(manager, new LiveCaller("t", null, "alice", null,
-                null)).getReason());
+                null, Set.of())).getReason());
         assertEquals("no-identity", refused(manager, new LiveCaller("t",
-                "https://idp.example.com", " ", null, null)).getReason());
+                "https://idp.example.com", " ", null, null, Set.of())).getReason());
         assertEquals("expired", refused(manager, caller("alice", "t", START)).getReason());
         // Never the adapter's own identity
         assertThrows(IllegalArgumentException.class, () -> manager.token(CallerKey.SERVICE));

@@ -19,10 +19,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 
 /**
  * Callers for the tests of {@code propagation: exchange} (#1631), as an exposed adapter that
@@ -37,7 +39,7 @@ public final class LiveCallers {
     /** A caller of {@code https://idp.example.com} with a token valid for an hour. */
     public static LiveCaller caller(String subject, String token) {
         return new LiveCaller(token, "https://idp.example.com", subject, "agent",
-                Instant.now().plusSeconds(3600));
+                Instant.now().plusSeconds(3600), Set.of());
     }
 
     /**
@@ -69,5 +71,37 @@ public final class LiveCallers {
 
         assertThrows(CallerTokenException.class, call::call);
         assertEquals(callers.size(), server.requests.size());
+    }
+
+    /**
+     * Calls an adapter for Alice, whose first token the API refuses, then for Bob, and checks that
+     * the renewal exchanged Alice's own token once more and that Bob got a token of their own.
+     *
+     * @param server the authorization server the adapter exchanges tokens at
+     * @param accept tells the API which token it accepts from now on
+     * @param call   makes one call, and checks that it succeeded
+     */
+    public static void assertARefusedTokenIsRenewedForItsCaller(ExchangeEndpoint server,
+            Consumer<String> accept, ThrowingCall call) throws Exception {
+        accept.accept("api-2");
+        carry("alice", "alice-1", call);
+        accept.accept("api-3");
+        carry("bob", "bob-1", call);
+
+        assertEquals(List.of("alice-1", "alice-1", "bob-1"), server.requests.stream()
+                .map(form -> form.get("subject_token")).toList());
+    }
+
+    /** A call that may fail. */
+    @FunctionalInterface
+    public interface ThrowingCall {
+        void run() throws Exception;
+    }
+
+    private static void carry(String subject, String token, ThrowingCall call) throws Exception {
+        LiveCaller.carry(caller(subject, token), () -> {
+            call.run();
+            return null;
+        }).call();
     }
 }

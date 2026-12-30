@@ -133,7 +133,7 @@ public abstract class McpCallHandler {
      */
     protected HandlerResult inRounds(JsonNode idNode, JsonNode params, String label, String name,
             JsonNode arguments, Supplier<ObjectNode> run) throws Exception {
-        String principal = McpCallContext.principal();
+        String principal = McpCallContext.binding(bindsToToken(name));
         String digest = McpRequestState.digest(getMethodName(), name, arguments);
         McpTaskService journal = adapter.getTaskService();
         if (journal != null && mayAsk(name)) {
@@ -141,7 +141,11 @@ public abstract class McpCallHandler {
             return inJournaledRounds(journal, idNode, params, label, name, arguments, run,
                     principal, digest);
         }
-        McpRequestState.Content state = openState(params, principal, digest);
+        McpRequestState.Content state = openState(params, digest);
+        if (state != null) {
+            // Every round stays bound to the token the call started with
+            principal = state.principal();
+        }
         ObjectNode answers = collectAnswers(params, state);
         ObjectNode carried = state != null ? state.carried().deepCopy()
                 : MAPPER.createObjectNode();
@@ -164,6 +168,15 @@ public abstract class McpCallHandler {
             return new HandlerSuccessResult(
                     inputRequired(e, answers, carried, principal, digest));
         }
+    }
+
+    /**
+     * Whether what a call of the entry named {@code name} leaves behind is bound to its caller's
+     * token, not to its owner only: it reaches a consumed adapter with
+     * {@code propagation: exchange} (#1631).
+     */
+    protected boolean bindsToToken(String name) {
+        return false;
     }
 
     /**
@@ -264,7 +277,8 @@ public abstract class McpCallHandler {
         String token = params.path("requestState").asString(null);
         if (token != null && !token.isEmpty()) {
             McpRequestState.Content state =
-                    adapter.getRequestState().open(token, principal, digest);
+                    adapter.getRequestState().open(token, McpCallContext.presented(), digest);
+            principal = state.principal();
             if (state.executionId() == null) {
                 throw new IllegalArgumentException(
                         "requestState belongs to a call that replays its steps");
@@ -319,11 +333,10 @@ public abstract class McpCallHandler {
      *
      * @throws IllegalArgumentException when the state fails verification
      */
-    private McpRequestState.Content openState(JsonNode params, String principal,
-            String digest) {
+    private McpRequestState.Content openState(JsonNode params, String digest) {
         String token = params.path("requestState").asString(null);
         return token == null || token.isEmpty() ? null
-                : adapter.getRequestState().open(token, principal, digest);
+                : adapter.getRequestState().open(token, McpCallContext.presented(), digest);
     }
 
     private static Map<NodePath, Object> byPath(ObjectNode values) {

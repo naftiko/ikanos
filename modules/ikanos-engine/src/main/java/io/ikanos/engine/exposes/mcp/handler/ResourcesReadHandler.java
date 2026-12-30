@@ -192,6 +192,11 @@ public class ResourcesReadHandler extends McpCallHandler {
     }
 
     @Override
+    protected boolean bindsToToken(String uri) {
+        return adapter.bindsResourceToToken(uri);
+    }
+
+    @Override
     protected boolean mayAsk(String uri) {
         return adapter.resourceMayElicit(uri);
     }
