@@ -81,6 +81,9 @@ public class McpServerSpec extends ServerSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<McpToolSearchSpec> toolSearch = new AtomicReference<>();
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<McpCodeModeSpec> codeMode = new AtomicReference<>();
+
     /** MCP Server Card (SEP-2127): served when declared, even empty. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<McpServerCardSpec> card = new AtomicReference<>();
@@ -249,6 +252,18 @@ public class McpServerSpec extends ServerSpec {
 
     public void setToolSearch(McpToolSearchSpec toolSearch) {
         this.toolSearch.set(toolSearch);
+    }
+
+    /**
+     * @return the declarative code mode block (experimental), or {@code null} when omitted,
+     *         which means {@code mode: off}
+     */
+    public McpCodeModeSpec getCodeMode() {
+        return codeMode.get();
+    }
+
+    public void setCodeMode(McpCodeModeSpec codeMode) {
+        this.codeMode.set(codeMode);
     }
 
     /**

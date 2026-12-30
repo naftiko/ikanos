@@ -1868,6 +1868,10 @@
           "$ref": "#/$defs/McpToolSearch",
           "description": "Tool search for this endpoint. A client in deferred mode gets two meta-tools from tools/list, `search-tools` and `call-tool`, plus the pinned tools, and finds the other tools by searching, so their definitions stay out of every model request. A client selects the mode by adding `?toolSearch=deferred` or `?toolSearch=listed` to the endpoint URL; without it, `mode` applies. Deferred mode needs the optional `ikanos-tool-search` module on the classpath. Omitted means `mode: listed` with client selection allowed."
         },
+        "codeMode": {
+          "$ref": "#/$defs/McpCodeMode",
+          "description": "Declarative code mode (experimental): the agent submits a short flow through the `run-flow` meta-tool, and the engine validates it, runs it over this endpoint's tools and returns only the mapped result. Off unless `mode` says otherwise, and only while the control port's `management.codeMode` flag is on. Omitted means `mode: off`."
+        },
         "tools": {
           "type": "object",
           "propertyNames": {
@@ -2270,6 +2274,152 @@
       },
       "additionalProperties": false
     },
+    "McpCodeMode": {
+      "type": "object",
+      "description": "Declarative code mode (experimental, meant for development engines). In `code` mode, tools/list returns three meta-tools only: `search-tools` finds tools, `get-schema` returns their schemas, and `run-flow` runs a flow the agent writes over them, a subset of the step grammar (call, lookup, choice, sequence, end, forEach and parallel steps, no script). In `hybrid` mode, tools/list returns the tools as well. A submitted flow is untrusted input: it may call the exposed tools of this endpoint only, each call goes through the same checks as a direct `tools/call` and runs as the caller, and every limit below bounds a run whatever the flow says. The mode is not selectable from the endpoint URL. `code` and `hybrid` fail the load unless the control port declares `management.codeMode` with the flag on and has `authentication`, the `ikanos-tool-search` module is installed, and `run-flow` cannot be called without a credential.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "code",
+            "hybrid"
+          ],
+          "default": "off",
+          "description": "`off`: nothing changes. `code`: tools/list returns the three meta-tools only, and the endpoint's tools are still called by name. `hybrid`: tools/list returns the endpoint's tools and the three meta-tools."
+        },
+        "authorization": {
+          "$ref": "#/$defs/Authorization",
+          "description": "Who may use code mode (`search-tools`, `get-schema` and `run-flow`), in addition to each tool's own `authorization`, which every call of a flow must meet. Absent means any authenticated caller. `access: anonymous` is refused."
+        },
+        "searchToolName": {
+          "$ref": "#/$defs/McpToolName",
+          "default": "search-tools",
+          "description": "Name of the search meta-tool. Change it when a tool of this endpoint already uses the default name."
+        },
+        "schemaToolName": {
+          "$ref": "#/$defs/McpToolName",
+          "default": "get-schema",
+          "description": "Name of the schema meta-tool. Change it when a tool of this endpoint already uses the default name."
+        },
+        "runToolName": {
+          "$ref": "#/$defs/McpToolName",
+          "default": "run-flow",
+          "description": "Name of the meta-tool that runs a flow. Change it when a tool of this endpoint already uses the default name."
+        },
+        "maxFlowSize": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 65536,
+          "default": 16384,
+          "description": "Most characters of a submitted flow's text, checked before it is parsed."
+        },
+        "maxSteps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50,
+          "description": "Most steps a submitted flow may declare, nested steps included."
+        },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 4,
+          "description": "Most levels of nesting (sequence, choice, forEach and parallel steps) in a submitted flow."
+        },
+        "maxParallelTracks": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 16,
+          "default": 4,
+          "description": "Most tracks of a parallel step."
+        },
+        "maxLoopItems": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100,
+          "description": "Most items a forEach step runs, whatever its `limit`."
+        },
+        "maxToolCalls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 50,
+          "description": "Most tool calls a run may make, counted at validation for the worst case (every branch, every loop at its limit) and again while it runs."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 600000,
+          "default": 60000,
+          "description": "Longest a run may take, in milliseconds. A run past it stops before its next step; a tool call already sent completes."
+        },
+        "maxToolResultSize": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 10485760,
+          "default": 262144,
+          "description": "Most bytes of one tool result a flow may read; a larger result fails the step."
+        },
+        "maxResultSize": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 10485760,
+          "default": 1048576,
+          "description": "Most bytes of a run's result."
+        },
+        "maxRunsInProgress": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "default": 4,
+          "description": "Most runs one caller may have in progress on this endpoint."
+        },
+        "maxRunsPerHour": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 600,
+          "description": "Most runs one caller may start on this endpoint per hour."
+        }
+      },
+      "additionalProperties": false
+    },
+    "McpToolCodeMode": {
+      "type": "object",
+      "description": "How a flow submitted through code mode (`run-flow`) may use this tool.",
+      "properties": {
+        "callable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether a submitted flow may call this tool. When false, the tool is left out of `search-tools` and `get-schema`, and a flow that calls it is refused as if the tool did not exist. A direct `tools/call` is not affected."
+        },
+        "dataFlow": {
+          "type": "string",
+          "enum": [
+            "source",
+            "sink",
+            "both",
+            "none"
+          ],
+          "default": "both",
+          "description": "What the tool does with data, for the source-to-sink check of submitted flows: `source` returns data a flow should not move elsewhere unchecked (private records, files), `sink` sends its input outside (messages, writes, uploads), `both` does both, `none` neither. A flow in which a `source` tool's output can reach a `sink` tool's input needs the caller's approval before it runs. A tool without this field counts as `both`."
+        },
+        "approval": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "default": "auto",
+          "description": "Whether a submitted flow that calls this tool needs the caller's approval before it runs. `auto`: when the tool may be destructive (`destructive: true`, or no `readOnly: true` and no `destructive: false` in its hints). `always` and `never` decide alone. A source-to-sink path needs approval whatever this says."
+        }
+      },
+      "additionalProperties": false
+    },
     "McpTrust": {
       "type": "object",
       "description": "Agent identity trust for an HTTP MCP adapter. The identity is recorded on traces and logs for audit only: it never authorizes a request and is never forwarded to consumed APIs by itself. To pass the caller's identity on, a capability reads the validated token explicitly with `{{auth.claims...}}` templates or `forward.identityHeaders` (`authentication: oauth2`).",
@@ -2414,6 +2564,9 @@
             "$ref": "#/$defs/McpToolContent"
           },
           "minItems": 1
+        },
+        "codeMode": {
+          "$ref": "#/$defs/McpToolCodeMode"
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
@@ -6344,6 +6497,9 @@
         },
         "guards": {
           "$ref": "#/$defs/GuardManagementSpec"
+        },
+        "codeMode": {
+          "$ref": "#/$defs/CodeModeManagementSpec"
         }
       },
       "additionalProperties": false
@@ -6394,6 +6550,18 @@
           "minimum": 1,
           "default": 100000,
           "description": "Maximum number of sub-expressions one evaluation of a guard may evaluate, counting each iteration of a macro, the items of each list or map that `in`, `==`, `!=` or `+` walks (an `in` over a list costs its length, and `in`, `==` and `!=` count the nested values of what they compare too), the length of each string or bytes value that any function or operator reads, such as `size`, `bytes`, `contains` or a comparison (one item per 256 characters), and for `matches` the length of the string times the size of the pattern's compiled program (one item per 256 characters and instructions, at least one per 16 characters), so a long string or a large object read inside a macro is bounded too. A guard that exceeds it fails its step with an error naming the step. Overrides the engine default (100,000)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "CodeModeManagementSpec": {
+      "type": "object",
+      "description": "The flag of declarative code mode (experimental), on the control port. Code mode serves no request while it is off, whatever the MCP adapters declare.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "The starting state of the flag; changed at runtime with `PUT /code-mode` on the control port, which does not survive a restart. When omitted, the `IKANOS_CODE_MODE` environment variable (`true` or `false`) decides, and the flag starts off without it. An MCP adapter in `code` or `hybrid` mode fails the load when the flag starts off."
         }
       },
       "additionalProperties": false
