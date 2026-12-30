@@ -65,7 +65,7 @@ import tools.jackson.databind.ObjectMapper;
  * the store answered, and {@link Lease#confirmed()} whether the store granted the lease.</p>
  *
  * <p>After a failure the store is left alone for {@link #PAUSE}, then one background read tests it
- * ({@link #skip}): a store that cannot be reached costs a wait to the operations under way when it
+ * ({@link #skip}), or a write of {@link #writeLater} itself, on its own thread: a store that cannot be reached costs a wait to the operations under way when it
  * goes, never again to the ones after.</p>
  */
 public final class ClientState {
@@ -73,7 +73,7 @@ public final class ClientState {
     /** How long a read is answered from the in-process cache. */
     static final Duration CACHE_TTL = Duration.ofSeconds(2);
 
-    /** How long the store is left alone after a failure, before one read tests it. */
+    /** How long the store is left alone after a failure, before an operation tests it. */
     static final Duration PAUSE = Duration.ofSeconds(3);
 
     /**
@@ -219,7 +219,11 @@ public final class ClientState {
      * for what is only ever written with {@link #writeLater}, which would then keep nothing.
      */
     public static ClientState writtenLater(Capability capability, String namespace) {
-        ClientState state = outOfProcess(capability, namespace);
+        return writtenLater(outOfProcess(capability, namespace));
+    }
+
+    /** {@code state}, or {@code null} when there is none or its store takes no background write. */
+    public static ClientState writtenLater(ClientState state) {
         return state == null || writesInFlight(state.store) == 0 ? null : state;
     }
 
