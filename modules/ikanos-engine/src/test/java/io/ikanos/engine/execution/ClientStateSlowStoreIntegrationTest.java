@@ -25,6 +25,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -32,7 +33,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionRequest;
@@ -50,7 +52,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Slow writes of client state ({@link ClientState#writeLater}) never take the connections the
- * journal needs, on the {@code distributed} store and its default pool of 10 connections.
+ * journal needs, on the {@code distributed} store, whatever the size of its connection pool.
  *
  * <p>The store is made slow by a table lock another session holds on {@code client_state}: a write
  * there waits in the database, with its pooled connection, until the lock is released. The journal
@@ -63,9 +65,6 @@ import tools.jackson.databind.JsonNode;
  * few steps, which normally takes milliseconds.</p>
  */
 class ClientStateSlowStoreIntegrationTest {
-
-    /** The default {@code durability.store.poolSize}. */
-    private static final int POOL_SIZE = 10;
 
     private static final ExecutionId EXECUTION = new ExecutionId("task-1");
     private static final List<NodePath> STEPS = List.of(new NodePath("steps/screen"),
@@ -85,10 +84,15 @@ class ClientStateSlowStoreIntegrationTest {
     private Stores stores;
 
     @BeforeEach
-    void openStore() throws Exception {
+    void startServer() throws Exception {
         server = EmbeddedPostgres.builder().setPGStartupWait(Duration.ofSeconds(60)).start();
-        stores = PostgresStoreProvider.openStores(server.getJdbcUrl("postgres", "postgres"),
-                null, null, null);
+    }
+
+    /** Opens the stores with {@code poolSize} connections, or the default when it is blank. */
+    private Stores open(String poolSize) {
+        return new PostgresStoreProvider().open(Map.of(
+                PostgresStoreProvider.URL, server.getJdbcUrl("postgres", "postgres"),
+                PostgresStoreProvider.POOL_SIZE, poolSize));
     }
 
     @AfterEach
@@ -104,8 +108,15 @@ class ClientStateSlowStoreIntegrationTest {
         }
     }
 
-    @Test
-    void writeLaterShouldLeaveConnectionsToTheJournalWhenTheStoreIsSlow() throws Exception {
+    /**
+     * For the {@code durability.store.poolSize} declared, the connections it gives and the writes
+     * that may then be in flight.
+     */
+    @ParameterizedTest(name = "poolSize [{0}]: {2} writes in flight")
+    @CsvSource({"'', 10, 4", "4, 4, 2", "2, 2, 1", "1, 1, 0"})
+    void writeLaterShouldLeaveConnectionsToTheJournalWhenTheStoreIsSlow(String declared,
+            int poolSize, int allowed) throws Exception {
+        stores = open(declared);
         CountDownLatch running = new CountDownLatch(1);
         CountDownLatch saturated = new CountDownLatch(1);
         List<CompletableFuture<Boolean>> slow;
@@ -113,7 +124,7 @@ class ClientStateSlowStoreIntegrationTest {
                 Clock.systemUTC(), "spec");
         try (Connection blocker = server.getPostgresDatabase().getConnection()) {
             blocker.setAutoCommit(false);
-            openEveryConnection(blocker);
+            openEveryConnection(blocker, poolSize);
             // Its first step runs until the store is saturated: it journals the rest after that
             CompletableFuture<ExecutionResult> execution = CompletableFuture.supplyAsync(
                     () -> runner.run(ExecutionRequest.of(EXECUTION, null), IN_ORDER, action -> {
@@ -124,7 +135,7 @@ class ClientStateSlowStoreIntegrationTest {
             try {
                 assertTrue(running.await(30, TimeUnit.SECONDS));
                 lock(blocker, "client_state");
-                slow = saturate();
+                slow = saturate(poolSize);
             } finally {
                 saturated.countDown();
             }
@@ -134,13 +145,14 @@ class ClientStateSlowStoreIntegrationTest {
                     "a slow write of client state ended before the execution did: the journal"
                             + " waited for its connection, or this machine stalled for 5 seconds");
             blocker.rollback();
-            // Ended, so none outlives the test and counts against the limit of a later one
+            // Ended, so none outlives the test
             CompletableFuture.allOf(slow.toArray(CompletableFuture[]::new))
                     .get(30, TimeUnit.SECONDS);
         } finally {
             runner.close();
         }
 
+        assertEquals(allowed, slow.size(), "writes in flight");
         assertEquals(STEPS, stores.journal().read(EXECUTION).stream()
                 .filter(entry -> entry.kind() == JournalEntry.Kind.ACTION_SUCCEEDED)
                 .map(JournalEntry::path).toList());
@@ -150,16 +162,17 @@ class ClientStateSlowStoreIntegrationTest {
      * Makes the pool open all its connections, which it otherwise does on demand: opening one can
      * take longer than client state waits for it, and the pool must be there to be exhausted.
      */
-    private void openEveryConnection(Connection blocker) throws Exception {
+    private void openEveryConnection(Connection blocker, int poolSize)
+            throws Exception {
         lock(blocker, "journal");
         List<CompletableFuture<?>> reads = new ArrayList<>();
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (int i = 0; i < POOL_SIZE; i++) {
+            for (int i = 0; i < poolSize; i++) {
                 reads.add(CompletableFuture.runAsync(() -> stores.journal().read(EXECUTION),
                         threads));
             }
             try {
-                awaitWaiting("journal", POOL_SIZE);
+                awaitWaiting("journal", poolSize);
             } finally {
                 blocker.rollback();
             }
@@ -179,24 +192,20 @@ class ClientStateSlowStoreIntegrationTest {
      *
      * @return the writes in flight; those it dropped are left out
      */
-    private List<CompletableFuture<Boolean>> saturate() throws Exception {
+    private List<CompletableFuture<Boolean>> saturate(int poolSize) throws Exception {
         ClientState state = ClientState.over(stores.clients(), "exposes/harbor",
                 McpRequestState.randomKey(), "pod-a");
         JsonNode answer = IkanosMappers.json().createObjectNode().put("answer", "ports");
         List<CompletableFuture<Boolean>> inFlight = new ArrayList<>();
-        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        // Twice the pool, so nothing but the limit of writeLater spares it. Further only if writes
-        // of an earlier test in this process still count against that limit
-        for (int i = 0; i < 2 * POOL_SIZE
-                || inFlight.size() < ClientState.MAX_WRITES_IN_FLIGHT; i++) {
+        // Twice the pool, so nothing but the limit of writeLater spares it
+        for (int i = 0; i < 2 * poolSize; i++) {
             CompletableFuture<Boolean> write =
                     state.writeLater("response/" + i, answer, Duration.ofMinutes(5));
             if (!write.isDone()) {
                 inFlight.add(write);
             }
-            assertTrue(System.nanoTime() < deadline, "writes in flight: " + inFlight.size());
         }
-        awaitWaiting("client_state", Math.min(inFlight.size(), POOL_SIZE));
+        awaitWaiting("client_state", Math.min(inFlight.size(), poolSize));
         return inFlight;
     }
 

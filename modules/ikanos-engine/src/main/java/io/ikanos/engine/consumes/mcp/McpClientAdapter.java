@@ -204,7 +204,7 @@ public class McpClientAdapter extends ClientAdapter {
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.credential = credentialOf(spec, bindings);
         this.transport = transport(capability, spec, card, bindings);
-        this.state = ClientState.outOfProcess(capability, upstreamNamespace());
+        this.state = ClientState.writtenLater(capability, upstreamNamespace());
     }
 
     /**

@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.logging.Logger;
 import javax.crypto.SecretKey;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ClientStateStore;
@@ -68,6 +69,8 @@ public final class Durability implements AutoCloseable {
      * its executions to the digest of its spec instead ({@link #fromSpec(DurabilitySpec, String)}).
      */
     static final String UNPINNED = "unpinned";
+
+    private static final Logger LOGGER = Logger.getLogger(Durability.class.getName());
 
     /** The store type of the {@code local} mode. */
     static final String H2 = "h2";
@@ -465,6 +468,12 @@ public final class Durability implements AutoCloseable {
                         + "' needs the store module " + module + " on the class path; available "
                         + "store types: " + StoreProvider.available()));
         Stores stores = provider.open(settings);
+        if (ClientState.writesInFlight(stores.clients()) == 0) {
+            LOGGER.warning("Durability mode '" + mode + "': a store.poolSize of 1 leaves no "
+                    + "connection for writes in the background, so cached answers, consumed MCP "
+                    + "resource reads and tool listings are kept in the memory of this process, "
+                    + "not in the store. Set store.poolSize to 2 or more to share them");
+        }
         PayloadCodec codec = sealingKey == null ? new JsonPayloadCodec()
                 : new SealedPayloadCodec(new JsonPayloadCodec(), sealingKey);
         Durability durability = new Durability(mode, new JournaledRunner(stores, codec,

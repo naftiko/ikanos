@@ -79,6 +79,16 @@ public interface ClientStateStore {
     int deleteExpired(int limit);
 
     /**
+     * The most writes that no caller waits on, such as a cached answer, this store can have in
+     * flight at once and still serve the journal beside them, however slow they are: 0 for none.
+     * A store that shares a bounded pool of connections with the journal says so here; the engine
+     * may set a lower limit of its own, and drops the writes past it.
+     */
+    default int backgroundWrites() {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
      * Takes the lease {@code name} for {@code owner}, for {@code leaseFor}, unless another owner
      * holds it; an owner taking a lease it holds extends it. Several replicas racing for a free
      * lease get at most one.

@@ -26,6 +26,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.crypto.SecretKey;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -306,12 +309,95 @@ class ClientStateTest {
         assertFalse(failing.isFailing());
     }
 
-    /** A store whose every operation fails, as a database that cannot be reached. */
     @Test
-    void writeLaterShouldDropAWriteWhenTooManyAreInFlight() throws Exception {
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    void writeLaterShouldDropAWriteWhenTooManyAreInFlight() {
+        CountDownLatch release = new CountDownLatch(1);
+        ClientState state = ClientState.over(slowStore(release, Integer.MAX_VALUE), "crm", key,
+                "pod-a");
+
+        List<CompletableFuture<Boolean>> writes = writeLater(state, 10);
+
+        assertEquals(ClientState.MAX_WRITES_IN_FLIGHT, inFlight(writes));
+        assertAllEnd(release, writes);
+    }
+
+    @Test
+    void writeLaterShouldHaveNoMoreInFlightThanTheStoreTakes() {
+        CountDownLatch release = new CountDownLatch(1);
+        ClientState state = ClientState.over(slowStore(release, 2), "crm", key, "pod-a");
+
+        List<CompletableFuture<Boolean>> writes = writeLater(state, 10);
+
+        assertEquals(2, inFlight(writes));
+        assertAllEnd(release, writes);
+        // The writes that ended made room
+        assertTrue(state.writeLater("after", json("{}"), Duration.ofMinutes(1)).join());
+    }
+
+    @Test
+    void writeLaterShouldDropEveryWriteWhenTheStoreTakesNone() {
+        ClientState state = ClientState.over(slowStore(new CountDownLatch(0), 0), "crm", key,
+                "pod-a");
+
+        assertFalse(state.writeLater("k", json("{}"), Duration.ofMinutes(1)).join());
+        assertTrue(state.readFresh("k").isEmpty());
+    }
+
+    @Test
+    void writeLaterShouldShareTheLimitWhenAdaptersShareAStore() {
+        CountDownLatch release = new CountDownLatch(1);
+        ClientStateStore store = slowStore(release, 2);
+
+        List<CompletableFuture<Boolean>> writes = new ArrayList<>(
+                writeLater(ClientState.over(store, "crm", key, "pod-a"), 1));
+        writes.addAll(writeLater(ClientState.over(store, "billing", key, "pod-a"), 5));
+
+        assertEquals(2, inFlight(writes));
+        assertAllEnd(release, writes);
+    }
+
+    @Test
+    void writeLaterShouldNotShareTheLimitWhenStoresDiffer() {
+        CountDownLatch release = new CountDownLatch(1);
+        List<CompletableFuture<Boolean>> first = writeLater(
+                ClientState.over(slowStore(release, 2), "crm", key, "pod-a"), 5);
+
+        List<CompletableFuture<Boolean>> second = writeLater(
+                ClientState.over(slowStore(release, 3), "crm", key, "pod-a"), 5);
+
+        assertEquals(2, inFlight(first));
+        assertEquals(3, inFlight(second));
+        assertAllEnd(release, first);
+        assertAllEnd(release, second);
+    }
+
+    @Test
+    void writeLaterShouldTestAFailingStoreItselfWithNoReadPastTheLimit() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger reads =
+                new java.util.concurrent.atomic.AtomicInteger();
+        FailingStore store = new FailingStore() {
+            @Override
+            public Optional<ClientEntry> get(String namespace, String key) {
+                reads.incrementAndGet();
+                return super.get(namespace, key);
+            }
+        };
+        ClientState state = ClientState.over(store, "crm", key, "pod-a", Duration.ofMillis(50));
+        boolean failed = state.writeLater("k", json("{}"), Duration.ofMinutes(1)).join();
+        store.up = stores.clients();
+        Thread.sleep(60);
+
+        boolean kept = state.writeLater("k", json("{}"), Duration.ofMinutes(1)).join();
+
+        assertFalse(failed);
+        assertTrue(kept);
+        assertEquals(0, reads.get());
+    }
+
+    /** A store whose writes wait for {@code release}, and that takes so many in background. */
+    private ClientStateStore slowStore(CountDownLatch release, int backgroundWrites) {
         ClientStateStore memory = stores.clients();
-        ClientStateStore slow = new FailingStore() {
+        FailingStore slow = new FailingStore() {
             @Override
             public long put(String namespace, String key, byte[] value, Duration ttl) {
                 try {
@@ -321,25 +407,37 @@ class ClientStateTest {
                 }
                 return memory.put(namespace, key, value, ttl);
             }
+
+            @Override
+            public int backgroundWrites() {
+                return backgroundWrites;
+            }
         };
-        ClientState state = ClientState.over(slow, "crm", key, "pod-a");
-        java.util.List<java.util.concurrent.CompletableFuture<Boolean>> writes =
-                new java.util.ArrayList<>();
-        for (int i = 0; i < ClientState.MAX_WRITES_IN_FLIGHT; i++) {
-            writes.add(state.writeLater("k" + i, json("{}"), Duration.ofMinutes(1)));
-        }
-
-        boolean dropped = !state.writeLater("over", json("{}"), Duration.ofMinutes(1))
-                .get(5, java.util.concurrent.TimeUnit.SECONDS);
-        release.countDown();
-        // The limit is per process, and other tests may hold part of it: only the drop counts
-        for (java.util.concurrent.CompletableFuture<Boolean> write : writes) {
-            write.get(5, java.util.concurrent.TimeUnit.SECONDS);
-        }
-
-        assertTrue(dropped);
+        slow.up = memory;
+        return slow;
     }
 
+    private static List<CompletableFuture<Boolean>> writeLater(ClientState state, int count) {
+        List<CompletableFuture<Boolean>> writes = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            writes.add(state.writeLater("k" + i, json("{}"), Duration.ofMinutes(1)));
+        }
+        return writes;
+    }
+
+    private static long inFlight(List<CompletableFuture<Boolean>> writes) {
+        return writes.stream().filter(write -> !write.isDone()).count();
+    }
+
+    /** Lets the slow writes go, and waits for the end of each. */
+    private static void assertAllEnd(CountDownLatch release,
+            List<CompletableFuture<Boolean>> writes) {
+        release.countDown();
+        CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new))
+                .orTimeout(30, TimeUnit.SECONDS).join();
+    }
+
+    /** A store whose every operation fails, as a database that cannot be reached. */
     private static class FailingStore implements ClientStateStore {
 
         private final java.util.concurrent.atomic.AtomicInteger calls =

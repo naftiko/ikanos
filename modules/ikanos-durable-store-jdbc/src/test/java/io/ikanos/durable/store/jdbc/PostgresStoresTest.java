@@ -397,6 +397,17 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void backgroundWritesShouldBeHalfThePool() {
+        java.util.Map.of("1", 0, "2", 1, "3", 1, "4", 2, "", 5).forEach((poolSize, expected) -> {
+            Stores replica = new PostgresStoreProvider().open(java.util.Map.of("url", url,
+                    "poolSize", poolSize));
+            replicas.add(replica);
+
+            assertEquals(expected, replica.clients().backgroundWrites(), poolSize);
+        });
+    }
+
+    @Test
     void openShouldAcceptAPoolSizeOf200() {
         Stores replica = new PostgresStoreProvider().open(java.util.Map.of("url", url,
                 "poolSize", "200"));
