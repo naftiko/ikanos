@@ -44,6 +44,8 @@ import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
@@ -104,6 +106,15 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     private final String declaredIntrospectionEndpoint;
 
     private final Object initLock = new Object();
+    /**
+     * Held while the introspection endpoint is discovered. A request that finds it held gets a
+     * 503 at once instead of waiting: requests never queue one discovery each (#1444).
+     */
+    private final java.util.concurrent.locks.ReentrantLock introspectionDiscovery =
+            new java.util.concurrent.locks.ReentrantLock();
+
+    /** Longest metadata document read in introspection mode, in bytes. */
+    static final int MAX_METADATA_BYTES = 256 * 1024;
     private final Object jwkRefreshLock = new Object();
 
     public OAuth2AuthenticationRestlet(OAuth2AuthenticationSpec spec, Restlet next) {
@@ -164,10 +175,16 @@ public class OAuth2AuthenticationRestlet extends Restlet {
      * waits on, so it gets the introspection client's timeouts (#1444).
      */
     private Client newHttpClient() {
-        Client client = spec.usesIntrospection()
-                ? new Client(TokenIntrospection.boundedContext(),
-                        List.of(Protocol.HTTP, Protocol.HTTPS))
-                : new Client(Protocol.HTTP, Protocol.HTTPS);
+        Client client;
+        if (spec.usesIntrospection()) {
+            // The helper that can leave a redirect unfollowed, as the introspection client
+            IkanosHttpClientHelper.ensureRegistered();
+            client = new Client(TokenIntrospection.boundedContext(),
+                    List.of(Protocol.HTTP, Protocol.HTTPS),
+                    HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
+        } else {
+            client = new Client(Protocol.HTTP, Protocol.HTTPS);
+        }
         try {
             client.start();
         } catch (Exception e) {
@@ -209,6 +226,10 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     @Override
     public void handle(Request request, Response response) {
         String token = extractBearerToken(request);
+        if (token == null && request.getChallengeResponse() != null) {
+            // A credential of another scheme is not used, nor kept on the request (#1444)
+            request.setChallengeResponse(null);
+        }
         if (token == null) {
             if (!spec.requiresCredential()
                     && !OptionalCredentialRestlet.hasAuthorizationHeader(request)) {
@@ -313,9 +334,13 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     }
 
     String extractBearerToken(Request request) {
+        // Only a Bearer credential is a token: one of another scheme, such as a Basic password,
+        // is never parsed, nor sent to an introspection endpoint (#1444)
         if (request.getChallengeResponse() != null
                 && request.getChallengeResponse().getRawValue() != null) {
-            return request.getChallengeResponse().getRawValue();
+            ChallengeScheme scheme = request.getChallengeResponse().getScheme();
+            return scheme != null && "Bearer".equalsIgnoreCase(scheme.getTechnicalName())
+                    ? request.getChallengeResponse().getRawValue() : null;
         }
 
         String authorization = request.getHeaders().getFirstValue("Authorization", true);
@@ -419,9 +444,12 @@ public class OAuth2AuthenticationRestlet extends Restlet {
 
     private void addBearerChallenge(Response response, String params) {
         ChallengeRequest cr = new ChallengeRequest(BEARER_SCHEME);
-        if (params != null && !params.isEmpty()) {
-            cr.setRawValue(params);
-        }
+        // Never a bare scheme: Restlet drops a challenge with nothing after it, so a request
+        // without a Bearer token would get its 401 without WWW-Authenticate. A realm (RFC 6750
+        // section 3) names the resource instead
+        cr.setRawValue(params != null && !params.isEmpty() ? params
+                : "realm=\"" + escapeBearerChallengeParamValue(
+                        spec.getResource() != null ? spec.getResource() : "ikanos") + "\"");
         response.getChallengeRequests().add(cr);
     }
 
@@ -473,12 +501,12 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         if (initialized) {
             return;
         }
+        if (introspection != null) {
+            initializeIntrospection();
+            return;
+        }
         synchronized (initLock) {
             if (initialized) {
-                return;
-            }
-            if (introspection != null) {
-                initializeIntrospection();
                 return;
             }
             try {
@@ -494,33 +522,50 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     }
 
     /**
-     * Discovers the introspection endpoint, unless one is declared. Called with the init lock
-     * held. Until the metadata gives one, discovery is retried at most every
-     * {@value #INTROSPECTION_RETRY_AFTER_SECONDS} seconds, and requests get {@code 503} meanwhile.
+     * Discovers the introspection endpoint, unless one is declared. Until the metadata gives
+     * one, discovery is tried at most once every {@value #INTROSPECTION_RETRY_AFTER_SECONDS}
+     * seconds, counted from when the last attempt ended, and requests get {@code 503} meanwhile.
+     * A request that comes while a discovery runs gets its {@code 503} at once.
      */
     private void initializeIntrospection() {
         if (declaredIntrospectionEndpoint != null) {
             initialized = true;
             return;
         }
-        long now = System.currentTimeMillis();
-        if (lastIntrospectionDiscovery != 0L
-                && now - lastIntrospectionDiscovery < INTROSPECTION_RETRY_AFTER_SECONDS * 1000L) {
+        if (!introspectionDiscovery.tryLock()) {
             return;
         }
-        lastIntrospectionDiscovery = now;
         try {
-            discoverAsMetadata();
-        } catch (IOException e) {
-            Context.getCurrentLogger().log(Level.WARNING, "AS metadata discovery failed", e);
+            if (initialized) {
+                return;
+            }
+            long last = lastIntrospectionDiscovery;
+            if (last != 0L
+                    && currentTimeMillis() - last < INTROSPECTION_RETRY_AFTER_SECONDS * 1000L) {
+                return;
+            }
+            try {
+                discoverAsMetadata();
+            } catch (IOException e) {
+                Context.getCurrentLogger().log(Level.WARNING, "AS metadata discovery failed", e);
+            } finally {
+                lastIntrospectionDiscovery = currentTimeMillis();
+            }
+            if (discoveredIntrospectionEndpoint != null) {
+                initialized = true;
+            } else {
+                Context.getCurrentLogger().log(Level.WARNING,
+                        "No introspection_endpoint in the metadata of {0}",
+                        spec.getAuthorizationServerUri());
+            }
+        } finally {
+            introspectionDiscovery.unlock();
         }
-        if (discoveredIntrospectionEndpoint != null) {
-            initialized = true;
-        } else {
-            Context.getCurrentLogger().log(Level.WARNING,
-                    "No introspection_endpoint in the metadata of {0}",
-                    spec.getAuthorizationServerUri());
-        }
+    }
+
+    /** The time discovery attempts are counted with; overridden by tests. */
+    long currentTimeMillis() {
+        return System.currentTimeMillis();
     }
 
     /**
@@ -660,6 +705,9 @@ public class OAuth2AuthenticationRestlet extends Restlet {
      * overriding.
      */
     protected String fetchUri(String uri) throws IOException {
+        if (introspection != null) {
+            return fetchBounded(uri);
+        }
         try {
             Request req = new Request(Method.GET, new Reference(uri));
             Response resp = httpClient.handle(req);
@@ -675,6 +723,30 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         } catch (Exception e) {
             throw new IOException("Failed to fetch " + uri, e);
         }
+    }
+
+    /**
+     * In introspection mode, the metadata decides where the client secret goes: it is fetched
+     * without following a redirect, within the introspection deadline, and bounded in size.
+     */
+    private String fetchBounded(String uri) throws IOException {
+        Request req = new Request(Method.GET, new Reference(uri));
+        req.getAttributes().put(IkanosHttpClientHelper.NO_REDIRECTS, Boolean.TRUE);
+        BoundedExchange.Result result;
+        try {
+            result = BoundedExchange.exchange(httpClient, req, TokenIntrospection.DEADLINE_MS,
+                    MAX_METADATA_BYTES);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IOException("No whole answer from " + uri + " within "
+                    + TokenIntrospection.DEADLINE_MS / 1000 + " s", e);
+        }
+        if (!Status.SUCCESS_OK.equals(result.status()) || result.tooLarge()) {
+            Context.getCurrentLogger().log(Level.WARNING, "HTTP {0} from {1}{2}",
+                    new Object[] {result.status().getCode(), uri,
+                            result.tooLarge() ? " (too large)" : ""});
+            return null;
+        }
+        return result.body();
     }
 
     Client getHttpClient() {

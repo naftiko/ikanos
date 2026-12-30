@@ -42,8 +42,23 @@ public final class CallerRoot extends AbstractMap<String, Object> {
      *        returns, or {@code null}
      */
     public CallerRoot(Map<String, Object> content, Map<String, Object> validatedClaims) {
-        this.content = Map.copyOf(content);
-        this.validatedClaims = validatedClaims == null ? null : Map.copyOf(validatedClaims);
+        this.content = withoutNulls(content);
+        this.validatedClaims = validatedClaims == null ? null : withoutNulls(validatedClaims);
+    }
+
+    /**
+     * An unchangeable copy without the entries whose name or value is {@code null}: a claim set
+     * to {@code null}, as an introspection answer may give one it has no value for, is a claim
+     * the token does not carry, so access control still refuses a requirement on it (#1444).
+     */
+    private static Map<String, Object> withoutNulls(Map<String, Object> entries) {
+        Map<String, Object> copy = new java.util.LinkedHashMap<>();
+        entries.forEach((name, value) -> {
+            if (name != null && value != null) {
+                copy.put(name, value);
+            }
+        });
+        return java.util.Collections.unmodifiableMap(copy);
     }
 
     /**

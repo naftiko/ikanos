@@ -332,6 +332,30 @@ class ServerAdapterAuthenticationTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"P106751991168D,too long", "-PT1M,negative",
+            "one minute,not an ISO 8601 duration"})
+    void oauth2IntrospectionWithAnUnusableCacheTtlShouldBeRefusedAtStartup(String cacheTtl,
+            String reason) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
+            ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "https://auth.example.com"
+                            resource: "https://api.example.com"
+                            tokenValidation: "introspection"
+                            introspection:
+                              clientId: "ikanos-rs"
+                              clientSecret: "{{API_KEY}}"
+                              cacheTtl: "%s"
+                    """.formatted(cacheTtl));
+            adapter.buildServerChain(new Router());
+        });
+
+        assertTrue(e.getMessage().contains("cacheTtl"), e.getMessage());
+        assertTrue(e.getMessage().contains(reason), e.getMessage());
+    }
+
     @Test
     void oauth2IntrospectionWithBoundCredentialsShouldStart() throws Exception {
         ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """

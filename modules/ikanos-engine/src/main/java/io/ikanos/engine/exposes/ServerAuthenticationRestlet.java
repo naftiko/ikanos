@@ -28,8 +28,6 @@ import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 
-import java.time.Duration;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 
@@ -174,7 +172,8 @@ public class ServerAuthenticationRestlet extends Restlet {
      * <p>An oauth2 authentication that validates tokens by introspection (#1444) must declare an
      * {@code introspection} block whose {@code clientId}, {@code clientSecret} and, when declared,
      * {@code endpoint} are not blank, whose endpoint uses https, a loopback host or the
-     * authorization server's origin, and whose {@code cacheTtl} is an ISO 8601 duration.</p>
+     * authorization server's origin, and whose {@code cacheTtl} is an ISO 8601 duration, not
+     * negative and countable in milliseconds.</p>
      *
      * <p>A basic or digest password that is omitted stays an empty one, as decided in #699; a
      * declared one follows the same rule as the username.</p>
@@ -236,10 +235,11 @@ public class ServerAuthenticationRestlet extends Restlet {
             }
         }
         try {
-            Duration.parse(introspection.cacheTtlOrDefault());
-        } catch (DateTimeParseException e) {
+            TokenIntrospection.cacheTtlMillis(introspection.cacheTtlOrDefault());
+        } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("The oauth2 introspection cacheTtl of " + adapter
-                    + " is not an ISO 8601 duration, such as PT1M.", e);
+                    + " (" + introspection.cacheTtlOrDefault() + ") is " + e.getMessage() + ".",
+                    e);
         }
     }
 

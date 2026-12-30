@@ -50,6 +50,7 @@ class TokenIntrospectionTest {
     private final AtomicLong now = new AtomicLong(1_000_000_000_000L);
     private final AtomicInteger calls = new AtomicInteger();
     private final AtomicInteger status = new AtomicInteger(200);
+    private final AtomicInteger delayMs = new AtomicInteger();
     private final AtomicReference<String> answer = new AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicBoolean chunked =
             new java.util.concurrent.atomic.AtomicBoolean();
@@ -296,6 +297,252 @@ class TokenIntrospectionTest {
         }
     }
 
+    @Test
+    void introspectShouldBeUnavailableWhenASizedAnswerIsCutOff() throws Exception {
+        try (ScriptedServer cut = new ScriptedServer(out -> {
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: 200\r\n\r\n{\"active\":fal").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        })) {
+            assertInstanceOf(TokenIntrospection.Unavailable.class,
+                    bounded(cut.endpoint()));
+        }
+    }
+
+    @Test
+    void introspectShouldBeUnavailableWhenAChunkedAnswerIsCutOff() throws Exception {
+        try (ScriptedServer cut = new ScriptedServer(out -> {
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + "Transfer-Encoding: chunked\r\n\r\nc\r\n{\"active\":fal\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        })) {
+            assertInstanceOf(TokenIntrospection.Unavailable.class,
+                    bounded(cut.endpoint()));
+        }
+    }
+
+    @Test
+    void introspectShouldBeUnavailableWithinTheDeadlineWhenTheAnswerStalls() throws Exception {
+        try (ScriptedServer stalled = new ScriptedServer(out -> {
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: 40\r\n\r\n{\"act").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            Thread.sleep(60_000);
+        })) {
+            long started = System.nanoTime();
+            TokenIntrospection.Answer answer = bounded(stalled.endpoint());
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+            assertInstanceOf(TokenIntrospection.Unavailable.class, answer);
+            assertTrue(elapsedMs < 25_000, "waited " + elapsedMs + " ms");
+        }
+    }
+
+    @Test
+    void introspectShouldBeUnavailableWithinTheDeadlineWhenTheAnswerTrickles() throws Exception {
+        String body = "{\"active\":true,\"padding\":\"" + "x".repeat(60) + "\"}";
+        try (ScriptedServer trickle = new ScriptedServer(out -> {
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + body.length() + "\r\n\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            // One byte every 500 ms: the idle timeout never fires, only the deadline does
+            for (byte each : body.getBytes(StandardCharsets.UTF_8)) {
+                out.write(each);
+                out.flush();
+                Thread.sleep(500);
+            }
+        })) {
+            long started = System.nanoTime();
+            TokenIntrospection.Answer answer = bounded(trickle.endpoint());
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+            assertInstanceOf(TokenIntrospection.Unavailable.class, answer);
+            assertTrue(elapsedMs >= TokenIntrospection.DEADLINE_MS - 500
+                    && elapsedMs < 25_000, "waited " + elapsedMs + " ms");
+            // The abandoned connection is released, not left open to the server
+            assertTrue(trickle.awaitWriteFailure(15_000),
+                    "the connection was still open after the deadline");
+        }
+    }
+
+    @Test
+    void readShouldTreatNullMembersAsAbsent() throws Exception {
+        TokenIntrospection.Answer answer = TokenIntrospection.read("{\"active\":true,"
+                + "\"sub\":\"agent-42\",\"username\":null,\"client_id\":null,\"jti\":null,"
+                + "\"token_type\":null,\"exp\":null,\"nbf\":null,\"iat\":null,\"tenant\":null}");
+
+        TokenIntrospection.Active active = assertInstanceOf(TokenIntrospection.Active.class, answer);
+        assertEquals("agent-42", active.claims().getSubject());
+        assertFalse(active.claims().getClaims().containsKey("username"));
+        assertFalse(active.claims().getClaims().containsKey("exp"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "token_type,refresh_token", "token_type,Refresh_Token", "typ,Refresh",
+            "typ,Offline", "typ,ID", "token_use,refresh", "token_use,id",
+            "token_type,id_token", "token_type,urn:ietf:params:oauth:token-type:refresh_token",
+            "typ,urn:ietf:params:oauth:token-type:id_token"})
+    void readShouldRefuseAnAnswerAboutAnotherKindOfToken(String member, String value) {
+        TokenIntrospection.Answer answer = TokenIntrospection.read(
+                "{\"active\":true,\"" + member + "\":\"" + value + "\"}");
+
+        TokenIntrospection.Inactive inactive =
+                assertInstanceOf(TokenIntrospection.Inactive.class, answer);
+        assertEquals("Token is not an access token", inactive.reason());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "token_type,Bearer", "token_type,DPoP", "token_type,bearer", "typ,Bearer",
+            "typ,at+jwt", "typ,application/at+jwt", "token_use,access", "token_type,mac",
+            "token_type,something-else"})
+    void readShouldAcceptAnAnswerAboutAnAccessTokenOrAnUnknownKind(String member, String value) {
+        assertInstanceOf(TokenIntrospection.Active.class, TokenIntrospection.read(
+                "{\"active\":true,\"" + member + "\":\"" + value + "\"}"));
+    }
+
+    @Test
+    void concurrentRequestsForOneTokenShouldShareOneIntrospection() throws Exception {
+        answer.set("{\"active\":true}");
+        delayMs.set(500);
+        TokenIntrospection introspection = introspection("PT1M");
+
+        List<TokenIntrospection.Answer> answers = concurrently(20,
+                () -> introspection.introspect(endpoint, "busy-token"));
+
+        assertEquals(1, calls.get());
+        answers.forEach(each -> assertInstanceOf(TokenIntrospection.Active.class, each));
+    }
+
+    @Test
+    void aFailedSharedIntrospectionShouldNotBeKept() throws Exception {
+        answer.set("{\"active\":true}");
+        status.set(500);
+        delayMs.set(300);
+        TokenIntrospection introspection = introspection("PT1M");
+
+        List<TokenIntrospection.Answer> failed = concurrently(10,
+                () -> introspection.introspect(endpoint, "busy-token"));
+        failed.forEach(each -> assertInstanceOf(TokenIntrospection.Unavailable.class, each));
+        int afterFailure = calls.get();
+
+        status.set(200);
+        assertInstanceOf(TokenIntrospection.Active.class,
+                introspection.introspect(endpoint, "busy-token"));
+        assertEquals(afterFailure + 1, calls.get());
+    }
+
+    @Test
+    void cacheTtlMillisShouldRefuseADurationMillisecondsCannotCount() {
+        IllegalArgumentException tooLong = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> TokenIntrospection.cacheTtlMillis("P106751991168D"));
+        assertTrue(tooLong.getMessage().contains("too long"), tooLong.getMessage());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> TokenIntrospection.cacheTtlMillis("-PT1M"));
+        assertEquals(60_000L, TokenIntrospection.cacheTtlMillis("PT1M"));
+    }
+
+    /** Runs {@code work} on {@code count} threads at once, and returns what each returned. */
+    private static <T> List<T> concurrently(int count, java.util.concurrent.Callable<T> work)
+            throws Exception {
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        List<java.util.concurrent.Future<T>> futures = new java.util.ArrayList<>();
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < count; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return work.call();
+                }));
+            }
+            start.countDown();
+            List<T> results = new java.util.ArrayList<>();
+            for (java.util.concurrent.Future<T> future : futures) {
+                results.add(future.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            return results;
+        }
+    }
+
+    /** Asks {@code endpoint} about a token with the client the engine builds. */
+    private static TokenIntrospection.Answer bounded(String endpoint) throws Exception {
+        TokenIntrospection introspection = boundedIntrospection();
+        try {
+            return introspection.introspect(endpoint, "token");
+        } finally {
+            introspection.stop();
+        }
+    }
+
+    /** Answers each connection with a script written on the raw socket, then closes it. */
+    static final class ScriptedServer implements AutoCloseable {
+
+        interface Script {
+            void write(java.io.OutputStream out) throws Exception;
+        }
+
+        private final java.net.ServerSocket socket;
+        private final java.util.concurrent.CountDownLatch writeFailed =
+                new java.util.concurrent.CountDownLatch(1);
+
+        ScriptedServer(Script script) throws IOException {
+            socket = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+            Thread.ofVirtual().start(() -> {
+                while (!socket.isClosed()) {
+                    java.net.Socket connection;
+                    try {
+                        connection = socket.accept();
+                    } catch (IOException e) {
+                        return;
+                    }
+                    Thread.ofVirtual().start(() -> {
+                        try (connection) {
+                            readRequest(connection.getInputStream());
+                            script.write(connection.getOutputStream());
+                        } catch (IOException e) {
+                            writeFailed.countDown();
+                        } catch (Exception e) {
+                            // Interrupted when the test ends
+                        }
+                    });
+                }
+            });
+        }
+
+        /** Reads the request line, headers and a sized body. */
+        private static void readRequest(java.io.InputStream in) throws IOException {
+            StringBuilder head = new StringBuilder();
+            int c;
+            while ((c = in.read()) != -1) {
+                head.append((char) c);
+                if (head.length() >= 4 && head.substring(head.length() - 4).equals("\r\n\r\n")) {
+                    break;
+                }
+            }
+            java.util.regex.Matcher length = java.util.regex.Pattern
+                    .compile("(?i)content-length:\\s*(\\d+)").matcher(head);
+            if (length.find()) {
+                in.readNBytes(Integer.parseInt(length.group(1)));
+            }
+        }
+
+        /** Whether a write to a connection failed, as when the client closed it, in time. */
+        boolean awaitWriteFailure(long millis) throws InterruptedException {
+            return writeFailed.await(millis, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+
+        String endpoint() {
+            return "http://127.0.0.1:" + socket.getLocalPort() + "/introspect";
+        }
+
+        @Override
+        public void close() throws IOException {
+            socket.close();
+        }
+    }
+
     /** With the client the engine builds, its timeouts included. */
     private static TokenIntrospection boundedIntrospection() {
         OAuth2IntrospectionSpec spec = new OAuth2IntrospectionSpec();
@@ -362,6 +609,13 @@ class TokenIntrospectionTest {
 
     private void introspect(HttpExchange exchange) throws IOException {
         calls.incrementAndGet();
+        if (delayMs.get() > 0) {
+            try {
+                Thread.sleep(delayMs.get());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         authorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
         forms.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
         byte[] body = answer.get().getBytes(StandardCharsets.UTF_8);

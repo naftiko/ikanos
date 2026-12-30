@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -117,6 +118,79 @@ class TokenIntrospectionIntegrationTest {
 
         assertEquals(200, response.statusCode(), response.body());
         assertEquals(List.of("agent-42"), upstreamUsers);
+    }
+
+    @Test
+    void restOperationShouldRunWhenTheActiveAnswerHasNullMembers() throws Exception {
+        startCapability("PT1M");
+        answers.put("opaque-nulls", withNullMembers(
+                active("agent-42", "records.read", restResource())));
+
+        HttpResponse<String> response = rest("/records", "opaque-nulls");
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals(List.of("agent-42"), upstreamUsers);
+    }
+
+    @Test
+    void restOperationShouldStillRequireAScopeTheAnswerSetsToNull() throws Exception {
+        startCapability("PT1M");
+        answers.put("opaque-null-scope", active("agent-42", "records.read", restResource())
+                .replace("\"scope\":\"records.read\"", "\"scope\":null"));
+
+        HttpResponse<String> response = rest("/records", "opaque-null-scope");
+
+        assertEquals(403, response.statusCode(), response.body());
+        assertTrue(upstreamUsers.isEmpty());
+    }
+
+    @Test
+    void mcpToolsCallShouldRunWhenTheActiveAnswerHasNullMembers() throws Exception {
+        startCapability("PT1M");
+        answers.put("opaque-nulls", withNullMembers(
+                active("agent-7", "tools.read", mcpResource())));
+
+        HttpResponse<String> response = mcpToolsCall("opaque-nulls", "list-records");
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertFalse(response.body().contains("\"error\""), response.body());
+        assertEquals(List.of("agent-7"), upstreamUsers);
+    }
+
+    @Test
+    void restOperationShouldBeRefusedForARefreshToken() throws Exception {
+        startCapability("PT1M");
+        String answer = active("agent-42", "records.read", restResource());
+        answers.put("opaque-refresh", answer.replace("{\"active\":true,",
+                "{\"active\":true,\"token_type\":\"refresh_token\",\"typ\":\"Refresh\","));
+
+        HttpResponse<String> response = rest("/records", "opaque-refresh");
+
+        assertEquals(401, response.statusCode(), response.body());
+        assertTrue(response.headers().firstValue("WWW-Authenticate").orElse("")
+                .contains("error=\"invalid_token\""));
+        assertTrue(upstreamUsers.isEmpty());
+    }
+
+    @Test
+    void credentialOfAnotherSchemeShouldNeverReachTheAuthorizationServer() throws Exception {
+        startCapability("PT1M");
+        answers.put("opaque-reader", active("agent-42", "records.read", restResource()));
+
+        for (String authorization : List.of("DPoP opaque-reader", "Basic YWxpY2U6cHc=",
+                "Foo opaque-reader")) {
+            HttpResponse<String> response = client.send(HttpRequest.newBuilder(
+                    URI.create(restResource() + "/records"))
+                    .header("Authorization", authorization).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(401, response.statusCode(), authorization);
+            assertTrue(response.headers().allValues("WWW-Authenticate").stream()
+                    .anyMatch(value -> value.startsWith("Bearer")),
+                    authorization + " " + response.headers().map());
+        }
+
+        assertEquals(0, introspections.get());
+        assertTrue(upstreamUsers.isEmpty());
     }
 
     @Test
@@ -395,6 +469,29 @@ class TokenIntrospectionIntegrationTest {
                 .header("Mcp-Method", "tools/list")
                 .header("Authorization", "Bearer " + token)
                 .build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> mcpToolsCall(String token, String tool) throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{},"
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION
+                + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        return client.send(HttpRequest.newBuilder(URI.create(mcpResource()))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .header("Content-Type", "application/json")
+                .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .header("Mcp-Method", "tools/call")
+                .header("Mcp-Name", tool)
+                .header("Authorization", "Bearer " + token)
+                .build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** The same answer, with members an authorization server may set to null. */
+    private static String withNullMembers(String answer) {
+        return answer.replace("{\"active\":true,", "{\"active\":true,\"username\":null,"
+                + "\"client_id\":null,\"jti\":null,\"token_type\":null,\"nbf\":null,"
+                + "\"iat\":null,\"tenant\":null,");
     }
 
     private static void respond(HttpExchange exchange, int status, String json)

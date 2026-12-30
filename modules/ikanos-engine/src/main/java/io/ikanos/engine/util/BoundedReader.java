@@ -70,6 +70,54 @@ public final class BoundedReader extends FilterReader {
     }
 
     /**
+     * Reads a response entity whole, up to {@code maxBytes} bytes, and always releases it, telling
+     * a body that could not be read whole from one that is too long: an exposed {@code oauth2}
+     * introspection answers {@code 503} for the first and {@code 401} for the second (#1444).
+     * Unlike {@link #readEntity}, a body shorter than its {@code Content-Length} is a failure, not
+     * a shorter text.
+     *
+     * @param entity   the entity, may be {@code null}
+     * @param maxBytes the most bytes read
+     * @return the text read, decoded with the entity's character set or else UTF-8, or
+     *         {@code null} when there is no entity
+     * @throws TooLargeException when the body is longer than {@code maxBytes}
+     * @throws IOException       when it ends before its declared size, or reading it fails
+     */
+    public static String readEntityWhole(Representation entity, int maxBytes) throws IOException {
+        if (entity == null) {
+            return null;
+        }
+        try {
+            long declared = entity.getSize();
+            if (declared > maxBytes) {
+                throw new TooLargeException(maxBytes);
+            }
+            java.io.InputStream in = entity.getStream();
+            if (in == null) {
+                return null;
+            }
+            byte[] bytes;
+            try (in) {
+                // One byte past the cap tells a body of exactly maxBytes from a longer one
+                bytes = in.readNBytes(maxBytes + 1);
+            }
+            if (bytes.length > maxBytes) {
+                throw new TooLargeException(maxBytes);
+            }
+            if (declared >= 0 && bytes.length < declared) {
+                throw new IOException("Body ended after " + bytes.length + " of " + declared
+                        + " bytes");
+            }
+            java.nio.charset.Charset charset = entity.getCharacterSet() != null
+                    ? entity.getCharacterSet().toCharset()
+                    : java.nio.charset.StandardCharsets.UTF_8;
+            return new String(bytes, charset);
+        } finally {
+            entity.release();
+        }
+    }
+
+    /**
      * Reads {@code reader} whole, closing it.
      *
      * @param reader   the reader to drain

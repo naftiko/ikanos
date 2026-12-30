@@ -41,6 +41,32 @@ class CallerClaimsTest {
     }
 
     @Test
+    void ofShouldTreatANullClaimAsAbsent() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "agent-42");
+        claims.put("username", null);
+
+        Map<String, Object> root = CallerClaims.of(claims);
+
+        CallerRoot callerRoot = assertInstanceOf(CallerRoot.class, root);
+        assertEquals("agent-42", callerRoot.validatedClaims().get("sub"));
+        assertFalse(callerRoot.validatedClaims().containsKey("username"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> view = (Map<String, Object>) root.get("claims");
+        assertFalse(view.containsKey("username"));
+    }
+
+    @Test
+    void ofRequestShouldAcceptAJwtWithANullClaim() throws Exception {
+        Request request = new Request(Method.GET, "http://localhost/");
+        request.getAttributes().put(OAuth2AuthenticationRestlet.VALIDATED_CLAIMS_ATTRIBUTE,
+                JWTClaimsSet.parse("{\"sub\":\"agent-42\",\"tenant\":null}"));
+
+        CallerRoot callerRoot = assertInstanceOf(CallerRoot.class, CallerClaims.of(request));
+        assertFalse(callerRoot.validatedClaims().containsKey("tenant"));
+    }
+
+    @Test
     void ofShouldReturnNullWithoutAValidatedToken() {
         assertNull(CallerClaims.of(new Request(Method.GET, "http://localhost/records")));
     }

@@ -30,7 +30,6 @@ import java.util.logging.Logger;
 import org.restlet.Client;
 import org.restlet.Context;
 import org.restlet.Request;
-import org.restlet.Response;
 import org.restlet.data.ChallengeResponse;
 import org.restlet.data.ChallengeScheme;
 import org.restlet.data.CharacterSet;
@@ -43,7 +42,6 @@ import org.restlet.data.Status;
 import com.nimbusds.jwt.JWTClaimsSet;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
-import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.consumes.http.OAuth2IntrospectionSpec;
 
@@ -68,8 +66,28 @@ class TokenIntrospection {
     /** Tokens whose active answer is cached at most; a new token is not cached past it. */
     static final int MAX_CACHED_TOKENS = 10_000;
 
-    /** Longest introspection answer read, far above any real one; a longer one is unreadable. */
+    /** Longest introspection answer read, in bytes, far above any real one; a longer one is unreadable. */
     static final int MAX_ANSWER_CHARS = 64 * 1024;
+
+    /**
+     * How long an introspection may take, in milliseconds, from the connection to the last byte
+     * of the answer. Past it the request gets a 503, even while the answer still trickles in.
+     */
+    static final long DEADLINE_MS = 10_000L;
+
+    /**
+     * What an active answer's {@code typ}, {@code token_use} or {@code token_type} says when the
+     * token is not an access token (a refresh, offline or ID token), lower case. RFC 7662 lets the
+     * server look beyond the {@code access_token} hint, so it may answer for such a token.
+     */
+    static final java.util.Set<String> NOT_ACCESS_TOKEN_TYPES = java.util.Set.of(
+            "refresh", "refresh_token", "refresh-token",
+            "urn:ietf:params:oauth:token-type:refresh_token",
+            "offline", "offline_token",
+            "id", "id_token", "idtoken", "urn:ietf:params:oauth:token-type:id_token");
+
+    /** The members of an answer that may say what kind of token it is about. */
+    private static final List<String> TOKEN_TYPE_MEMBERS = List.of("typ", "token_use", "token_type");
 
     /**
      * How long the client waits for a connection to the introspection endpoint, in
@@ -114,6 +132,9 @@ class TokenIntrospection {
     private volatile Client client;
     private final LongSupplier clock;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    /** The introspection in flight for each token, by cache key, which requests for it share. */
+    private final Map<String, java.util.concurrent.CompletableFuture<Answer>> inFlight =
+            new ConcurrentHashMap<>();
     private final AtomicLong lastWarning = new AtomicLong(Long.MIN_VALUE);
 
     /**
@@ -135,7 +156,7 @@ class TokenIntrospection {
         Map<String, Object> values = bindings != null ? bindings : Map.of();
         this.clientId = Secrets.resolve(spec.getClientId(), values);
         this.clientSecret = Secrets.resolve(spec.getClientSecret(), values);
-        this.cacheTtlMillis = Duration.parse(spec.cacheTtlOrDefault()).toMillis();
+        this.cacheTtlMillis = cacheTtlMillis(spec.cacheTtlOrDefault());
         this.clients = clients;
         this.client = client;
         this.clock = clock;
@@ -170,7 +191,7 @@ class TokenIntrospection {
 
     /** Starts the client again after {@link #stop()}, when the adapter restarts. */
     synchronized void start() throws Exception {
-        if (client.isStopped()) {
+        if (client != null && client.isStopped()) {
             if (clients != null) {
                 client = clients.get();
             } else {
@@ -181,31 +202,100 @@ class TokenIntrospection {
 
     /** Stops the client, with its connections and threads, when the adapter stops. */
     synchronized void stop() throws Exception {
-        client.stop();
+        if (client != null) {
+            client.stop();
+        }
+    }
+
+    /**
+     * {@code cacheTtl} in milliseconds.
+     *
+     * @throws IllegalArgumentException when it is not an ISO 8601 duration, is negative, or is
+     *         too long to count in milliseconds
+     */
+    static long cacheTtlMillis(String cacheTtl) {
+        Duration duration;
+        try {
+            duration = Duration.parse(cacheTtl);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("not an ISO 8601 duration, such as PT1M", e);
+        }
+        if (duration.isNegative()) {
+            throw new IllegalArgumentException("negative");
+        }
+        try {
+            return duration.toMillis();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("too long, past what milliseconds can count", e);
+        }
     }
 
     /**
      * What the authorization server says about {@code token}, from the cache when an active answer
-     * about it is still fresh.
+     * about it is still fresh. Requests for a token not cached share one introspection: the first
+     * asks, the others wait for its answer, no longer than {@link #DEADLINE_MS}. A failed
+     * introspection is not cached, so the next request asks again.
      *
      * @param endpoint the introspection endpoint
      * @param token the access token the caller sent
      */
     Answer introspect(String endpoint, String token) {
         String key = cacheKey(token);
-        long now = clock.getAsLong();
-        Cached cached = cache.get(key);
+        Answer cached = cached(key);
         if (cached != null) {
-            if (cached.expiresAtMillis() > now) {
-                return new Active(cached.claims());
+            return cached;
+        }
+        java.util.concurrent.CompletableFuture<Answer> mine =
+                new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CompletableFuture<Answer> shared = inFlight.putIfAbsent(key, mine);
+        if (shared != null) {
+            return await(shared);
+        }
+        Answer answer = null;
+        try {
+            // An introspection that ended between the look-up and now may have cached the answer
+            answer = cached(key);
+            if (answer == null) {
+                long now = clock.getAsLong();
+                answer = ask(endpoint, token);
+                if (answer instanceof Active active) {
+                    store(key, active.claims(), now);
+                }
             }
-            cache.remove(key, cached);
+            return answer;
+        } finally {
+            // Removed first: a request that comes next finds the cached answer, or asks again
+            inFlight.remove(key, mine);
+            mine.complete(answer != null ? answer
+                    : new Unavailable("the introspection failed"));
         }
-        Answer answer = ask(endpoint, token);
-        if (answer instanceof Active active) {
-            store(key, active.claims(), now);
+    }
+
+    /** The cached answer about a token, or {@code null}. */
+    private Answer cached(String key) {
+        Cached cached = cache.get(key);
+        if (cached == null) {
+            return null;
         }
-        return answer;
+        if (cached.expiresAtMillis() > clock.getAsLong()) {
+            return new Active(cached.claims());
+        }
+        cache.remove(key, cached);
+        return null;
+    }
+
+    /** The answer of an introspection another request started, waited for within the deadline. */
+    private Answer await(java.util.concurrent.CompletableFuture<Answer> shared) {
+        try {
+            // The request that asks is bounded by the deadline too: the margin covers its end
+            return shared.get(DEADLINE_MS + 1_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return unavailable("interrupted while waiting for an introspection in flight");
+        } catch (java.util.concurrent.ExecutionException
+                | java.util.concurrent.TimeoutException e) {
+            return unavailable("the introspection in flight did not finish in time");
+        }
     }
 
     /** Sends the introspection request and reads its answer. */
@@ -223,22 +313,28 @@ class TokenIntrospection {
         request.getClientInfo().getAcceptedMediaTypes()
                 .add(new Preference<>(MediaType.APPLICATION_JSON));
 
-        String body;
+        BoundedExchange.Result result;
         try {
-            Response response = client.handle(request);
-            Status status = response.getStatus();
-            // Read, bounded, and released whatever the status, so the connection is not held
-            body = BoundedReader.readEntity(response.getEntity(), MAX_ANSWER_CHARS);
-            if (!Status.SUCCESS_OK.equals(status)) {
-                // The token may still be valid: the request is refused, never let through, and
-                // the client is not told to drop its token
-                return unavailable("the introspection endpoint answered HTTP " + status.getCode());
-            }
+            // Read whole, bounded in size and in time, and released whatever the status
+            result = BoundedExchange.exchange(client, request, DEADLINE_MS, MAX_ANSWER_CHARS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            return unavailable("the introspection endpoint did not answer within "
+                    + DEADLINE_MS / 1000 + " s");
         } catch (Exception e) {
-            return unavailable("the introspection endpoint could not be reached ("
+            // Unreachable, or an answer cut off or failing partway: the token may still be valid
+            return unavailable("the introspection endpoint could not be reached or read ("
                     + e.getClass().getSimpleName() + ")");
         }
-        return read(body);
+        if (!Status.SUCCESS_OK.equals(result.status())) {
+            // The token may still be valid: the request is refused, never let through, and
+            // the client is not told to drop its token
+            return unavailable("the introspection endpoint answered HTTP "
+                    + result.status().getCode());
+        }
+        if (result.tooLarge()) {
+            return new Inactive("Unreadable introspection answer");
+        }
+        return read(result.body());
     }
 
     /** Reads an introspection answer: active only when its {@code active} member is {@code true}. */
@@ -249,13 +345,37 @@ class TokenIntrospection {
         JWTClaimsSet claims;
         Boolean active;
         try {
-            claims = JWTClaimsSet.parse(body);
+            Map<String, Object> members =
+                    new java.util.LinkedHashMap<>(com.nimbusds.jose.util.JSONObjectUtils.parse(body));
+            // RFC 7662 members are optional, and a server may write one it has no value for as
+            // null: that is a member it does not give, never a reason to fail the request
+            members.values().removeIf(java.util.Objects::isNull);
+            claims = JWTClaimsSet.parse(members);
             active = claims.getBooleanClaim("active");
         } catch (ParseException e) {
             return new Inactive("Unreadable introspection answer");
         }
-        return Boolean.TRUE.equals(active) ? new Active(claims)
-                : new Inactive("Token is not active");
+        if (!Boolean.TRUE.equals(active)) {
+            return new Inactive("Token is not active");
+        }
+        return isAccessToken(claims) ? new Active(claims)
+                : new Inactive("Token is not an access token");
+    }
+
+    /**
+     * Whether an active answer is about an access token: {@code false} when its {@code typ},
+     * {@code token_use} or {@code token_type} names a refresh, offline or ID token, in any case.
+     * An answer that says nothing about it, or names another type (such as {@code Bearer},
+     * {@code DPoP} or {@code at+jwt}), is taken as one: then only the audience check tells.
+     */
+    static boolean isAccessToken(JWTClaimsSet claims) {
+        for (String member : TOKEN_TYPE_MEMBERS) {
+            if (claims.getClaim(member) instanceof String value
+                    && NOT_ACCESS_TOKEN_TYPES.contains(value.trim().toLowerCase(java.util.Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Caches an active answer for the TTL, never past the token's {@code exp}. */
