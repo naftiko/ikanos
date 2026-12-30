@@ -1,0 +1,127 @@
+# A consumed MCP server reached through the enterprise's identity provider — `grant: jwtBearer`
+# (MCP Enterprise-Managed Authorization).
+#
+# The organization decides at its identity provider who may use which MCP server. A user signs in
+# there once, beforehand:
+#
+#   ikanos auth login capability-enterprise-authorization.yml --namespace crm
+#
+# and the command keeps the login under the binds key that `login` names, in
+# ./shared/oauth2-logins.yaml. That file holds secrets: keep it out of the repository. The
+# capability then exchanges that identity for a grant to the MCP server, and the grant for an
+# access token at the server's own authorization server. Nobody signs in there. Every caller of
+# this capability uses that one identity.
+#
+# - `identityProvider` is the client registered with the identity provider, which must know the
+#   redirect address http://127.0.0.1:8971/callback. `clientId` and `clientSecret` beside it are
+#   those of the client registered with the MCP server's authorization server, `issuer`.
+# - `lazy: true`: `search-help` is open to everyone, so nothing is sent for it. The first tool that
+#   answers 401 makes the capability get its token.
+# - `scopes` of `update-contact`: requested when that tool is first called, not before.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "CRM through the enterprise identity provider — example"
+  description: "Search the help and update contacts on a remote MCP server the organization controls."
+
+capability:
+  binds:
+    - namespace: "logins"
+      description: "What `ikanos auth login` obtained."
+      location: "file:///./shared/oauth2-logins.yaml"
+      keys:
+        ACME_LOGIN: "acme-login"
+    - namespace: "secrets"
+      description: "One client at each server, and the key that seals the durability store."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        ACME_CLIENT_SECRET: "acme-client-secret"
+        CRM_CLIENT_SECRET: "crm-client-secret"
+        SEALING_KEY: "sealing-key"
+  consumes:
+    - type: "mcp"
+      namespace: "crm"
+      description: "The CRM vendor's remote MCP server."
+      endpoint: "https://mcp.crm.example/mcp"
+      authentication:
+        type: "oauth2"
+        grant: "jwtBearer"
+        lazy: true
+        issuer: "https://auth.crm.example"
+        clientId: "acme-ikanos"
+        clientSecret: "{{secrets.CRM_CLIENT_SECRET}}"
+        scopes: ["contacts.read"]
+        login: "{{logins.ACME_LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "ikanos"
+          clientSecret: "{{secrets.ACME_CLIENT_SECRET}}"
+          scopes: ["offline_access"]
+      tools:
+        search-help:
+          description: "Search the public help."
+          hints:
+            readOnly: true
+            idempotent: true
+          inputParameters:
+            query:
+              required: true
+              description: "Words to look for."
+        update-contact:
+          description: "Update the phone number of a contact."
+          scopes: ["contacts.write"]
+          hints:
+            readOnly: false
+            idempotent: true
+          inputParameters:
+            contact-id:
+              required: true
+              description: "Contact identifier."
+            phone:
+              required: true
+              description: "New phone number."
+  exposes:
+    - type: "mcp"
+      address: "localhost"
+      port: 3001
+      namespace: "crm-desk"
+      description: "The CRM tasks of the support desk."
+      tools:
+        search-help:
+          description: "Search the CRM vendor's public help for an answer to a how-to question."
+          hints:
+            readOnly: true
+            idempotent: true
+          inputParameters:
+            query:
+              required: true
+              description: "Words to look for."
+          call: "crm.search-help"
+          with:
+            query: "crm-desk.query"
+        update-contact:
+          description: "Change the phone number the CRM keeps for one contact."
+          hints:
+            readOnly: false
+            destructive: false
+            idempotent: true
+          inputParameters:
+            contact-id:
+              required: true
+              description: "Contact identifier."
+            phone:
+              required: true
+              description: "New phone number, with its country code."
+          call: "crm.update-contact"
+          with:
+            contact-id: "crm-desk.contact-id"
+            phone: "crm-desk.phone"
+    - type: "control"
+      address: "localhost"
+      port: 9090
+      durability:
+        mode: "local"
+        sealingKey: "{{secrets.SEALING_KEY}}"
+        store:
+          type: "h2"
+          path: "./data/crm-desk"

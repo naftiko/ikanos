@@ -160,7 +160,7 @@ class ScopeStepUpTest {
     private static OAuth2Login login() {
         return new OAuth2Login("https://idp.example.com", OAuth2Login.Registration.DECLARED, "crm",
                 null, null, "clientSecretBasic", List.of(), null, null, List.of("read"),
-                "r3fresh", null, null, List.of("read", "asked"));
+                "r3fresh", null, null, List.of("read", "asked"), null, null);
     }
 
     private static String text(LogCapture logs) {

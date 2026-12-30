@@ -53,6 +53,12 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
     /** {@code grant: authorizationCode}: a user signs in once, with {@code ikanos auth login}. */
     public static final String GRANT_AUTHORIZATION_CODE = "authorizationCode";
 
+    /**
+     * {@code grant: jwtBearer} (#1611): the identity of a user signed in at an enterprise identity
+     * provider, exchanged there for a grant the MCP authorization server takes (RFC 7523).
+     */
+    public static final String GRANT_JWT_BEARER = "jwtBearer";
+
     /** {@code registration: dynamic}, the default. */
     public static final String REGISTRATION_DYNAMIC = "dynamic";
 
@@ -102,12 +108,17 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
     private final AtomicReference<Integer> refreshBeforeExpiry = new AtomicReference<>();
     private final AtomicReference<String> propagation = new AtomicReference<>();
     private final AtomicReference<Boolean> lazy = new AtomicReference<>();
+    private final AtomicReference<ConsumedIdentityProviderSpec> identityProvider =
+            new AtomicReference<>();
 
     public ConsumedOAuth2AuthenticationSpec() {
         super(TYPE);
     }
 
-    /** @return {@code clientCredentials}, {@code refreshToken} or {@code authorizationCode} */
+    /**
+     * @return {@code clientCredentials}, {@code refreshToken}, {@code authorizationCode} or
+     *         {@code jwtBearer}
+     */
     public String getGrant() {
         return grant.get();
     }
@@ -119,6 +130,34 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
     /** @return whether a user signs in for this adapter ({@code grant: authorizationCode}) */
     public boolean usesLogin() {
         return GRANT_AUTHORIZATION_CODE.equals(grant.get());
+    }
+
+    /** @return whether the token is traded for a user's identity ({@code grant: jwtBearer}) */
+    public boolean exchangesIdentity() {
+        return GRANT_JWT_BEARER.equals(grant.get());
+    }
+
+    /**
+     * What {@code ikanos auth login} signs a user in with: this authentication with
+     * {@code grant: authorizationCode}, its identity provider's with {@code jwtBearer}, else
+     * {@code null}. Its {@code login} is this one's.
+     */
+    public ConsumedOAuth2AuthenticationSpec signInSpec() {
+        if (exchangesIdentity()) {
+            ConsumedIdentityProviderSpec provider = identityProvider.get();
+            return provider == null ? null : provider.signIn(login.get());
+        }
+        return usesLogin() ? this : null;
+    }
+
+    /** @return the identity provider of {@code grant: jwtBearer}, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ConsumedIdentityProviderSpec getIdentityProvider() {
+        return identityProvider.get();
+    }
+
+    public void setIdentityProvider(ConsumedIdentityProviderSpec identityProvider) {
+        this.identityProvider.set(identityProvider);
     }
 
     /**

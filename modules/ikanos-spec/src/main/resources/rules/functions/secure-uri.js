@@ -51,6 +51,12 @@ export default function secureUri(document, options) {
           verify(authentication.authorizationEndpoint,
             [...at, "authentication", "authorizationEndpoint"],
             "A consumed oauth2 'authorizationEndpoint'", results);
+          const provider = authentication.identityProvider;
+          if (provider && typeof provider === "object") {
+            ["issuer", "tokenEndpoint", "authorizationEndpoint"].forEach((field) =>
+              verify(provider[field], [...at, "authentication", "identityProvider", field],
+                "A consumed oauth2 'identityProvider." + field + "'", results));
+          }
         }
       }
     });

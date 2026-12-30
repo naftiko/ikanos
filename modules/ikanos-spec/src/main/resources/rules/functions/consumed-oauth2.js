@@ -28,6 +28,9 @@
  *   consumed MCP adapter may leave them out, and may then leave out the `clientId` too, which
  *   `clientMetadataUrl` and `registration` are for. A `clientId` belongs to one `issuer`, and a
  *   `clientSecret`, `privateKey` or `clientAuthentication` to a declared `clientId`.
+ * - `identity-provider`: `grant: jwtBearer` (#1611) is for a consumed MCP adapter and needs `issuer`,
+ *   `login` and `identityProvider`, another server than the `issuer`, whose client follows the
+ *   `client-authentication` rules; `identityProvider` goes with this grant only.
  * - `tool-scopes`: the `scopes` of a consumed MCP tool (#1611) are requested with an `oauth2`
  *   `authentication`, and never with `grant: refreshToken`, which cannot ask for more.
  * - `lazy`: `lazy: true` (#1611) is for the adapters whose API answers `401` over HTTP: not gRPC,
@@ -61,7 +64,13 @@ const RESERVED_AUTHORIZATION_PARAMETERS = [
   "code_challenge", "code_challenge_method", "request", "request_uri",
 ];
 
-/** The fields only `grant: authorizationCode` takes. */
+/** The fields of `identityProvider` that render from the bindings. */
+const PROVIDER_FIELDS = [
+  "issuer", "authorizationEndpoint", "tokenEndpoint", "clientId", "clientSecret", "privateKey",
+  "keyId", "assertionAudience",
+];
+
+/** The fields only `grant: authorizationCode` takes, but `login`, which `jwtBearer` takes too. */
 const LOGIN_FIELDS = [
   "login", "authorizationEndpoint", "clientMetadataUrl", "registration",
   "authorizationRequestParameters",
@@ -113,6 +122,8 @@ function checkAdapter(entry, authentication, path, check, bindings) {
       return checkTokenEndpoint(adapterType, authentication, path);
     case "login":
       return checkLogin(adapterType, authentication, path);
+    case "identity-provider":
+      return checkIdentityProvider(adapterType, authentication, path);
     case "lazy":
       return authentication.lazy === true && (adapterType === "grpc" || adapterType === "graphql")
         ? [{
@@ -173,9 +184,9 @@ function checkClientAuthentication(authentication, path) {
         + "'privateKeyJwt'.", "clientSecret");
     }
   } else if (method === "none") {
-    if (authentication.grant !== "refreshToken" && authentication.grant !== "authorizationCode") {
-      fail("'clientAuthentication: none' is for a public client using the 'refreshToken' or "
-        + "'authorizationCode' grant.", "clientAuthentication");
+    if (!["refreshToken", "authorizationCode", "jwtBearer"].includes(authentication.grant)) {
+      fail("'clientAuthentication: none' is for a public client using the 'refreshToken', "
+        + "'authorizationCode' or 'jwtBearer' grant.", "clientAuthentication");
     }
     if (secret || key) {
       fail("'clientAuthentication: none' sends only the 'clientId': remove 'clientSecret' and "
@@ -201,7 +212,8 @@ function checkReservedParameters(adapterType, authentication, path) {
   const resource = adapterType === "mcp" ? ["resource"] : [];
   return [
     ...reservedIn(authentication, "tokenRequestParameters", "the engine", path,
-      [...RESERVED_PARAMETERS, ...(login ? RESERVED_CODE_PARAMETERS : []), ...resource]),
+      [...RESERVED_PARAMETERS, ...(login ? RESERVED_CODE_PARAMETERS : []),
+        ...(authentication.grant === "jwtBearer" ? ["assertion"] : []), ...resource]),
     ...reservedIn(authentication, "authorizationRequestParameters", "'ikanos auth login'", path,
       [...RESERVED_AUTHORIZATION_PARAMETERS, ...resource]),
   ];
@@ -226,7 +238,8 @@ function checkLogin(adapterType, authentication, path) {
     path: field ? [...path, field] : path,
   });
   if (authentication.grant !== "authorizationCode") {
-    LOGIN_FIELDS.filter((field) => has(authentication, field)).forEach((field) =>
+    LOGIN_FIELDS.filter((field) => has(authentication, field)
+      && !(field === "login" && authentication.grant === "jwtBearer")).forEach((field) =>
       fail("'" + field + "' goes with 'grant: authorizationCode'.", field));
     return results;
   }
@@ -265,6 +278,37 @@ function checkLogin(adapterType, authentication, path) {
         + "login' keeps the credentials of a client it registers in 'login'.", field));
   }
   return results;
+}
+
+function checkIdentityProvider(adapterType, authentication, path) {
+  const results = [];
+  const fail = (message, field) => results.push({
+    message,
+    path: field ? [...path, field] : path,
+  });
+  const provider = authentication.identityProvider;
+  if (authentication.grant !== "jwtBearer") {
+    if (has(authentication, "identityProvider")) {
+      fail("'identityProvider' goes with 'grant: jwtBearer'.", "identityProvider");
+    }
+    return results;
+  }
+  if (adapterType !== "mcp") {
+    fail("'grant: jwtBearer' is for a consumed MCP adapter.", "grant");
+    return results;
+  }
+  ["issuer", "login", "identityProvider"].filter((field) => !has(authentication, field))
+    .forEach((field) => fail("'grant: jwtBearer' needs '" + field + "'."));
+  if (!provider || typeof provider !== "object") {
+    return results;
+  }
+  if (has(provider, "issuer") && provider.issuer === authentication.issuer) {
+    fail("The 'issuer' of 'identityProvider' is the MCP authorization server's: with one server "
+      + "for both, use 'grant: authorizationCode'.", "identityProvider");
+  }
+  const at = [...path, "identityProvider"];
+  return [...results, ...checkClientAuthentication(
+    { ...provider, grant: "authorizationCode" }, at)];
 }
 
 function checkTokenEndpoint(adapterType, authentication, path) {
@@ -344,7 +388,8 @@ function checkLoopbackDiscovery(adapterType, entry, authentication, path) {
       });
     }
   } else if (typeof issuer === "string" && /^http:\/\//i.test(issuer)
-      && !(authentication.grant === "authorizationCode" && has(authentication, "tokenEndpoint"))) {
+      && !(["authorizationCode", "jwtBearer"].includes(authentication.grant)
+        && has(authentication, "tokenEndpoint"))) {
     results.push({
       message: "An 'http://' 'issuer' needs 'allowLoopbackHttpDiscovery: true': discovery follows "
         + "https:// only otherwise.",
@@ -385,6 +430,10 @@ function checkBindsReference(authentication, path, bindings) {
       Object.keys(parameters).forEach((name) => check(parameters[name], field + "." + name));
     }
   });
+  const provider = authentication.identityProvider;
+  if (provider && typeof provider === "object") {
+    PROVIDER_FIELDS.forEach((field) => check(provider[field], "identityProvider." + field));
+  }
   return results;
 }
 

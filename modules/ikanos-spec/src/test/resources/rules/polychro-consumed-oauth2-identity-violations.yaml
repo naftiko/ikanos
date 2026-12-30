@@ -1,0 +1,278 @@
+# Polychro fixture (#1611) — MUST FIRE:
+#   - ikanos-consumed-oauth2-identity-provider once per adapter of the first group (8)
+#   - ikanos-consumed-oauth2-token-endpoint-https once, on `idp-plain-http`
+#   - ikanos-consumed-oauth2-binds-reference once, on `idp-unbound-secret`
+#   - ikanos-consumed-oauth2-reserved-parameters once, on `reserved-assertion`
+#   - ikanos-consumed-mcp-tool-scopes on `scopes-without-oauth2` and `scopes-refresh-token`
+#   - ikanos-consumed-oauth2-lazy on `lazy-graphql`
+ikanos: "1.0.0-beta12"
+info:
+  title: "Consumed oauth2 identity provider, tool scopes and lazy rules — violations"
+  description: "Fixture that violates each rule of grant: jwtBearer, tool scopes and lazy."
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "The credentials of this capability."
+      location: "file:///./secrets.yaml"
+      keys:
+        LOGIN: "login"
+        CLIENT_SECRET: "client-secret"
+  consumes:
+    - type: mcp
+      namespace: provider-other-grant
+      description: "identityProvider with clientCredentials."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: http
+      namespace: jwt-bearer-on-http
+      description: "jwtBearer is for MCP."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+        tokenEndpoint: "https://idp.example.com/token"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: mcp
+      namespace: no-login
+      description: "jwtBearer without a login."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: no-provider
+      description: "jwtBearer without an identityProvider."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: no-issuer
+      description: "jwtBearer without the issuer of the MCP server."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+        tokenEndpoint: "https://idp.example.com/token"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: one-server
+      description: "The identity provider is the MCP authorization server."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://idp.example.com"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: provider-secret-post-without-secret
+      description: "A client method without its credential."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientAuthentication: clientSecretPost
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: provider-none-with-secret
+      description: "A public client with a secret."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+          clientAuthentication: none
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: idp-plain-http
+      description: "An identity provider over plain HTTP."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+          tokenEndpoint: "http://acme.idp.example/token"
+          authorizationEndpoint: "https://acme.idp.example/authorize"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: idp-unbound-secret
+      description: "A secret no binding gives."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{NOWHERE}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: reserved-assertion
+      description: "A parameter the engine sends itself."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "acme-client"
+          clientSecret: "{{CLIENT_SECRET}}"
+        tokenRequestParameters:
+          assertion: x
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: scopes-without-oauth2
+      description: "Tool scopes with nothing to request them."
+      endpoint: "https://mcp.example.com/mcp"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+          scopes: [ items.read ]
+    - type: mcp
+      namespace: scopes-refresh-token
+      description: "Tool scopes with a user-granted token."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: refreshToken
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        refreshToken: "{{LOGIN}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+          scopes: [ items.read ]
+    - type: graphql
+      namespace: lazy-graphql
+      description: "lazy where nothing answers 401."
+      endpoint: "https://graphql.example.com/graphql"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        lazy: true
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+      operations:
+        get-item:
+          document: "query { item { id } }"
+  exposes:
+    - type: mcp
+      namespace: assistant
+      port: 3001
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+          call: no-login.get-item

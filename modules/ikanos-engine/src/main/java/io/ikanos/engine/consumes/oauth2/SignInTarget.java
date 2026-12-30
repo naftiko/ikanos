@@ -24,11 +24,23 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
  * @param server   the authorization server
  * @param resource the RFC 8707 resource the token is for, or {@code null} to send none
  * @param scopes   the scopes to request when the adapter declares none; may be empty
+ * @param identity whether the sign-in is for an ID token, at an identity provider (#1611)
  */
-public record SignInTarget(AuthorizationServer server, String resource, List<String> scopes) {
+public record SignInTarget(AuthorizationServer server, String resource, List<String> scopes,
+        boolean identity) {
 
     public SignInTarget {
         scopes = List.copyOf(scopes);
+    }
+
+    /** A sign-in for an access token. */
+    public SignInTarget(AuthorizationServer server, String resource, List<String> scopes) {
+        this(server, resource, scopes, false);
+    }
+
+    /** A sign-in at the identity provider {@code server}, for an ID token. */
+    public static SignInTarget identity(AuthorizationServer server) {
+        return new SignInTarget(server, null, List.of(), true);
     }
 
     /**

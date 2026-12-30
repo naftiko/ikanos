@@ -19,6 +19,7 @@ import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedIdentityProviderSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 import java.util.LinkedHashMap;
@@ -88,6 +89,20 @@ public final class ConsumedCredentials {
                     oauth2.getAuthorizationEndpoint());
             putIfSet(credentials, where + " client metadata URL", oauth2.getClientMetadataUrl());
             putIfSet(credentials, where + " login", oauth2.getLogin());
+            if (oauth2.getIdentityProvider() != null) {
+                ConsumedIdentityProviderSpec provider = oauth2.getIdentityProvider();
+                String at = where + " identity provider";
+                putIfSet(credentials, at + " issuer", provider.getIssuer());
+                putIfSet(credentials, at + " authorization endpoint",
+                        provider.getAuthorizationEndpoint());
+                putIfSet(credentials, at + " token endpoint", provider.getTokenEndpoint());
+                putIfSet(credentials, at + " client ID", provider.getClientId());
+                putIfSet(credentials, at + " client secret", provider.getClientSecret());
+                putIfSet(credentials, at + " private key", provider.getPrivateKey());
+                putIfSet(credentials, at + " key ID", provider.getKeyId());
+                putIfSet(credentials, at + " assertion audience",
+                        provider.getAssertionAudience());
+            }
             if (oauth2.getAuthorizationRequestParameters() != null) {
                 oauth2.getAuthorizationRequestParameters().forEach((name, value) -> putIfSet(
                         credentials, where + " authorization request parameter '" + name + "'",

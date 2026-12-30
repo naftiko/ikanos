@@ -34,6 +34,7 @@ import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import io.modelcontextprotocol.modern.client.McpAsyncClient;
@@ -111,6 +112,10 @@ public final class RestletUpstreamTransport {
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final java.util.logging.Logger LOGGER =
             java.util.logging.Logger.getLogger(RestletUpstreamTransport.class.getName());
+
+    /** The MCP Enterprise-Managed Authorization extension ({@code grant: jwtBearer}, #1611). */
+    static final String ENTERPRISE_EXTENSION =
+            "io.modelcontextprotocol/enterprise-managed-authorization";
 
     /** The largest message either way: the engine's 10 MiB cap, as the default transport's. */
     static final int MAX_MESSAGE_BYTES =
@@ -859,7 +864,8 @@ public final class RestletUpstreamTransport {
      * no setting for either: the client information ({@value #META_CLIENT_INFO}, {@code ikanos}
      * and the engine version) on every request, and, on a request that carries a credential
      * obtained with the {@code client_credentials} grant, the OAuth Client Credentials extension
-     * (#1294) in {@code _meta["io.modelcontextprotocol/clientCapabilities"]}. A request without a
+     * (#1294), or with {@code jwtBearer} the Enterprise-Managed Authorization one (#1611), in
+     * {@code _meta["io.modelcontextprotocol/clientCapabilities"]}. A request without a
      * JSON-RPC {@code _meta}, such as a token request or a legacy request, is left as it is.
      *
      * @param request the request about to be sent
@@ -877,9 +883,14 @@ public final class RestletUpstreamTransport {
                 meta.putObject(META_CLIENT_INFO).put("name", CLIENT_NAME)
                         .put("version", VersionHelper.getEngineVersion());
             }
-            if (withCredential && McpClientCredentialsExtension.declaredBy(authentication)) {
+            String extension = !withCredential ? null
+                    : McpClientCredentialsExtension.declaredBy(authentication)
+                            ? McpClientCredentialsExtension.EXTENSION_ID
+                            : authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                                    && oauth2.exchangesIdentity() ? ENTERPRISE_EXTENSION : null;
+            if (extension != null) {
                 meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
-                        .putObject(McpClientCredentialsExtension.EXTENSION_ID);
+                        .putObject(extension);
             }
             request.setEntity(new org.restlet.representation.StringRepresentation(
                     JSON.writeValueAsString(message), request.getEntity().getMediaType()));

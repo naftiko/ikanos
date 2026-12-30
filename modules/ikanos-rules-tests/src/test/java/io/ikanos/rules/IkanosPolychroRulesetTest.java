@@ -1705,6 +1705,26 @@ public class IkanosPolychroRulesetTest {
         assertFalse(result.output().contains("ikanos-consumed-oauth2-login"), result.output());
     }
 
+    @Test
+    public void consumedOAuth2IdentityToolScopesAndLazyRulesShouldFireOnEachMisuse() {
+        String fixture = "rules/polychro-consumed-oauth2-identity-violations.yaml";
+        assertEquals(8, countFindings(fixture, "ikanos-consumed-oauth2-identity-provider"));
+        assertEquals(1, countFindings(fixture, "ikanos-consumed-oauth2-token-endpoint-https"));
+        assertEquals(1, countFindings(fixture, "ikanos-consumed-oauth2-binds-reference"));
+        assertEquals(1, countFindings(fixture, "ikanos-consumed-oauth2-reserved-parameters"));
+        assertEquals(2, countFindings(fixture, "ikanos-consumed-mcp-tool-scopes"));
+        assertEquals(1, countFindings(fixture, "ikanos-consumed-oauth2-lazy"));
+    }
+
+    @Test
+    public void consumedOAuth2IdentityToolScopesAndLazyRulesShouldNotFireOnCompliantAdapters() {
+        String output = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
+            "info").output();
+        assertFalse(output.contains("ikanos-consumed-oauth2-identity-provider"), output);
+        assertFalse(output.contains("ikanos-consumed-mcp-tool-scopes"), output);
+        assertFalse(output.contains("ikanos-consumed-oauth2-lazy"), output);
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Cache hint rules (#1022)
     // ────────────────────────────────────────────────────────────────

@@ -65,7 +65,8 @@ import picocli.CommandLine.Parameters;
 import tools.jackson.core.JacksonException;
 
 /**
- * Signs a user in for a consumed adapter with {@code grant: authorizationCode} (#1336), and keeps
+ * Signs a user in for a consumed adapter with {@code grant: authorizationCode} (#1336), or at the
+ * identity provider of {@code grant: jwtBearer} (#1611), and keeps
  * what the engine then needs to run without one: the client and the refresh token, bound to the
  * authorization server they come from, in the bind the adapter's {@code login} names. Never prints
  * a token or a secret.
@@ -73,7 +74,7 @@ import tools.jackson.core.JacksonException;
 @Command(
     name = "login",
     mixinStandardHelpOptions = true,
-    description = {"Sign a user in for a consumed adapter with grant: authorizationCode",
+    description = {"Sign a user in for a consumed adapter with grant: authorizationCode or jwtBearer",
         "Opens the authorization server in a browser, or shows its address to open elsewhere, "
             + "then keeps the login in the file the adapter's login bind reads."}
 )
@@ -94,7 +95,7 @@ public class AuthLoginCommand implements Callable<Integer> {
 
     @Option(names = {"-n", "--namespace"}, paramLabel = "<namespace>",
         description = "The consumed adapter to sign in for. Needed when several have grant: "
-            + "authorizationCode.")
+            + "authorizationCode or jwtBearer.")
     private String namespace;
 
     @Option(names = "--redirect-uri", paramLabel = "<uri>", defaultValue = DEFAULT_REDIRECT_URI,
@@ -190,13 +191,15 @@ public class AuthLoginCommand implements Callable<Integer> {
         IkanosSpec spec = load(Path.of(filePath));
         ClientSpec adapter = adapter(spec);
         String name = adapter.getNamespace();
-        ConsumedOAuth2AuthenticationSpec oauth2 =
+        ConsumedOAuth2AuthenticationSpec declared =
                 (ConsumedOAuth2AuthenticationSpec) ConsumedAuthentication.authenticationOf(adapter);
         Map<String, Object> bindings = bindings(spec);
         List<String> errors = ConsumedOAuth2Checks.findSignInErrors(adapter, bindings);
         if (!errors.isEmpty()) {
             throw new SignInException("consumes '" + name + "': " + String.join("; ", errors));
         }
+        // With jwtBearer, the user signs in at the identity provider, as its client (#1611)
+        ConsumedOAuth2AuthenticationSpec oauth2 = declared.signInSpec();
         String title = spec.getInfo() != null ? spec.getInfo().getTitle() : null;
         String clientName = title == null || title.isBlank() ? "Ikanos" : "Ikanos: " + title;
         if (printClientMetadata) {
@@ -249,7 +252,8 @@ public class AuthLoginCommand implements Callable<Integer> {
      */
     private Set<String> moreScopes(ClientSpec adapter, SignInTarget target, OAuth2Login previous) {
         Set<String> more = new LinkedHashSet<>();
-        if (adapter instanceof McpClientSpec mcp) {
+        // Those of the tools are for the MCP server, never for an identity provider
+        if (adapter instanceof McpClientSpec mcp && !target.identity()) {
             mcp.getTools().values().stream().filter(tool -> tool != null
                     && tool.getScopes() != null).forEach(tool -> more.addAll(tool.getScopes()));
         }
@@ -387,14 +391,15 @@ public class AuthLoginCommand implements Callable<Integer> {
         List<ClientSpec> candidates = new ArrayList<>();
         for (ClientSpec client : spec.getCapability().getConsumes()) {
             if (ConsumedAuthentication.authenticationOf(client)
-                    instanceof ConsumedOAuth2AuthenticationSpec oauth2 && oauth2.usesLogin()) {
+                    instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                    && oauth2.signInSpec() != null) {
                 candidates.add(client);
             }
         }
         List<String> names = candidates.stream().map(ClientSpec::getNamespace).toList();
         if (candidates.isEmpty()) {
             throw new SignInException("no consumed adapter of " + filePath
-                    + " has authentication with grant: authorizationCode");
+                    + " has authentication with grant: authorizationCode or jwtBearer");
         }
         if (namespace == null && candidates.size() > 1) {
             throw new SignInException("several consumed adapters need a login: choose one with"
@@ -405,7 +410,7 @@ public class AuthLoginCommand implements Callable<Integer> {
         }
         return candidates.stream().filter(client -> namespace.equals(client.getNamespace()))
                 .findFirst().orElseThrow(() -> new SignInException("no consumed adapter '"
-                        + namespace + "' with grant: authorizationCode; there is "
+                        + namespace + "' with grant: authorizationCode or jwtBearer; there is "
                         + String.join(", ", names)));
     }
 

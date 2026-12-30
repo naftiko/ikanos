@@ -72,7 +72,7 @@ import tools.jackson.databind.node.ObjectNode;
  * response body is never logged either, since some providers echo the submitted secret in
  * {@code error_description}; only the RFC 6749 {@code error} code is.</p>
  *
- * <p>Three grants are supported: {@code clientCredentials}; {@code refreshToken}; and
+ * <p>The grants are {@code clientCredentials}; {@code refreshToken}; {@code jwtBearer} (below); and
  * {@code authorizationCode} (#1336), whose sign-in {@code ikanos auth login} did beforehand
  * ({@link OAuth2Login}), so here it is the {@code refreshToken} grant with the client and the
  * issuer of that sign-in, or its access token as is when the server issued no refresh token. This
@@ -82,6 +82,10 @@ import tools.jackson.databind.node.ObjectNode;
  * with {@code clientSecretBasic},
  * {@code clientSecretPost}, {@code privateKeyJwt} (a JWT client assertion, RFC 7523, signed with
  * nimbus-jose-jwt for every token request) or {@code none} (a public client).</p>
+ *
+ * <p>{@code jwtBearer} (#1611) trades a grant of an enterprise identity provider for the token
+ * ({@link IdentityProvider}). Its sign-in is that of {@code authorizationCode}, at the provider:
+ * its refresh token is the one kept and rotated here, and only the provider gets it.</p>
  *
  * <p>Under a durability mode ({@link #keepIn}), the access token and a rotated refresh token are
  * kept in the durability store too, sealed (#1506): a restarted process starts from them under
@@ -127,6 +131,8 @@ public final class OAuth2TokenManager {
     private static final String GRANT_CLIENT_CREDENTIALS = "client_credentials";
 
     private static final String GRANT_REFRESH_TOKEN = "refresh_token";
+
+    private static final String GRANT_JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
     /** {@code client_assertion_type} of a JWT client assertion (RFC 7523 §2.2). */
     static final String JWT_BEARER_ASSERTION =
@@ -201,6 +207,8 @@ public final class OAuth2TokenManager {
     private Instant lastRenewal = Instant.MIN;
     /** Guarded by {@link #lock}: failures since the last token obtained. */
     private int failures;
+    /** Guarded by {@link #lock}: where {@code jwtBearer} gets its grant, else {@code null}. */
+    private IdentityProvider identityProvider;
     /** Guarded by {@link #lock}: sends the client's credentials. */
     private final ClientAuthenticator authenticator;
     /**
@@ -316,6 +324,7 @@ public final class OAuth2TokenManager {
         this.clock = clock;
         this.authenticator = new ClientAuthenticator(namespace, spec, this.bindings);
         this.challenged = !spec.waitsForChallenge();
+        exchangingAt(null);
     }
 
     /** @return the consumed adapter's namespace */
@@ -333,6 +342,20 @@ public final class OAuth2TokenManager {
      */
     public OAuth2TokenManager keepIn(ClientState state) {
         this.state = state;
+        return this;
+    }
+
+    /**
+     * Sets how the identity provider of {@code grant: jwtBearer} is found (#1611). Called once by
+     * the adapter, before the first token request.
+     *
+     * @param provider reads its metadata, or {@code null} when its endpoints are declared
+     * @return this manager
+     */
+    public OAuth2TokenManager exchangingAt(TokenEndpointDiscovery provider) {
+        this.identityProvider = spec.exchangesIdentity() && spec.signInSpec() != null
+                ? new IdentityProvider(namespace, spec.signInSpec(), bindings, provider,
+                        this::send) : null;
         return this;
     }
 
@@ -399,7 +422,8 @@ public final class OAuth2TokenManager {
      * refresh token, whose scopes the user granted (RFC 6749 §6): that takes the user again.
      */
     private boolean stepsUp() {
-        return ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(spec.getGrant());
+        return ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(spec.getGrant())
+                || spec.exchangesIdentity();
     }
 
     /**
@@ -1189,8 +1213,8 @@ public final class OAuth2TokenManager {
     /** The digest of the bound refresh token, or {@code null} when it does not render. */
     private String boundRefreshTokenDigest() {
         try {
-            return Digests.sha256Hex(spec.usesLogin() && !login().renews()
-                    ? login().accessToken() : boundRefreshToken());
+            return Digests.sha256Hex(signsIn() && !login().renews()
+                    ? login().unrenewed() : boundRefreshToken());
         } catch (RuntimeException e) {
             return null;
         }
@@ -1218,7 +1242,10 @@ public final class OAuth2TokenManager {
                                 .append(renderedOrDeclared(value, "token request parameter"))
                                 .append('\n'));
             }
-            if (spec.getRefreshToken() != null || spec.usesLogin()) {
+            if (spec.exchangesIdentity()) {
+                scope.append(renderedOrDeclared(spec.getIssuer(), "issuer")).append('\n');
+            }
+            if (spec.getRefreshToken() != null || signsIn()) {
                 // The bind, not a rotated token: a new bind starts from a new entry
                 scope.append(String.valueOf(boundRefreshTokenDigest()));
             }
@@ -1284,34 +1311,56 @@ public final class OAuth2TokenManager {
         return Math.max(1, (millis + 999) / 1000);
     }
 
-    /** One token request; never logs or keeps the response body. */
+    /** One token, for one request or, with {@code jwtBearer}, those of the exchange before it. */
     private Token request(Instant now) throws TokenRequestFailure {
         if (spec.usesLogin() && !login().renews()) {
             return signedInToken(now);
         }
-        String endpoint;
+        String outcome = "error";
         try {
-            endpoint = discover();
-        } catch (TokenRequestFailure failure) {
+            String endpoint = tokenEndpoint();
+            IdentityProvider.Grant grant = identityProvider == null ? null
+                    : identityProvider.grant(login(), !login().renews() ? null
+                            : rotatedRefreshToken != null ? rotatedRefreshToken
+                                    : boundRefreshToken(),
+                            this::rotate, render(spec.getIssuer(), "issuer"), resource(),
+                            requestedScopes(), now);
+            Token token = send(endpoint, () -> buildRequest(endpoint, grant, now), this::refusal,
+                    body -> parse(body, now));
+            outcome = "ok";
+            return token;
+        } catch (RuntimeException e) {
+            // As in send: the class only, never a value
+            throw new TokenRequestFailure(Level.WARNING,
+                    "the token request failed (" + e.getClass().getSimpleName() + ")");
+        } finally {
             TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
-                    spec.getGrant(), "error");
-            throw failure;
+                    spec.getGrant(), outcome);
+        }
+    }
+
+    /** The token endpoint, found by discovery or declared. */
+    private String tokenEndpoint() throws TokenRequestFailure {
+        String endpoint = discover();
+        if (endpoint != null) {
+            return endpoint;
         }
         try {
-            endpoint = endpoint != null ? endpoint
-                    : render(spec.getTokenEndpoint(), "token endpoint");
+            return render(spec.getTokenEndpoint(), "token endpoint");
         } catch (RuntimeException e) {
-            TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
-                    spec.getGrant(), "error");
             throw new TokenRequestFailure(Level.SEVERE, "the token endpoint could not be rendered"
                     + " from the bindings");
         }
+    }
+
+    /** Sends one request to a token endpoint; never logs or keeps the response body. */
+    private <T> T send(String endpoint, Supplier<Request> build, IdentityProvider.Refusal refusal,
+            IdentityProvider.Answer<T> read) throws TokenRequestFailure {
         TelemetryBootstrap telemetry = TelemetryBootstrap.get();
         Span span = telemetry.startClientSpan("POST", endpoint, namespace);
         span.setAttribute("ikanos.oauth2.grant", spec.getGrant());
-        String outcome = "error";
         try {
-            Request request = buildRequest(endpoint, now);
+            Request request = build.get();
             if (refreshLease != null && !refreshLease.held()) {
                 // Another replica may be sending this refresh token by now
                 throw new TokenRequestFailure(Level.WARNING, "the lease to refresh the token was "
@@ -1324,11 +1373,9 @@ public final class OAuth2TokenManager {
             }
             String body = ClientAuthenticator.readBody(response);
             if (status < 200 || status >= 300) {
-                throw refusal(status, body);
+                throw refusal.of(status, body);
             }
-            Token token = parse(body, now);
-            outcome = "ok";
-            return token;
+            return read.of(body);
         } catch (TokenRequestFailure failure) {
             span.setStatus(StatusCode.ERROR, failure.getMessage());
             throw failure;
@@ -1338,18 +1385,21 @@ public final class OAuth2TokenManager {
             throw new TokenRequestFailure(Level.WARNING,
                     "the token request failed (" + e.getClass().getSimpleName() + ")");
         } finally {
-            telemetry.getMetrics().recordOAuth2TokenRequest(namespace, spec.getGrant(), outcome);
             TelemetryBootstrap.endSpan(span);
         }
     }
 
-    private Request buildRequest(String endpoint, Instant now) {
+    private Request buildRequest(String endpoint, IdentityProvider.Grant grant, Instant now) {
         String clientId = clientId();
         String method = discoveredMethod != null ? discoveredMethod
                 : spec.effectiveClientAuthentication();
         Form form = new Form();
-        boolean refresh = isRefreshGrant();
-        form.add("grant_type", refresh ? GRANT_REFRESH_TOKEN : GRANT_CLIENT_CREDENTIALS);
+        boolean refresh = grant == null && isRefreshGrant();
+        form.add("grant_type", grant != null ? GRANT_JWT_BEARER
+                : refresh ? GRANT_REFRESH_TOKEN : GRANT_CLIENT_CREDENTIALS);
+        if (grant != null) {
+            form.add("assertion", grant.assertion());
+        }
         if (refresh) {
             form.add("refresh_token", rotatedRefreshToken != null ? rotatedRefreshToken
                     : boundRefreshToken());
@@ -1357,7 +1407,8 @@ public final class OAuth2TokenManager {
         // Left out after a sign-in: the refresh then keeps the scopes the user granted (RFC 6749
         // §6), which may be fewer than the ones requested, and naming others would fail it
         boolean asksScopes = !spec.usesLogin();
-        List<String> scopes = requestedScopes();
+        // The identity provider may have allowed fewer than asked for: more would be refused
+        List<String> scopes = grant != null ? grant.scopes() : requestedScopes();
         if (asksScopes && !scopes.isEmpty()) {
             form.add("scope", String.join(" ", scopes));
         }
@@ -1401,7 +1452,7 @@ public final class OAuth2TokenManager {
 
     /** The refresh token the grant starts from, before any rotation. */
     private String boundRefreshToken() {
-        return spec.usesLogin() ? login().refreshToken()
+        return signsIn() ? login().refreshToken()
                 : render(spec.getRefreshToken(), "refresh token");
     }
 
@@ -1415,6 +1466,10 @@ public final class OAuth2TokenManager {
         }
         if (spec.usesLogin() && login().resource() != null) {
             return login().resource();
+        }
+        if (spec.exchangesIdentity() && discovered != null && discovered.published() != null) {
+            // Unchanged: the identity provider compares it as text (ID-JAG draft §4.3)
+            return discovered.published();
         }
         return discovered != null && discovered.resource() != null ? discovered.resource()
                 : resource;
@@ -1509,9 +1564,15 @@ public final class OAuth2TokenManager {
         };
     }
 
+    /** Whether a user signed in with {@code ikanos auth login}, here or at an identity provider. */
+    private boolean signsIn() {
+        return spec.usesLogin() || spec.exchangesIdentity();
+    }
+
+    /** Whether getting a token spends a refresh token, here or at an identity provider. */
     private boolean isRefreshGrant() {
         return ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(spec.getGrant())
-                || (spec.usesLogin() && login().renews());
+                || (signsIn() && login().renews());
     }
 
     /**
@@ -1538,6 +1599,11 @@ public final class OAuth2TokenManager {
                     + " its refresh token was rotated in an earlier run): sign in again with "
                     + OAuth2Login.command(namespace));
         }
+        if (spec.exchangesIdentity() && "invalid_grant".equals(error)) {
+            return failure.because("the authorization server does not take the grant of the"
+                    + " identity provider: it must trust that issuer, and know this client under"
+                    + " the ID the provider writes in the grant", false);
+        }
         if (isRefreshGrant() && "invalid_grant".equals(error)) {
             return new TokenRequestFailure(failure.level, failure.getMessage()
                     + "; if an earlier run had the refresh token rotated, update "
@@ -1548,16 +1614,21 @@ public final class OAuth2TokenManager {
 
     /** The failure of a non-2xx answer, naming the RFC 6749 error code only. */
     private static TokenRequestFailure failure(int status, String body) {
+        return failure(status, body, "the token endpoint");
+    }
+
+    /** @param who the server that answered, as the message names it */
+    static TokenRequestFailure failure(int status, String body, String who) {
         if (status <= 0) {
             return new TokenRequestFailure(Level.WARNING,
-                    "the token endpoint could not be reached");
+                    who + " could not be reached");
         }
         if (status == 429 || status >= 500) {
             return new TokenRequestFailure(Level.WARNING,
-                    "the token endpoint answered HTTP " + status);
+                    who + " answered HTTP " + status);
         }
         String error = errorCode(body);
-        return new TokenRequestFailure(Level.SEVERE, "the token endpoint refused the request (HTTP "
+        return new TokenRequestFailure(Level.SEVERE, who + " refused the request (HTTP "
                 + status + (error != null ? ", error " + error : "") + ")",
                 error == null || !CLIENT_REFUSED.contains(error));
     }
@@ -1590,7 +1661,11 @@ public final class OAuth2TokenManager {
         }
         // Kept first: the server already spent the old refresh token, even if the rest of
         // this answer is unusable, so losing the new one would lock the adapter out
-        rotate(node.path("refresh_token").asString(null));
+        if (!spec.exchangesIdentity()) {
+            // With jwtBearer, the refresh token is the identity provider's: this server's is not
+            // for it, and not needed
+            rotate(node.path("refresh_token").asString(null));
+        }
         String accessToken = node.path("access_token").asString(null);
         if (accessToken == null || accessToken.isBlank()) {
             throw new TokenRequestFailure(Level.SEVERE,
@@ -1651,7 +1726,7 @@ public final class OAuth2TokenManager {
                     + "rotated the refresh token. The new one is kept in "
                     + (saved ? "the durability store, " : "memory until the durability store, "
                             + "which does not answer, takes it, ")
-                    + "sealed: " + (spec.usesLogin() ? "before starting with a new store, sign in "
+                    + "sealed: " + (signsIn() ? "before starting with a new store, sign in "
                             + "again with " + OAuth2Login.command(namespace)
                             : "still update " + refreshTokenBind()
                                     + ", which a new store starts from"));
@@ -1659,7 +1734,7 @@ public final class OAuth2TokenManager {
         }
         logger().log(Level.WARNING, "consumes '" + namespace + "': the authorization server "
                 + "rotated the refresh token. The new one is kept in memory only: "
-                + (spec.usesLogin() ? "after a restart, sign in again with "
+                + (signsIn() ? "after a restart, sign in again with "
                         + OAuth2Login.command(namespace)
                         : "update " + refreshTokenBind() + " before the capability restarts"));
     }
@@ -1720,7 +1795,7 @@ public final class OAuth2TokenManager {
     }
 
     /** Why a token request failed, with the log level of that reason. Never holds a value. */
-    private static final class TokenRequestFailure extends Exception {
+    static final class TokenRequestFailure extends Exception {
 
         private static final long serialVersionUID = 1L;
 
@@ -1736,6 +1811,11 @@ public final class OAuth2TokenManager {
             super(message, null, false, false);
             this.level = level;
             this.refusesScopes = refusesScopes;
+        }
+
+        /** This failure with its likely cause. */
+        TokenRequestFailure because(String cause, boolean refusesScopes) {
+            return new TokenRequestFailure(level, getMessage() + "; " + cause, refusesScopes);
         }
     }
 }

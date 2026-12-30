@@ -65,6 +65,7 @@ public final class AuthorizationCodeFlow {
     private final Clock clock;
     private final String state = random();
     private final String verifier = random();
+    private final String nonce = random();
 
     /**
      * @param namespace   the consumed adapter's namespace
@@ -148,6 +149,9 @@ public final class AuthorizationCodeFlow {
         query.put("code_challenge_method", "S256");
         if (target.resource() != null) {
             query.put("resource", target.resource());
+        }
+        if (target.identity()) {
+            query.put("nonce", nonce);
         }
         // ASCII only, as the user reads it before opening it
         String endpoint = URI.create(target.server().authorizationEndpoint()).toASCIIString();
@@ -257,6 +261,7 @@ public final class AuthorizationCodeFlow {
         }
         String refreshToken = text(tokens, "refresh_token");
         Long expiresIn = OAuth2TokenManager.expiresIn(tokens.get("expires_in"));
+        IdToken idToken = target.identity() ? idToken(tokens, now) : null;
         String granted = text(tokens, "scope");
         return new OAuth2Login(issuer, client.registration(), client.id(),
                 // A declared secret stays in its own bind
@@ -266,10 +271,28 @@ public final class AuthorizationCodeFlow {
                 granted == null ? scopes : Arrays.asList(granted.strip().split("\\s+")),
                 refreshToken,
                 // Kept only when it cannot be renewed: one secret less at rest
-                refreshToken == null ? accessToken : null,
-                refreshToken == null && expiresIn != null ? now.getEpochSecond() + expiresIn
-                        : null,
-                scopes);
+                refreshToken == null && idToken == null ? accessToken : null,
+                refreshToken != null ? null
+                        : idToken != null ? (Long) idToken.expiresAt().getEpochSecond()
+                                : expiresIn != null ? (Long) (now.getEpochSecond() + expiresIn)
+                                        : null,
+                scopes, idToken == null ? null : idToken.subject(),
+                refreshToken == null && idToken != null ? idToken.value() : null);
+    }
+
+    /** The ID token of the answer, which is what a sign-in at an identity provider is for. */
+    private IdToken idToken(JsonNode tokens, Instant now) {
+        String issuer = target.server().issuer();
+        String value = text(tokens, "id_token");
+        if (value == null) {
+            throw new SignInException("identity provider " + issuer + " answered without an"
+                    + " id_token: the client must be allowed the scope openid there");
+        }
+        try {
+            return IdToken.read(value, issuer, client.id(), nonce, now);
+        } catch (IllegalArgumentException e) {
+            throw new SignInException("identity provider " + issuer + ": " + e.getMessage());
+        }
     }
 
     /** The parameters of a redirect's query, decoded, each with its values in order. */

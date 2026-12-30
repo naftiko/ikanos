@@ -53,9 +53,17 @@ public interface TokenEndpointDiscovery {
      *                       when the metadata leaves it out
      * @param resource       the {@code resource} the server's metadata names (RFC 9728) when it
      *                       is not the endpoint but its origin, or {@code null}
+     * @param published      the {@code resource} exactly as that metadata writes it, or
+     *                       {@code null}: what an identity provider must be given (#1611)
      */
     record Discovered(String issuer, String tokenEndpoint, List<String> scopes,
-            List<String> authMethods, List<String> signingAlgorithms, String resource) {
+            List<String> authMethods, List<String> signingAlgorithms, String resource,
+            String published) {
+
+        public Discovered(String issuer, String tokenEndpoint, List<String> scopes,
+                List<String> authMethods, List<String> signingAlgorithms, String resource) {
+            this(issuer, tokenEndpoint, scopes, authMethods, signingAlgorithms, resource, resource);
+        }
 
         public Discovered(String issuer, String tokenEndpoint, List<String> scopes,
                 List<String> authMethods, List<String> signingAlgorithms) {

@@ -6035,9 +6035,10 @@
           "enum": [
             "clientCredentials",
             "refreshToken",
-            "authorizationCode"
+            "authorizationCode",
+            "jwtBearer"
           ],
-          "description": "How the token is obtained: `clientCredentials` (OAuth 2.0 client credentials grant, the adapter's own identity), `refreshToken` (refresh token grant, starting from a refresh token obtained beforehand through a user's consent) or `authorizationCode` (a user signs in once with `ikanos auth login`, with PKCE; the engine then refreshes the token on its own, and never opens a browser or registers a client). `refreshToken` needs the `refreshToken` field and `authorizationCode` the `login` field, each of which goes with its grant only."
+          "description": "How the token is obtained: `clientCredentials` (OAuth 2.0 client credentials grant, the adapter's own identity), `refreshToken` (refresh token grant, starting from a refresh token obtained beforehand through a user's consent) or `authorizationCode` (a user signs in once with `ikanos auth login`, with PKCE; the engine then refreshes the token on its own, and never opens a browser or registers a client) or `jwtBearer` (`ConsumesMcp` only, MCP Enterprise-Managed Authorization: a user signs in once with `ikanos auth login` at the enterprise's `identityProvider`; the engine exchanges that identity there for a grant to this MCP server, RFC 8693, and trades the grant for the token at the authorization server, RFC 7523). `refreshToken` needs the `refreshToken` field, which goes with it only; `authorizationCode` and `jwtBearer` need `login`, and `jwtBearer` also `issuer` and `identityProvider`."
         },
         "tokenEndpoint": {
           "type": "string",
@@ -6047,7 +6048,7 @@
         "issuer": {
           "type": "string",
           "pattern": "^(https://.+|http://(localhost|127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|\\[::1\\])(:[0-9]+)?(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "Issuer of the authorization server the credentials of this adapter were issued by (RFC 8414). `ConsumesMcp` only, except with `grant: authorizationCode`. Required when `tokenEndpoint` is left out. With `grant: authorizationCode`, it is required with a declared `clientId` and compared with the `iss` of the authorization response (RFC 9207); without a `clientId`, the issuer the user signed in at is kept in `login`. Discovery takes this entry of the MCP server's `authorization_servers` and fails when the server does not list it or when the authorization server's own metadata names another `issuer`, so a restart, a reload or a changed Protected Resource Metadata never sends the same credentials to another authorization server. HTTPS; `http://` on a loopback address only with `allowLoopbackHttpDiscovery`. May be a `binds` reference."
+          "description": "Issuer of the authorization server the credentials of this adapter were issued by (RFC 8414). `ConsumesMcp` only, except with `grant: authorizationCode`. Required when `tokenEndpoint` is left out, and with `grant: jwtBearer`, where it is the audience of the grant the identity provider issues. With `grant: authorizationCode`, it is required with a declared `clientId` and compared with the `iss` of the authorization response (RFC 9207); without a `clientId`, the issuer the user signed in at is kept in `login`. Discovery takes this entry of the MCP server's `authorization_servers` and fails when the server does not list it or when the authorization server's own metadata names another `issuer`, so a restart, a reload or a changed Protected Resource Metadata never sends the same credentials to another authorization server. HTTPS; `http://` on a loopback address only with `allowLoopbackHttpDiscovery`. May be a `binds` reference."
         },
         "allowLoopbackHttpDiscovery": {
           "type": "boolean",
@@ -6067,7 +6068,7 @@
             "privateKeyJwt",
             "none"
           ],
-          "description": "How the client proves its identity at the token endpoint: `clientSecretBasic` (`clientSecret` in an HTTP Basic header), `clientSecretPost` (`clientSecret` in the request body), `privateKeyJwt` (a JWT signed with `privateKey`, RFC 7523) or `none` (only `client_id`, for a public client using the `refreshToken` or `authorizationCode` grant: it takes no `clientSecret` or `privateKey`). `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no `privateKey`; `privateKeyJwt` needs `privateKey` and `signingAlgorithm` and takes no `clientSecret`. When left out: `clientSecretBasic` with a `clientSecret`, `privateKeyJwt` with a `privateKey`, and exactly one of the two is given; with `grant: authorizationCode`, `none` when neither is given. With discovery (`ConsumesMcp` without `tokenEndpoint`), a left-out method is the first of `privateKeyJwt` (with a `privateKey`), `clientSecretBasic` and `clientSecretPost` (with a `clientSecret`) that the authorization server lists, so `clientSecretPost` is possible; a declared method, and for `privateKeyJwt` the `signingAlgorithm`, must be listed by the server, or the token request fails."
+          "description": "How the client proves its identity at the token endpoint: `clientSecretBasic` (`clientSecret` in an HTTP Basic header), `clientSecretPost` (`clientSecret` in the request body), `privateKeyJwt` (a JWT signed with `privateKey`, RFC 7523) or `none` (only `client_id`, for a public client using the `refreshToken`, `authorizationCode` or `jwtBearer` grant: it takes no `clientSecret` or `privateKey`). `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no `privateKey`; `privateKeyJwt` needs `privateKey` and `signingAlgorithm` and takes no `clientSecret`. When left out: `clientSecretBasic` with a `clientSecret`, `privateKeyJwt` with a `privateKey`, and exactly one of the two is given; with `grant: authorizationCode`, `none` when neither is given. With discovery (`ConsumesMcp` without `tokenEndpoint`), a left-out method is the first of `privateKeyJwt` (with a `privateKey`), `clientSecretBasic` and `clientSecretPost` (with a `clientSecret`) that the authorization server lists, so `clientSecretPost` is possible; a declared method, and for `privateKeyJwt` the `signingAlgorithm`, must be listed by the server, or the token request fails."
         },
         "clientSecret": {
           "$ref": "#/$defs/SecretString",
@@ -6108,7 +6109,7 @@
         },
         "login": {
           "$ref": "#/$defs/SecretString",
-          "description": "`grant: authorizationCode` only, and required by it: where `ikanos auth login` keeps what it obtained. Exactly one `binds` reference. That command writes the value, one JSON text: the issuer, the client (its ID, the secret a registration gave, how it was chosen) and the refresh token, so the credentials are never used with another authorization server than the one that issued them. When the server issues no refresh token, the access token is kept instead, and is good until it expires. The command writes to the bind's `location` when it is a local file, otherwise to the file its `--output` names. A capability whose `login` has no value does not load, and the error names the command to run. A refresh token the server rotates is kept as with the `refreshToken` grant."
+          "description": "`grant: authorizationCode` and `jwtBearer` only, and required by them: where `ikanos auth login` keeps what it obtained. Exactly one `binds` reference. That command writes the value, one JSON text: the issuer, the client (its ID, the secret a registration gave, how it was chosen) and the refresh token, so the credentials are never used with another authorization server than the one that issued them. When the server issues no refresh token, the access token (with `jwtBearer`, the ID token) is kept instead, and is good until it expires. The command writes to the bind's `location` when it is a local file, otherwise to the file its `--output` names. A capability whose `login` has no value does not load, and the error names the command to run. A refresh token the server rotates is kept as with the `refreshToken` grant."
         },
         "clientMetadataUrl": {
           "type": "string",
@@ -6142,12 +6143,15 @@
           },
           "minItems": 1,
           "uniqueItems": true,
-          "description": "Scopes requested, sent space-separated in `scope`. On `ConsumesMcp`, when left out and `tokenEndpoint` is also left out, the scopes of the MCP server's `Bearer` challenge are used, otherwise its `scopes_supported`. With a declared `tokenEndpoint`, nothing is discovered and no `scope` is sent."
+          "description": "Scopes requested, sent space-separated in `scope`. On `ConsumesMcp`, when left out and `tokenEndpoint` is also left out, the scopes of the MCP server's `Bearer` challenge are used, otherwise its `scopes_supported`. With a declared `tokenEndpoint`, nothing is discovered and no `scope` is sent. When the API answers `403` with `insufficient_scope`, a token with the scopes it names beside these is requested, and the call is sent once more (`clientCredentials` and `jwtBearer`, on `ConsumesHttp`, `ConsumesMcp` and `ConsumesSmithy`). With `authorizationCode`, only the user can grant them: the engine logs the `ikanos auth login` command to run. With `refreshToken`, bind a refresh token that has them."
         },
         "resource": {
           "type": "string",
           "pattern": "^https?://.+",
           "description": "`ConsumesMcp` only: resource indicator (RFC 8707) sent in every token request. Defaults to the MCP server's canonical URI, taken from `endpoint`, or to the origin when only that is what the server's metadata names. With `grant: authorizationCode`, to the resource as the server's metadata writes it. On the other consumed types, send `resource` or `audience` through `tokenRequestParameters`."
+        },
+        "identityProvider": {
+          "$ref": "#/$defs/ConsumedIdentityProvider"
         },
         "tokenRequestParameters": {
           "type": "object",
@@ -6157,7 +6161,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Extra form fields sent in every token request, such as `audience` or a provider-specific `username`. Values may use `binds` placeholders, never call parameters. The fields the grant and the client authentication send themselves are refused, as is `resource` on `ConsumesMcp` (use `resource`)."
+          "description": "Extra form fields sent in every token request, such as `audience` or a provider-specific `username`. Values may use `binds` placeholders, never call parameters. With `jwtBearer`, they go to the authorization server, never to the identity provider. The fields the grant and the client authentication send themselves are refused, as is `resource` on `ConsumesMcp` (use `resource`)."
         },
         "refreshBeforeExpiry": {
           "type": "integer",
@@ -6176,7 +6180,7 @@
         "lazy": {
           "type": "boolean",
           "default": false,
-          "description": "Send calls without a credential until the API answers one with `401`, and request the token only then: for a server whose tools are partly open to everyone. That call is sent again with the token, unless its body is streamed from the caller (forward mode), and so are all the later ones, until the capability restarts. For `ConsumesHttp`, `ConsumesMcp` and `ConsumesSmithy`. With `grant: authorizationCode`, the `login` is still needed when the capability loads."
+          "description": "Send calls without a credential until the API answers one with `401`, and request the token only then: for a server whose tools are partly open to everyone. That call is sent again with the token, unless its body is streamed from the caller (forward mode), and so are all the later ones, until the capability restarts. For `ConsumesHttp`, `ConsumesMcp` and `ConsumesSmithy`. With `grant: authorizationCode` or `jwtBearer`, the `login` is still needed when the capability loads."
         }
       },
       "required": [
@@ -6198,6 +6202,105 @@
         ]
       },
       "dependentRequired": {
+        "privateKey": [
+          "signingAlgorithm"
+        ],
+        "signingAlgorithm": [
+          "privateKey"
+        ],
+        "keyId": [
+          "privateKey"
+        ],
+        "assertionAudience": [
+          "privateKey"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "ConsumedIdentityProvider": {
+      "type": "object",
+      "description": "Enterprise identity provider of a `ConsumesMcp` with `grant: jwtBearer` (MCP Enterprise-Managed Authorization): where a user signs in with `ikanos auth login`, and where the engine exchanges their ID token for an Identity Assertion JWT Authorization Grant (ID-JAG) to the MCP server. It must support that exchange, and its administrator must allow this client to reach the MCP server. Its client is not the adapter's `clientId`, which is registered with the MCP authorization server: each server gets its own credentials only.",
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "pattern": "^(https://.+|http://(localhost|127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|\\[::1\\])(:[0-9]+)?(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "Issuer of the identity provider, exactly as its metadata and its ID tokens write it. HTTPS, or HTTP on a loopback address for tests. May be a `binds` reference."
+        },
+        "authorizationEndpoint": {
+          "type": "string",
+          "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "Where `ikanos auth login` sends the user. Goes with `tokenEndpoint`: leave both out to have them found in the metadata of `issuer`."
+        },
+        "tokenEndpoint": {
+          "type": "string",
+          "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "Where the user's identity is exchanged. Goes with `authorizationEndpoint`."
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Client registered with the identity provider, with the redirect address of `ikanos auth login`. May be a `binds` reference."
+        },
+        "clientAuthentication": {
+          "type": "string",
+          "enum": [
+            "clientSecretBasic",
+            "clientSecretPost",
+            "privateKeyJwt",
+            "none"
+          ],
+          "description": "How that client proves its identity there, as `clientAuthentication` of `ConsumedOAuth2`. When left out: `privateKeyJwt` with a `privateKey`, a client secret method with a `clientSecret`, else `none`."
+        },
+        "clientSecret": {
+          "$ref": "#/$defs/SecretString",
+          "description": "Secret of that client. Exactly one `binds` reference."
+        },
+        "privateKey": {
+          "$ref": "#/$defs/SecretString",
+          "description": "Private key that signs that client's assertion: a PKCS#8 PEM. Exactly one `binds` reference."
+        },
+        "signingAlgorithm": {
+          "type": "string",
+          "enum": [
+            "RS256",
+            "RS384",
+            "ES256",
+            "ES384"
+          ],
+          "description": "Algorithm of that client's assertion, matching `privateKey`."
+        },
+        "keyId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key identifier sent as the `kid` of that client's assertion. May be a `binds` reference."
+        },
+        "assertionAudience": {
+          "type": "string",
+          "minLength": 1,
+          "description": "`aud` of that client's assertion. Defaults to the token endpoint. May be a `binds` reference."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Scopes of the sign-in, beside `openid`, which is always asked for. `offline_access` is added when the identity provider's metadata lists it: without a refresh token, the login ends with its ID token. The scopes of the MCP server go in `scopes` of the authentication, not here."
+        }
+      },
+      "required": [
+        "issuer",
+        "clientId"
+      ],
+      "dependentRequired": {
+        "authorizationEndpoint": [
+          "tokenEndpoint"
+        ],
+        "tokenEndpoint": [
+          "authorizationEndpoint"
+        ],
         "privateKey": [
           "signingAlgorithm"
         ],

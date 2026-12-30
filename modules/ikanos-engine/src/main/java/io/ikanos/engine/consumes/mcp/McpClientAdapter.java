@@ -42,6 +42,7 @@ import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.Error;
 import io.ikanos.engine.execution.ClientState;
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.oauth2.AuthorizationServer;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
@@ -213,6 +214,14 @@ public class McpClientAdapter extends ClientAdapter {
             Client client) {
         ConsumedOAuth2AuthenticationSpec oauth2 =
                 (ConsumedOAuth2AuthenticationSpec) spec.getAuthentication();
+        if (oauth2.exchangesIdentity()) {
+            // Only the identity provider: the MCP server has no part in the sign-in (#1611)
+            ConsumedOAuth2AuthenticationSpec signIn = oauth2.signInSpec();
+            return SignInTarget.identity(signIn.getTokenEndpoint() != null
+                    ? SignInTarget.declared(spec.getNamespace(), signIn, bindings, null).server()
+                    : McpAuthorizationDiscovery.identityProvider(client,
+                            identityProviderIssuer(spec.getNamespace(), signIn, bindings), true));
+        }
         String cardUrl = spec.getDiscoveryCard() == null ? null
                 : resolveUriFromBindings(spec.getNamespace(), "discovery.card",
                         spec.getDiscoveryCard(), bindings);
@@ -229,6 +238,31 @@ public class McpClientAdapter extends ClientAdapter {
                 oauth2.allowsLoopbackHttpDiscovery()).signInTarget();
         return oauth2.getResource() == null ? found
                 : new SignInTarget(found.server(), oauth2.getResource(), found.scopes());
+    }
+
+    private static String identityProviderIssuer(String namespace,
+            ConsumedOAuth2AuthenticationSpec signIn, Map<String, Object> bindings) {
+        return ConsumedAuthentication.render(signIn.getIssuer(),
+                bindings == null ? Map.of() : bindings,
+                namespace + " oauth2 identity provider issuer");
+    }
+
+    /**
+     * The metadata of the identity provider of {@code oauth2}, read on the first token request, or
+     * {@code null} when its endpoints are declared.
+     */
+    private TokenEndpointDiscovery identityProvider(String namespace,
+            ConsumedOAuth2AuthenticationSpec oauth2, Map<String, Object> bindings) {
+        ConsumedOAuth2AuthenticationSpec signIn = oauth2.signInSpec();
+        if (signIn == null || signIn.getTokenEndpoint() != null) {
+            return null;
+        }
+        return () -> {
+            AuthorizationServer server = McpAuthorizationDiscovery.identityProvider(client,
+                    identityProviderIssuer(namespace, signIn, bindings), false);
+            return new TokenEndpointDiscovery.Discovered(server.issuer(), server.tokenEndpoint(),
+                    List.of(), server.authMethods(), server.signingAlgorithms());
+        };
     }
 
     /** The client of a sign-in, which follows no redirect; stop it when done. */
@@ -404,7 +438,9 @@ public class McpClientAdapter extends ClientAdapter {
                             : null;
             tokens = new OAuth2TokenManager(spec.getNamespace(), oauth2,
                     capability != null ? capability.getBindings() : null, resource, client,
-                    discovery).keepIn(ClientState.of(capability, spec.getNamespace()));
+                    discovery).exchangingAt(oauth2.exchangesIdentity() ? identityProvider(
+                            spec.getNamespace(), oauth2,
+                            capability != null ? capability.getBindings() : null) : null).keepIn(ClientState.of(capability, spec.getNamespace()));
         }
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),

@@ -17,9 +17,16 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.ikanos.engine.consumes.oauth2.AuthorizationCodeFlow;
@@ -49,6 +56,10 @@ final class FakeAuthorizationServer implements AutoCloseable {
     volatile String answeredState;
     volatile boolean issuesRefreshTokens = true;
     volatile String challengeMethods = "[\"S256\"]";
+    /** The {@code iss} of the ID token it answers a sign-in with a {@code nonce} with. */
+    volatile String idTokenIssuer;
+    /** The {@code nonce} of that ID token, or {@code null} for the one of the request. */
+    volatile String idTokenNonce;
 
     FakeAuthorizationServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0),
@@ -56,6 +67,7 @@ final class FakeAuthorizationServer implements AutoCloseable {
         origin = "http://127.0.0.1:" + server.getAddress().getPort();
         listedIssuer = origin;
         answeredIssuer = origin;
+        idTokenIssuer = origin;
         server.createContext("/", this::handle);
         server.start();
     }
@@ -100,6 +112,8 @@ final class FakeAuthorizationServer implements AutoCloseable {
                 tokenRequests.add(AuthorizationCodeFlow.parameters(body));
                 answer(exchange, 200, "{\"access_token\":\"acc3ss\",\"token_type\":\"Bearer\","
                         + "\"expires_in\":3600"
+                        + (authorizations.getLast().containsKey("nonce")
+                                ? ",\"id_token\":\"" + idToken() + "\"" : "")
                         + (issuesRefreshTokens ? ",\"refresh_token\":\"r3fresh-"
                                 + tokenRequests.size() + "\"" : "") + "}");
             }
@@ -110,6 +124,23 @@ final class FakeAuthorizationServer implements AutoCloseable {
                 answer(exchange, 401, "{}");
             }
             default -> answer(exchange, 404, "{}");
+        }
+    }
+
+    private String idToken() {
+        Map<String, List<String>> asked = authorizations.getLast();
+        try {
+            SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256),
+                    new JWTClaimsSet.Builder().issuer(idTokenIssuer).subject("user-1")
+                            .audience(asked.get("client_id").getFirst())
+                            .claim("nonce", idTokenNonce != null ? idTokenNonce
+                                    : asked.get("nonce").getFirst())
+                            .expirationTime(new Date(System.currentTimeMillis() + 600_000))
+                            .build());
+            jwt.sign(new MACSigner(new byte[32]));
+            return jwt.serialize();
+        } catch (JOSEException e) {
+            throw new IllegalStateException(e);
         }
     }
 
