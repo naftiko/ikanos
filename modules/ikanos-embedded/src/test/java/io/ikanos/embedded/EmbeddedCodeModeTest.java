@@ -194,6 +194,14 @@ class EmbeddedCodeModeTest {
     }
 
     @Test
+    void runFlowShouldRecordNoFlowWhenItRunsEmbedded() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
+        assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
+        assertTrue(codeMode.flag().flows().list().isEmpty());
+    }
+
+    @Test
     void runFlowShouldRefuseAFlowThatNeedsApprovalWhenTheHarnessTakesNone() throws IOException {
         EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
         ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));

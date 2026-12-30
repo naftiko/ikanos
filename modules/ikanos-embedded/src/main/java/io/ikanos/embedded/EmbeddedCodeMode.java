@@ -140,6 +140,11 @@ public final class EmbeddedCodeMode implements AutoCloseable {
         return List.copyOf(metaTools);
     }
 
+    /** @return the flag this code mode runs under, which records no run: no port can read it */
+    CodeModeFlag flag() {
+        return flag;
+    }
+
     /** @return whether code mode still accepts calls: until {@link #close()} */
     public boolean isOpen() {
         return flag.isEnabled();
