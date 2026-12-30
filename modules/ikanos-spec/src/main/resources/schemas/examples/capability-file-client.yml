@@ -1,0 +1,134 @@
+# File client example (issue #74).
+#
+# A product catalog is exported nightly to a mounted volume. The capability
+# reads it with `consumes: type: file`, as it would read the same files from
+# an HTTP file server with `type: http`: the same formats, the same JSON shape,
+# the same output mappings. An aggregate flow wraps the read, and an MCP tool
+# and a REST operation expose it.
+#
+# Every path resolves under `location`: `..`, absolute paths, symbolic links
+# that leave it and placeholder values holding `/`, `\` or `..` are refused.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Product catalog — file client example"
+  description: "Expose a nightly catalog export from a mounted directory."
+
+capability:
+  consumes:
+    - type: "file"
+      namespace: "catalog-files"
+      description: "Product catalog exported nightly to a mounted volume."
+      location: "file:///./data/catalog"
+      maxSize: "20MiB"
+      cache:
+        refresh: "onChange"
+      resources:
+        products:
+          path: "products-{{region}}.csv"
+          operations:
+            read-products:
+              description: "Read the product list of one region."
+              # Optional: inferred from the .csv extension
+              outputRawFormat: "csv"
+              charset: "windows-1252"
+              delimited:
+                separator: ";"
+                skipLines: 1
+                nullValue: ""
+        sheets:
+          path: "specs/{{sku}}.pdf"
+          operations:
+            download-sheet:
+              description: "Download the specification sheet of one product."
+              outputRawFormat: "binary"
+              outputMediaType: "application/pdf"
+        exports:
+          path: "exports"
+          operations:
+            list-exports:
+              action: "list"
+              description: "List the XML exports."
+              glob: "*.xml"
+        orders:
+          path: "orders/{{region}}.csv"
+          operations:
+            append-order:
+              action: "append"
+              description: "Record one order in the regional order log."
+              delimited:
+                separator: ";"
+              body:
+                type: "json"
+                data:
+                  sku: "{{sku}}"
+                  quantity: "{{quantity}}"
+
+  aggregates:
+    - title: "Catalog"
+      namespace: "catalog"
+      flows:
+        list-products:
+          description: "List the products of a region."
+          semantics:
+            safe: true
+            idempotent: true
+            cacheable: true
+          inputParameters:
+            region: { type: "string", required: true, description: "Region code, such as eu." }
+          call: "catalog-files.read-products"
+          with:
+            region: "{{region}}"
+
+  exposes:
+    - type: "mcp"
+      namespace: "catalog-mcp"
+      port: 3001
+      tools:
+        list-products:
+          description: "List the products of a region."
+          ref: "catalog.list-products"
+        record-order:
+          description: "Record an order for one product."
+          hints:
+            readOnly: false
+            destructive: false
+            idempotent: false
+          inputParameters:
+            region: { type: "string", required: true, description: "Region code." }
+            sku: { type: "string", required: true, description: "Product SKU." }
+            quantity: { type: "number", required: true, description: "Quantity ordered." }
+          call: "catalog-files.append-order"
+          with:
+            region: "{{region}}"
+            sku: "{{sku}}"
+            quantity: "{{quantity}}"
+    - type: "rest"
+      namespace: "catalog-api"
+      port: 8080
+      resources:
+        products:
+          path: "/regions/{{region}}/products"
+          description: "Products of one region."
+          operations:
+            get-products:
+              method: "GET"
+              ref: "catalog.list-products"
+        sheets:
+          path: "/products/{{sku}}/sheet"
+          description: "Specification sheet of one product."
+          operations:
+            get-sheet:
+              method: "GET"
+              inputParameters:
+                sku: { in: "path", type: "string", description: "Product SKU." }
+              call: "catalog-files.download-sheet"
+              with:
+                sku: "{{sku}}"
+        exports:
+          path: "/exports"
+          description: "XML exports."
+          operations:
+            list-exports:
+              method: "GET"
+              call: "catalog-files.list-exports"

@@ -428,8 +428,9 @@ rules:
     description: >
       A flow that declares `safe: true` or `idempotent: true` must only call
       targets that are too: other flows (by their effective semantics),
-      consumed MCP tools (by their local `hints`), or consumed HTTP operations
-      (by their method, per RFC 9110). Otherwise the flow would publish
+      consumed MCP tools (by their local `hints`), consumed HTTP operations
+      (by their method, per RFC 9110), or consumed file operations (`read`
+      and `list` safe, `write` idempotent, `append` neither). Otherwise the flow would publish
       read-only or idempotent MCP hints that do not hold. Calls into an
       imported consumes namespace are not checked: the imported document is
       out of reach of a single-document lint. The same holds for an exposed
@@ -625,8 +626,9 @@ rules:
       the steps from the start with the answers collected so far (a stateless
       multi round-trip request). Every call before the question therefore runs
       again on each answer, which is only harmless when it is read-only: a
-      consumed HTTP operation with a safe method, a consumed MCP tool with
-      `hints.readOnly: true`, a SQL procedure without `readOnly: false`, or a
+      consumed HTTP operation with a safe method, a consumed file `read` or
+      `list`, a consumed MCP tool with `hints.readOnly: true`, a SQL procedure
+      without `readOnly: false`, or a
       flow with `semantics.safe: true`. Declare a
       durability mode, or ask the question before the first write.
     severity: error
@@ -1643,6 +1645,53 @@ rules:
       function: sql-procedures
       functionOptions:
         check: positions
+
+  # Consumed files (consumes type file, #74). The schema already refuses a
+  # location that is not a file:/// URI and an input that is not in: path.
+
+  ikanos-file-location-literal:
+    message: "A consumed file `location` must be a literal `file:///` path, without `{{...}}`."
+    description: >
+      The location is the root directory every path of the adapter is resolved
+      under, and it is read as written: a `{{...}}` placeholder is not rendered,
+      so the engine refuses it when the capability loads. Write the directory
+      itself (`file:///data/catalog`), mounted where the capability runs.
+    severity: error
+    recommended: true
+    given:
+      - "$.consumes[?(@.type == 'file')].location"
+      - "$.capability.consumes[?(@.type == 'file')].location"
+    then:
+      function: pattern
+      functionOptions:
+        notMatch: "\\{\\{"
+
+  ikanos-file-binary-format-schema:
+    message: "A consumed file operation that reads `protobuf` or `avro` must declare `outputSchema`."
+    description: >
+      A Protobuf or Avro file can only be decoded with the schema it was written
+      with: name the `.proto` or `.avsc` file in `outputSchema`. The engine
+      refuses the operation without one when the capability loads.
+    severity: error
+    recommended: true
+    # Every operation is targeted and the condition is in the schema: `resources` and
+    # `operations` are maps, and Polychro applies a JSONPath filter to array elements only.
+    given:
+      - "$.consumes[?(@.type == 'file')].resources.*.operations.*"
+      - "$.capability.consumes[?(@.type == 'file')].resources.*.operations.*"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          if:
+            required: ["outputRawFormat"]
+            properties:
+              outputRawFormat:
+                enum: ["protobuf", "avro"]
+              action:
+                enum: ["read"]
+          then:
+            required: ["outputSchema"]
 
   # Structured JSON body markers (#1132): the engine refuses these when the
   # capability loads and in `ikanos validate`

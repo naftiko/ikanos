@@ -36,6 +36,7 @@ import io.ikanos.engine.observability.MtlsCertificates;
 import io.ikanos.validation.CallerRoot;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.engine.util.TextDecoding;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
@@ -121,6 +122,7 @@ public class HttpClientAdapter extends ClientAdapter {
         super(capability, spec);
         this.baseUri = resolveBaseUri(spec.getNamespace(), spec.getBaseUri(),
                 capability != null ? capability.getBindings() : null);
+        checkCharsets(spec);
         Tunnel tunnel = selectTunnel(spec, tunnels);
         IkanosHttpClientHelper.ensureRegistered();
         Context restletContext = ConsumedAuthentication.clientContext(spec.getAuthentication());
@@ -143,6 +145,23 @@ public class HttpClientAdapter extends ClientAdapter {
                 ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
                         capability != null ? capability.getBindings() : null, null, httpClient)
                 : null;
+    }
+
+    /**
+     * Refuses an operation {@code charset} this runtime does not know (#74), when the capability
+     * loads rather than on the first call.
+     */
+    static void checkCharsets(HttpClientSpec spec) {
+        for (HttpClientResourceSpec resource : spec.getResources().values()) {
+            for (HttpClientOperationSpec op : resource.getOperations().values()) {
+                try {
+                    TextDecoding.charset(op.getCharset());
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                            + "' operation '" + op.getName() + "': " + e.getMessage(), e);
+                }
+            }
+        }
     }
 
     /**
@@ -609,6 +628,32 @@ public class HttpClientAdapter extends ClientAdapter {
      */
     static ByteArrayRepresentation binaryEntity(Map<?, ?> bodySpec,
             Map<String, Object> parameters, String operationName) {
+        byte[] bytes = binaryBytes(bodySpec, parameters, operationName);
+        MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
+        Object contentType = bodySpec.get("contentType");
+        if (contentType != null) {
+            String type = Resolver.resolveMustacheTemplate(String.valueOf(contentType),
+                    parameters);
+            if (type != null && (type.indexOf('\r') >= 0 || type.indexOf('\n') >= 0)) {
+                throw new IllegalArgumentException("Line break in the contentType of the binary"
+                        + " body of operation '" + operationName + "'");
+            }
+            if (type != null && !type.isBlank()) {
+                mediaType = MediaType.valueOf(type.trim());
+            }
+        }
+        return new ByteArrayRepresentation(bytes, mediaType);
+    }
+
+    /**
+     * The bytes of a {@code type: binary} body: its rendered base64 {@code data} decoded, shared
+     * with the {@code write} and {@code append} of the file adapter (#74). The message never
+     * echoes a value.
+     *
+     * @throws IllegalArgumentException when {@code data} is missing or does not render to base64
+     */
+    public static byte[] binaryBytes(Map<?, ?> bodySpec, Map<String, Object> parameters,
+            String operationName) {
         if (!(bodySpec.get("data") instanceof String template)) {
             throw new IllegalArgumentException("The binary body of operation '" + operationName
                     + "' requires a base64 template in 'data'");
@@ -624,20 +669,7 @@ public class HttpClientAdapter extends ClientAdapter {
             throw new IllegalArgumentException("The binary body of operation '" + operationName
                     + "' is not valid base64", e);
         }
-        MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
-        Object contentType = bodySpec.get("contentType");
-        if (contentType != null) {
-            String type = Resolver.resolveMustacheTemplate(String.valueOf(contentType),
-                    parameters);
-            if (type != null && (type.indexOf('\r') >= 0 || type.indexOf('\n') >= 0)) {
-                throw new IllegalArgumentException("Line break in the contentType of the binary"
-                        + " body of operation '" + operationName + "'");
-            }
-            if (type != null && !type.isBlank()) {
-                mediaType = MediaType.valueOf(type.trim());
-            }
-        }
-        return new ByteArrayRepresentation(bytes, mediaType);
+        return bytes;
     }
 
     /**

@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
+import io.ikanos.spec.consumes.file.FileClientSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
@@ -44,6 +45,9 @@ public final class ClientSpecTypes {
 
     /** The built-in consumed SQL (JDBC) type. */
     public static final String SQL = SqlClientSpec.TYPE;
+
+    /** The built-in consumed file type: local or mounted files under a root directory (#74). */
+    public static final String FILE = FileClientSpec.TYPE;
 
     /** The built-in consumed gRPC type; its runtime is the optional ikanos-client-grpc module. */
     public static final String GRPC = GrpcClientSpec.TYPE;
@@ -108,6 +112,7 @@ public final class ClientSpecTypes {
         map.put(HTTP, HttpClientSpec.class);
         map.put(MCP, McpClientSpec.class);
         map.put(SQL, SqlClientSpec.class);
+        map.put(FILE, FileClientSpec.class);
         map.put(GRPC, GrpcClientSpec.class);
         map.put(GRAPHQL, GraphqlClientSpec.class);
         map.put(SMITHY, SmithyClientSpec.class);
