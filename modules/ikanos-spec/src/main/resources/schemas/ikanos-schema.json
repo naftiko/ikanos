@@ -4420,6 +4420,10 @@
           "type": "string",
           "description": "Database password. Take it from `binds` (`{{DB_PASSWORD}}`); a literal password is a lint error."
         },
+        "authentication": {
+          "$ref": "#/$defs/SqlAuthentication",
+          "description": "Cloud login in place of `password`: each new connection signs in with a short-lived token of the identity the engine runs as. Needs `username`, and a TLS connection that checks the server's certificate, which is set by default and cannot be turned off."
+        },
         "driverClassName": {
           "type": "string",
           "description": "JDBC driver class, only for drivers that do not register themselves."
@@ -4434,6 +4438,91 @@
       },
       "required": [
         "url"
+      ],
+      "dependentSchemas": {
+        "authentication": {
+          "required": [
+            "username"
+          ],
+          "properties": {
+            "password": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SqlAuthentication": {
+      "description": "Cloud login of a `SqlConnection`. The credential comes from where the engine runs, never from the capability, and the token never appears in the URL, a log or an error. Each type needs its optional runtime module.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SqlAwsCredentialChain"
+        },
+        {
+          "$ref": "#/$defs/SqlGcpIam"
+        },
+        {
+          "$ref": "#/$defs/SqlAzureEntra"
+        }
+      ]
+    },
+    "SqlAwsCredentialChain": {
+      "type": "object",
+      "description": "IAM database authentication of Amazon RDS and Aurora, for PostgreSQL, MySQL and MariaDB, with the standard AWS credential chain (see `AwsCredentialChain`). `connection.url` must name the RDS endpoint itself, as the token is signed for its host and port: a custom DNS name or a tunnel is refused by the database. Requires the ikanos-sql-iam-aws module.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "awsCredentialChain"
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "description": "AWS region of the database, such as `eu-west-1`. Default: the region in the RDS host name. An Aurora global endpoint names none, so it needs this field."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "SqlGcpIam": {
+      "type": "object",
+      "description": "IAM database authentication of Google Cloud SQL (PostgreSQL, MySQL) and AlloyDB (PostgreSQL), with the application default credentials: `GOOGLE_APPLICATION_CREDENTIALS`, the gcloud default credentials, or the attached service account. The token is limited to signing in to the database, except with the gcloud credentials of a user, whose scopes are fixed. The only type that accepts a TLS mode without a host name check (`verify-ca`), since a certificate of a per-instance certificate authority names no host. Requires the ikanos-sql-iam-gcp module.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "gcpIam"
+        },
+        "service": {
+          "type": "string",
+          "enum": [
+            "cloudSql",
+            "alloyDb"
+          ],
+          "default": "cloudSql",
+          "description": "The Google Cloud service the database runs on, which decides the scope of the token."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "SqlAzureEntra": {
+      "type": "object",
+      "description": "Microsoft Entra authentication of Azure Database for PostgreSQL, Azure Database for MySQL and Azure SQL, with the identity of the environment: a service principal in the `AZURE_*` environment variables, a workload identity (AKS), then a managed identity. On Azure SQL the token alone names the user: `username` is required but not sent. Requires the ikanos-sql-iam-azure module.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "azureEntra"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Client ID of the user-assigned managed identity or of the workload identity. Default: `AZURE_CLIENT_ID`, else the system-assigned identity."
+        }
+      },
+      "required": [
+        "type"
       ],
       "additionalProperties": false
     },

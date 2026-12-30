@@ -85,15 +85,39 @@ final class SqlConsumedResult implements ConsumedResult {
      *   <li>class {@code 23} (integrity constraint): 409;</li>
      *   <li>{@link SQLTimeoutException} or SQLState {@code 57014} (query cancelled): 504;</li>
      *   <li>class {@code 08} (connection): 502, the database is unreachable;</li>
-     *   <li>no free pooled connection in time, with the database reachable: 503;</li>
+     *   <li>no free pooled connection in time, with the database reachable: 503, with a reason of
+     *       its own when the cloud gave no token or the database refused the login;</li>
      *   <li>anything else (syntax, access, a wrong read-only attestation, ...): 502, a problem
      *       for the operator or the author, not the caller.</li>
      * </ul>
      */
     static SqlConsumedResult failure(ConsumedOperationView operation, SQLException e) {
         int status = status(e);
-        return new SqlConsumedResult(operation, null, status, reason(status),
-                sanitized(e, reason(status)));
+        String login = status == 503 ? loginProblem(e) : null;
+        String reason = login != null ? login : reason(status);
+        return new SqlConsumedResult(operation, null, status, reason, sanitized(e, reason));
+    }
+
+    /**
+     * Why the pool could not open a connection, when the database was not the one to be busy or
+     * out of reach: the cloud gave no token, or the database refused the login.
+     *
+     * @return the reason, without any detail of the driver or the cloud, or {@code null}
+     */
+    static String loginProblem(SQLException e) {
+        Throwable cause = e;
+        for (int depth = 0; cause != null && depth < 10; depth++) {
+            if (cause instanceof SqlTokenDataSource.NoTokenException) {
+                return "No cloud credential to sign in to the database with";
+            }
+            if (cause instanceof SQLException sql && ((sql.getSQLState() != null
+                    && sql.getSQLState().startsWith("28")) || sql.getErrorCode() == 18456)) {
+                // Class 28 is an invalid authorization; SQL Server has error 18456 instead
+                return "The database refused the login";
+            }
+            cause = cause.getCause();
+        }
+        return null;
     }
 
     /**

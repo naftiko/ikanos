@@ -46,6 +46,7 @@ import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.validation.CallerRoot;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.consumes.sql.SqlAuthenticationSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
 import io.ikanos.spec.consumes.sql.SqlConnectionSpec;
 import io.ikanos.spec.consumes.sql.SqlOutParameterSpec;
@@ -61,8 +62,9 @@ import io.ikanos.spec.consumes.sql.SqlProcedureSpec;
  * <ul>
  *   <li><b>Build</b> — {@code connection.url}, {@code username} and {@code password} are
  *       resolved from the capability bindings once, never from call parameters, so a caller
- *       cannot choose the database. Driver properties that load classes or read local files are
- *       refused. Each statement is parsed once, in the MySQL dialect for MySQL and MariaDB URLs:
+ *       cannot choose the database. With {@code connection.authentication}, a short-lived cloud
+ *       token replaces the password ({@link SqlTokenLogin}). Driver properties that load classes
+ *       or read local files are refused. Each statement is parsed once, in the MySQL dialect for MySQL and MariaDB URLs:
  *       each {@code {{name}}} placeholder must name a declared input, every {@code sqlType} must be a
  *       JDBC type, and it must read.</li>
  *   <li><b>Start</b> — a HikariCP pool is created. With {@code discovery: verify} (the
@@ -139,9 +141,19 @@ public class SqlClientAdapter extends ClientAdapter {
     /** The query parameters of a pgjdbc URL, handed to the driver as properties. */
     private final Map<String, String> urlQuery;
     private final Map<String, Procedure> procedures;
+    /** The cloud login that replaces the password, or {@code null}. */
+    private final SqlTokenLogin tokenLogin;
     private volatile HikariDataSource pool;
+    /** What {@link #pool} opens its connections with under a cloud login, or {@code null}. */
+    private volatile SqlTokenDataSource tokenConnections;
 
     public SqlClientAdapter(Capability capability, SqlClientSpec spec) {
+        this(capability, spec, SqlTokenProviders.discovered());
+    }
+
+    /** With the providers of a cloud login. Package-private for tests. */
+    SqlClientAdapter(Capability capability, SqlClientSpec spec,
+            Iterable<SqlTokenProvider> tokenProviders) {
         super(capability, spec);
         String namespace = spec.getNamespace();
         SqlConnectionSpec connection = spec.getConnection();
@@ -168,6 +180,24 @@ public class SqlClientAdapter extends ClientAdapter {
                 : Map.of();
         this.procedures = Collections.unmodifiableMap(buildProcedures(spec,
                 jdbcUrl.dialect()));
+        this.tokenLogin = connection.getAuthentication() == null ? null
+                : tokenLogin(connection, bindings, tokenProviders);
+    }
+
+    private SqlTokenLogin tokenLogin(SqlConnectionSpec connection, Map<String, Object> bindings,
+            Iterable<SqlTokenProvider> tokenProviders) {
+        SqlAuthenticationSpec declared = connection.getAuthentication();
+        SqlAuthenticationSpec resolved = new SqlAuthenticationSpec(declared.getType());
+        resolved.setService(declared.getService());
+        resolved.setRegion(resolveFromBindings(getNamespace(), "connection.authentication.region",
+                declared.getRegion(), bindings));
+        resolved.setClientId(resolveFromBindings(getNamespace(),
+                "connection.authentication.clientId", declared.getClientId(), bindings));
+        int longest = procedures.values().stream()
+                .mapToInt(procedure -> timeoutSeconds(procedure.spec())).max().orElse(0);
+        return SqlTokenLogin.of(getNamespace(), resolved, new SqlTokenLogin.Connection(url,
+                username, password, properties, connection.getDriverClassName(), longest),
+                tokenProviders);
     }
 
     static Map<String, Procedure> buildProcedures(SqlClientSpec spec,
@@ -805,9 +835,10 @@ public class SqlClientAdapter extends ClientAdapter {
     }
 
     private void log(Procedure procedure, SQLException e) {
+        String login = SqlConsumedResult.loginProblem(e);
         LOGGER.log(Level.WARNING, "SQL procedure " + getNamespace() + "." + procedure.name()
                 + " failed with SQLState " + e.getSQLState() + ", vendor code "
-                + e.getErrorCode(), e);
+                + e.getErrorCode() + (login != null ? ": " + login : ""), e);
     }
 
     @Override
@@ -815,7 +846,9 @@ public class SqlClientAdapter extends ClientAdapter {
         if (pool != null) {
             return;
         }
-        HikariConfig config = poolConfig();
+        SqlTokenDataSource tokens = openTokenLogin();
+        HikariConfig config = tokens == null ? poolConfig()
+                : bounded(new HikariConfig(), tokens);
         HikariDataSource created;
         try {
             created = new HikariDataSource(config);
@@ -823,6 +856,7 @@ public class SqlClientAdapter extends ClientAdapter {
             // Hikari's message quotes the JDBC URL with only password= masked, so a
             // user:password@ or user/password@ URL would reach the startup output in clear.
             // Neither the message nor the cause is kept.
+            close(tokens);
             throw new IllegalStateException("consumes type sql '" + getNamespace()
                     + "' (system " + jdbcUrl.system() + ") cannot create its connection pool: "
                     + poolFailure(e));
@@ -834,10 +868,32 @@ public class SqlClientAdapter extends ClientAdapter {
                 // an Error too: a pre-JDBC 4 driver throws AbstractMethodError, and the pool's
                 // threads must not outlive a failed start
                 created.close();
+                close(tokens);
                 throw e;
             }
         }
+        tokenConnections = tokens;
         pool = created;
+    }
+
+    /** @return the connections of a cloud login, or {@code null} for a login by password */
+    private SqlTokenDataSource openTokenLogin() {
+        if (tokenLogin == null) {
+            return null;
+        }
+        try {
+            return tokenLogin.open();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("consumes type sql '" + getNamespace()
+                    + "' (system " + jdbcUrl.system() + ") cannot prepare its cloud login: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private static void close(SqlTokenDataSource tokens) {
+        if (tokens != null) {
+            tokens.close();
+        }
     }
 
     /**
@@ -868,7 +924,8 @@ public class SqlClientAdapter extends ClientAdapter {
         } catch (SQLException e) {
             throw new IllegalStateException("consumes type sql '" + getNamespace() + "' ("
                     + jdbcUrl.spanTarget() + ") failed discovery: cannot connect (SQLState "
-                    + e.getSQLState() + ")", e);
+                    + e.getSQLState() + ")" + (SqlConsumedResult.loginProblem(e) != null
+                            ? ": " + SqlConsumedResult.loginProblem(e) : ""), e);
         }
         if (!problems.isEmpty()) {
             throw new IllegalStateException("consumes type sql '" + getNamespace() + "' ("
@@ -1045,6 +1102,21 @@ public class SqlClientAdapter extends ClientAdapter {
             // pgjdbc ignores setReadOnly(true) in autocommit unless readOnlyMode is always
             config.addDataSourceProperty("readOnlyMode", "always");
         }
+        return bounded(config, null);
+    }
+
+    /**
+     * What the pools of both logins share.
+     *
+     * @param tokens the connections of a cloud login, whose source takes the place of the URL and
+     *     the credentials in the configuration, or {@code null}
+     */
+    private HikariConfig bounded(HikariConfig config, SqlTokenDataSource tokens) {
+        SqlClientSpec spec = getSqlClientSpec();
+        if (tokens != null) {
+            config.setPoolName("ikanos-sql-" + spec.getNamespace());
+            config.setDataSource(tokens);
+        }
         config.setAutoCommit(true);
         // Do not wait for a connection at start: a database that is down only fails the calls
         // that need it. The pool still opens its connections in the background.
@@ -1083,5 +1155,8 @@ public class SqlClientAdapter extends ClientAdapter {
         if (current != null) {
             current.close();
         }
+        SqlTokenDataSource tokens = tokenConnections;
+        tokenConnections = null;
+        close(tokens);
     }
 }
