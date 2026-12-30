@@ -151,7 +151,7 @@ public final class RetryPolicy {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof ConnectException && cause.getMessage() != null
                     && cause.getMessage().startsWith(NOT_ESTABLISHED)
-                    // Not the refusal of a proxy, which has its own cause
+                    // Not a failure Restlet gives another cause to, which is no lost handshake
                     && (cause.getCause() == null
                             || CLOSED.equals(cause.getCause().getMessage()))) {
                 return true;
