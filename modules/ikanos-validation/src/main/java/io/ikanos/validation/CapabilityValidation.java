@@ -94,13 +94,16 @@ public final class CapabilityValidation {
     }
 
     /**
-     * Reads a capability document as {@code ikanos validate} does: YAML only, with aliases
-     * refused.
+     * Reads a capability document as {@code ikanos validate} does: YAML only, within the limits
+     * of every Ikanos document ({@link SpecDocuments}: at most 3 MiB, 100 levels of nesting, no
+     * alias).
      *
      * @param file a {@code .yml} or {@code .yaml} file
      * @return the document
      * @throws IOException when the file cannot be read
-     * @throws IllegalArgumentException when the file is not YAML or uses an alias
+     * @throws IllegalArgumentException when the file name is not {@code .yml} or {@code .yaml}
+     * @throws tools.jackson.core.exc.StreamReadException when the document breaks one of those
+     *         limits (an alias included) or is not well-formed YAML
      */
     public static JsonNode read(Path file) throws IOException {
         String fileName = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
