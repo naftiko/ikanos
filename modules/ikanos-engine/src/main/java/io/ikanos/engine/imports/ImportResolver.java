@@ -66,6 +66,7 @@ public final class ImportResolver<T> {
             }
 
             T resolved = resolveOne(strategy.toDirective(entry), capabilityDir);
+            strategy.applyImport(entry, resolved);
             entries.set(i, resolved);
         }
 

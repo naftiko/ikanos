@@ -18,6 +18,7 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.MediaType;
+import org.restlet.data.Method;
 import org.restlet.data.Status;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
@@ -43,6 +44,7 @@ import io.ikanos.engine.exposes.mcp.files.OriginAllowlist;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.validation.CallerClaimMissingException;
+import io.ikanos.validation.ReadOnlyConsumesValidator;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.MappedOutputSize;
 import io.ikanos.engine.util.OutputSelection;
@@ -961,6 +963,10 @@ public class ResourceRestlet extends Restlet {
 
                 if (httpAdapter.getHttpClientSpec().getNamespace()
                         .equals(forwardSpec.getTargetNamespace())) {
+                    if (httpAdapter.isLimitedToReads() && !ReadOnlyConsumesValidator
+                            .isReadMethod(request.getMethod().getName())) {
+                        return refuseForwardedWrite(response, forwardSpec.getTargetNamespace());
+                    }
                     try {
                         // Prepare the HTTP client request
                         String path = (String) request.getAttributes().get("path");
@@ -1085,6 +1091,22 @@ public class ResourceRestlet extends Restlet {
      */
     static boolean signsWithAwsSigV4(AuthenticationSpec authentication) {
         return authentication instanceof AwsSigV4AuthenticationSpec;
+    }
+
+    /**
+     * Answers {@code 405} to a request whose method may write, forwarded to an adapter that is
+     * {@code readOnly: true} (#1601): nothing is sent upstream. {@code Allow} names the methods
+     * that read, and those of the resource's own operations.
+     */
+    private boolean refuseForwardedWrite(Response response, String targetNamespace) {
+        response.setStatus(Status.CLIENT_ERROR_METHOD_NOT_ALLOWED);
+        response.getAllowedMethods().addAll(List.of(Method.GET, Method.HEAD, Method.OPTIONS));
+        for (RestServerOperationSpec operation : getResourceSpec().getOperations().values()) {
+            response.getAllowedMethods().add(Method.valueOf(operation.getMethod()));
+        }
+        response.setEntity("A forward to '" + targetNamespace + "' only reads: its adapter is"
+                + " readOnly.", MediaType.TEXT_PLAIN);
+        return true;
     }
 
     /**

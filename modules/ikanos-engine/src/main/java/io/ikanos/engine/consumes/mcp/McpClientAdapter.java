@@ -52,6 +52,7 @@ import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.validation.CallerRoot;
+import io.ikanos.validation.ReadOnlyConsumesValidator;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
@@ -110,6 +111,8 @@ public class McpClientAdapter extends ClientAdapter {
     /** The transport to the upstream, on Restlet's MCP client: started and stopped with the adapter. */
     private final RestletUpstreamTransport transport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
+    /** With {@code readOnly: true}, the tools whose upstream annotations were checked. */
+    private final Set<String> checkedReads = ConcurrentHashMap.newKeySet();
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -264,6 +267,11 @@ public class McpClientAdapter extends ClientAdapter {
     @Override
     public boolean declaresOperation(String operationName) {
         return getMcpClientSpec().getTools().containsKey(operationName);
+    }
+
+    @Override
+    protected List<String> findWrites() {
+        return ReadOnlyConsumesValidator.findErrors(getSpec());
     }
 
     @Override
@@ -501,16 +509,19 @@ public class McpClientAdapter extends ClientAdapter {
      * repeats or after {@link #MAX_LIST_PAGES} pages.
      */
     List<JsonNode> listTools() {
-        List<JsonNode> tools = new ArrayList<>();
-        Set<String> seenCursors = new HashSet<>();
-        String cursor = null;
-        int pages = 0;
         Map<String, Object> templates = ConsumedAuthentication.withBindings(null,
                 getCapability() != null ? getCapability().getBindings() : null);
         // Listing has no call parameters: a credential that takes its value from one cannot be
         // rendered here, so tools/list goes without it rather than with a half-rendered one (#843)
-        boolean withCredential =
-                ConsumedAuthentication.canRender(getMcpClientSpec().getAuthentication(), templates);
+        return listTools(templates, ConsumedAuthentication
+                .canRender(getMcpClientSpec().getAuthentication(), templates));
+    }
+
+    private List<JsonNode> listTools(Map<String, Object> templates, boolean withCredential) {
+        List<JsonNode> tools = new ArrayList<>();
+        Set<String> seenCursors = new HashSet<>();
+        String cursor = null;
+        int pages = 0;
         do {
             if (++pages > MAX_LIST_PAGES) {
                 throw new McpClientException("Upstream MCP server " + getEndpoint()
@@ -569,7 +580,13 @@ public class McpClientAdapter extends ClientAdapter {
                             + " upstream argument '" + required + "'");
                 }
             }
-            warnOnHintMismatch(tool, upstream.path("annotations"));
+            if (!isLimitedToReads()) {
+                warnOnHintMismatch(tool, upstream.path("annotations"));
+            } else if (saysItWrites(upstream.path("annotations"))) {
+                problems.add("tool '" + tool.getName() + "' " + WRITES_UPSTREAM);
+            } else {
+                checkedReads.add(tool.getName());
+            }
             JsonNode outputSchema = upstream.get("outputSchema");
             if (outputSchema != null && outputSchema.isObject()) {
                 try {
@@ -586,6 +603,45 @@ public class McpClientAdapter extends ClientAdapter {
             throw new IllegalStateException("consumes type mcp '" + getNamespace() + "' ("
                     + getEndpoint() + ") failed discovery: " + String.join("; ", problems));
         }
+    }
+
+    /**
+     * With {@code readOnly: true} on the entry, refuses a call before it is sent when the
+     * upstream's annotations say that the tool writes, or cannot be read. Discovery checked the
+     * tools at start-up; with {@code discovery: off}, the first call of a tool lists them, with
+     * the credential of the call.
+     */
+    void checkOnlyReads(String toolName, Map<String, Object> templates) {
+        if (!isLimitedToReads() || checkedReads.contains(toolName)) {
+            return;
+        }
+        JsonNode upstream = listTools(templates, true).stream()
+                .filter(tool -> toolName.equals(tool.path("name").asString())).findFirst()
+                .orElseThrow(() -> new McpClientException("MCP tool " + getNamespace() + "."
+                        + toolName + " was not called: the adapter is readOnly: true, and the"
+                        + " upstream does not list the tool, so nothing tells whether it only"
+                        + " reads"));
+        if (saysItWrites(upstream.path("annotations"))) {
+            throw new McpClientException("MCP tool " + getNamespace() + "." + toolName
+                    + " was not called: it " + WRITES_UPSTREAM);
+        }
+        checkedReads.add(toolName);
+    }
+
+    private static final String WRITES_UPSTREAM = "is on an adapter with readOnly: true, but the"
+            + " upstream's annotations say that it writes";
+
+    /**
+     * Whether annotations contradict a local {@code hints.readOnly: true}: a {@code readOnlyHint}
+     * other than {@code true}, or none beside {@code destructiveHint: true}. An upstream that
+     * says nothing does not contradict it.
+     */
+    static boolean saysItWrites(JsonNode annotations) {
+        JsonNode readOnly = annotations.path("readOnlyHint");
+        if (readOnly.isMissingNode() || readOnly.isNull()) {
+            return annotations.path("destructiveHint").asBoolean(false);
+        }
+        return !readOnly.isBoolean() || !readOnly.booleanValue();
     }
 
     private void warnOnHintMismatch(McpClientToolSpec tool, JsonNode annotations) {

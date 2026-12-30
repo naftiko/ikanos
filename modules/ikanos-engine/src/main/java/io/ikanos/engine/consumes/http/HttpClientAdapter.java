@@ -61,6 +61,7 @@ import tools.jackson.core.StreamReadFeature;
 import io.ikanos.validation.RequestHeaders;
 
 import io.ikanos.validation.ConsumedHeaderValidator;
+import io.ikanos.validation.ReadOnlyConsumesValidator;
 /**
  * HTTP Client Adapter implementation
  */
@@ -280,6 +281,11 @@ public class HttpClientAdapter extends ClientAdapter {
     @Override
     public boolean declaresOperation(String operationName) {
         return getOperationSpec(operationName) != null;
+    }
+
+    @Override
+    protected List<String> findWrites() {
+        return ReadOnlyConsumesValidator.findErrors(getSpec());
     }
 
     /**

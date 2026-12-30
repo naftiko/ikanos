@@ -211,6 +211,9 @@ public final class CapabilityValidation {
         // The trustedResponseHeaders lists the engine refuses at load time (#1002)
         List<String> forwardErrors = spec != null
                 ? TrustedResponseHeaders.findErrors(spec) : List.of();
+        // The writes of a consumed adapter limited to reads (#1601), on the expanded operations
+        List<String> readOnlyErrors = spec != null
+                ? ReadOnlyConsumesValidator.findErrors(spec) : List.of();
 
         // Expand the shared definitions the way the engine does at load time (#910), on the
         // document's own MCP adapters and aggregates: imported ones are checked on load.
@@ -295,6 +298,7 @@ public final class CapabilityValidation {
         add(problems, "Invalid consumed query parameter: ", queryParameterErrors);
         add(problems, "Invalid header: ", headerErrors);
         add(problems, "", forwardErrors);
+        add(problems, "", readOnlyErrors);
         add(problems, "Invalid definitions: ", definitions.errors());
         add(problems, "", inferredCallErrors);
         add(problems, "Invalid output mapping: ", outputMappingErrors);

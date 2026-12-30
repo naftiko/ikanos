@@ -279,4 +279,41 @@ public abstract class ClientAdapter extends Adapter {
         return false;
     }
 
+    /** @return whether the {@code consumes} entry declares {@code readOnly: true} (#1601) */
+    public boolean isLimitedToReads() {
+        ClientSpec current = spec.get();
+        return current != null && current.readsOnly();
+    }
+
+    /**
+     * The operations this adapter declares that are not known to only read, asked when its entry
+     * declares {@code readOnly: true}. By default the adapter is refused as a whole: a type that
+     * does not check its operations must not look limited to reads when it is not.
+     *
+     * @return one message per operation to refuse, empty when they all only read
+     */
+    protected List<String> findWrites() {
+        return List.of("consumes '" + getNamespace() + "' is readOnly: true, which its type"
+                + (spec.get() != null ? " '" + spec.get().getType() + "'" : "")
+                + " does not support");
+    }
+
+    /**
+     * Refuses the client adapters limited to reads that declare a write.
+     *
+     * @param clients the client adapters, built
+     * @throws IllegalArgumentException naming every write
+     */
+    public static void refuseWritesOfReadOnly(List<ClientAdapter> clients) {
+        List<String> errors = new ArrayList<>();
+        for (ClientAdapter client : clients) {
+            if (client.isLimitedToReads()) {
+                errors.addAll(client.findWrites());
+            }
+        }
+        if (!errors.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", errors));
+        }
+    }
+
 }

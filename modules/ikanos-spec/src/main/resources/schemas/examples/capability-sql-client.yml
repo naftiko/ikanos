@@ -34,6 +34,8 @@ capability:
     - type: "sql"
       namespace: "erp"
       description: "ERP customer master data on PostgreSQL."
+      # Only reads: a procedure with readOnly: false fails the load
+      readOnly: true
       connection:
         url: "{{JDBC_URL}}"
         username: "{{DB_USER}}"

@@ -76,6 +76,7 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BindingResolver;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.validation.QualifiedName;
+import io.ikanos.validation.ReadOnlyConsumesValidator;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.exposes.control.ControlServerSpec;
@@ -379,6 +380,7 @@ public class Capability {
         ConsumedQueryParameterValidator.validate(spec);
         ForwardTrustedHeadersValidator.validate(spec);
         ConsumedHeaderValidator.validate(spec);
+        ReadOnlyConsumesValidator.validate(spec);
         List<String> unsupportedAuthentication = ConsumedAuthentication.findUnsupported(spec);
         if (!unsupportedAuthentication.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", unsupportedAuthentication));
@@ -421,6 +423,8 @@ public class Capability {
             // read-only exposed entry must not reach a consumed write either: the readOnly of a
             // contract-described adapter may come from its contract, known only now.
             ConsumedWriteExposure.validate(spec.getCapability(), this, clientList);
+            // Nor may an adapter limited to reads declare a write that only its contract tells
+            ClientAdapter.refuseWritesOfReadOnly(clientList);
             ConsumedReferenceValidator.validate(spec.getCapability(), clientList);
             // A script step whose runtime module is missing fails here rather than on its first
             // call; the runtimes are loaded only when the capability has a script step (#748).

@@ -384,6 +384,15 @@ public abstract class ContractClientAdapter extends ClientAdapter {
         return declaresOperation(operationName) && !isReadOnly(operationName);
     }
 
+    @Override
+    protected List<String> findWrites() {
+        return getContractSpec().operations().keySet().stream().filter(this::isWriteOperation)
+                .map(name -> "consumes '" + getNamespace() + "' is readOnly: true, but neither"
+                        + " the readOnly of its operation '" + name + "' nor its contract says"
+                        + " that it only reads")
+                .toList();
+    }
+
     /**
      * @param operationName the operation's call name
      * @return whether the contract says the operation only reads
