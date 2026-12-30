@@ -531,20 +531,29 @@ public final class McpTaskService {
      */
     public Optional<ObjectNode> get(String taskId, String principal) {
         ExecutionRecord record = find(taskId, principal);
-        if (record != null && record.status() == ExecutionStatus.SUSPENDED
-                && !isRunning(record.executionId())) {
-            // Read before the worker check: a worker resumed by tasks/update may have ended in
-            // between, leaving this record stale (input_required with the answered questions).
-            // Once no worker runs the task, a second read shows what its last worker left.
-            record = find(taskId, principal);
+        // Whether a worker ran the task when the suspended record above was checked. Decided
+        // once: a worker that ends after this check must not make the stale record read as
+        // waiting again.
+        boolean workerSeen = false;
+        if (record != null && record.status() == ExecutionStatus.SUSPENDED) {
+            workerSeen = isRunning(record.executionId());
+            if (!workerSeen) {
+                // Read before the worker check: a worker resumed by tasks/update may have ended
+                // in between, leaving this record stale (input_required with the answered
+                // questions). Once no worker runs the task, a second read shows what its last
+                // worker left.
+                record = find(taskId, principal);
+            }
         }
         if (record == null) {
             return Optional.empty();
         }
         ObjectNode node = switch (record.status()) {
             case RUNNING -> describe(taskId, record, "working");
-            // Answered and resubmitted, but its worker has not picked it up yet: working.
-            case SUSPENDED -> isRunning(record.executionId())
+            // Answered and resubmitted, but its worker has not picked it up yet, or still runs
+            // it: working. Checked again for a worker tasks/update submitted after the second
+            // read.
+            case SUSPENDED -> workerSeen || isRunning(record.executionId())
                     ? describe(taskId, record, "working") : waiting(taskId, record);
             case CANCELLED -> describe(taskId, record, "cancelled");
             case COMPLETED, FAILED -> terminal(taskId, record);

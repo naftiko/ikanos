@@ -17,18 +17,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.engine.execution.ExecutionTree;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -43,6 +48,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ConcurrentAppendException;
+import io.ikanos.durable.store.ExecutionIndex;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.durable.store.FaultInjectingStores;
@@ -299,16 +305,14 @@ public class McpTaskServiceTest {
     @Test
     void getShouldNotShowAnAnsweredRoundWhenTheResumedWorkerEndsWhileItReads() {
         Stores base = MemoryStoreProvider.openStores(Clock.systemUTC());
-        java.util.concurrent.atomic.AtomicReference<Runnable> afterFind =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        io.ikanos.durable.store.ExecutionIndex index = (io.ikanos.durable.store.ExecutionIndex)
-                java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
-                        new Class<?>[] {io.ikanos.durable.store.ExecutionIndex.class},
+        AtomicReference<Runnable> afterFind = new AtomicReference<>();
+        ExecutionIndex index = (ExecutionIndex) Proxy.newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[] {ExecutionIndex.class},
                         (proxy, method, args) -> {
                             Object result;
                             try {
                                 result = method.invoke(base.index(), args);
-                            } catch (java.lang.reflect.InvocationTargetException e) {
+                            } catch (InvocationTargetException e) {
                                 throw e.getCause();
                             }
                             if ("findByLabel".equals(method.getName())) {
@@ -354,8 +358,7 @@ public class McpTaskServiceTest {
     /** Holds every task until {@link #runHeld} runs them on the calling thread. */
     private static final class HeldExecutor extends AbstractExecutorService {
 
-        private final java.util.Queue<Runnable> held =
-                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        private final Queue<Runnable> held = new ConcurrentLinkedQueue<>();
 
         void runHeld() {
             Runnable next;
