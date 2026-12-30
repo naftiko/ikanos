@@ -221,7 +221,7 @@ public final class AgentSchedules {
     private final Starter starter;
     private volatile AccessCheck access = schedule -> true;
     private volatile Map<String, Long> active = Map.of();
-    /** The schedules this process cannot read, and until when it leaves each alone. */
+    /** The schedules this process cannot fire yet, and until when it leaves each alone. */
     private final Map<String, Instant> aside = new LinkedHashMap<>();
 
     AgentSchedules(ScheduleStore store, PayloadCodec codec, SecretKey key, Clock clock,
@@ -784,6 +784,11 @@ public final class AgentSchedules {
             }
             try {
                 fire(schedule, now);
+            } catch (TriggeredExecutions.StartInProgressException e) {
+                // This time alone is to be tried again soon: the others are not held up by it
+                synchronized (aside) {
+                    aside.put(schedule.id(), now.plus(RECHECK));
+                }
             } catch (IllegalStateException e) {
                 // The store, or a start that cannot be recorded now: the read is made again
                 throw e;
@@ -801,7 +806,7 @@ public final class AgentSchedules {
             return RECHECK;
         }
         Duration wait = Duration.between(clock.instant(), earliest.get());
-        if (wait.isNegative()) {
+        if (!wait.isPositive()) {
             // Due already: one that came due meanwhile, read at once, or one set aside
             Set<String> left = setAside(clock.instant());
             if (left.isEmpty()) {

@@ -940,17 +940,19 @@ class AgentSchedulesTest {
                             }
                         }), stores.index(), stores.queue(), stores.inbox(), stores.blobs(),
                 stores.events(), stores.subscriptions(), stores.schedules(), stores.onClose());
+        String next = create(BOB, "Q-2", "{\"at\": \"2026-12-24T12:01:00Z\"}");
         Replica cut = replica("a", stores.schedules(), key);
-        clock.plus(Duration.ofHours(2));
+        clock.plus(Duration.ofHours(3));
         assertThrows(IllegalStateException.class, cut.schedules::fireDue);
-        assertThrows(IllegalStateException.class, cut.schedules::fireDue,
+        assertEquals(AgentSchedules.RECHECK, cut.schedules.fireDue());
+        assertTrue(stores.schedules().get(id).isPresent(),
                 "That start may still be in progress on another replica");
-        assertTrue(stores.schedules().get(id).isPresent());
+        assertTrue(stores.schedules().get(next).isEmpty(), "It holds no other schedule up");
 
         clock.plus(Duration.ofSeconds(31));
         cut.schedules.fireDue();
 
-        assertEquals(1, cut.started.size());
+        assertEquals(2, cut.started.size());
         assertTrue(stores.schedules().get(id).isEmpty());
         assertTrue(audit.getLast().startsWith("schedule.completed id=" + id), audit.getLast());
     }

@@ -56,7 +56,8 @@ import tools.jackson.databind.node.ArrayNode;
  * {@link #IDENTITY_PATTERN}, or sent in more than one header is ignored rather than cleaned up.
  * Except for a blank value, ignoring one logs a {@link RateLimitedWarning} naming where it came
  * from and why, never the value itself, so a misconfigured gateway or identity provider can be
- * spotted. Resolved per request. The identity is for audit only: it never authorizes anything.
+ * spotted. Resolved per request. The identity never decides whether a request is allowed. Beside
+ * audit, a forwarded one says whose tasks and schedules are whose.
  */
 public class AgentIdentityResolver {
 

@@ -32,8 +32,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * <li>{@code none}: do not record an agent identity.</li>
  * </ul>
  *
- * The identity is used for audit only: it never authorizes a request and is never forwarded to
- * consumed APIs.
+ * The identity never authorizes a request and is never forwarded to consumed APIs. Beside audit, a
+ * {@code forwarded} one owns the tasks and the schedules created with it, so the gateway must give
+ * each caller its own.
  */
 public class McpTrustSpec {
 

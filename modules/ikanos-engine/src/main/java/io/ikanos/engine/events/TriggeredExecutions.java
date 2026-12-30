@@ -266,6 +266,20 @@ final class TriggeredExecutions {
         };
     }
 
+    /**
+     * The start of one event may still be in progress on another replica: that event is to be
+     * given again later, while the store takes the starts of the others.
+     */
+    static final class StartInProgressException extends IllegalStateException {
+
+        private static final long serialVersionUID = 1L;
+
+        StartInProgressException(String flow) {
+            super("The start of flow '" + flow + "' for this event is in progress elsewhere;"
+                    + " try again later");
+        }
+    }
+
     /** Whether starts are recorded before they are acknowledged. */
     boolean isDurable() {
         return runner != null;
@@ -436,8 +450,7 @@ final class TriggeredExecutions {
             Optional<ExecutionRecord> record = runner.record(id);
             if (record.isEmpty() && busy) {
                 // Leased by another replica's start that has not indexed it yet
-                throw new IllegalStateException("The start of flow '" + trigger.ref()
-                        + "' for this event is in progress elsewhere; try again later");
+                throw new StartInProgressException(trigger.ref());
             }
             if (record.isEmpty()) {
                 // Removed since, by retention: its key is no longer kept, and the next
@@ -453,8 +466,7 @@ final class TriggeredExecutions {
                 // (or the follower reads the event again) rather than the event being taken
                 // for a repeat and lost.
                 if (created.plus(runner.leaseFor()).isAfter(now)) {
-                    throw new IllegalStateException("The start of flow '" + trigger.ref()
-                            + "' for this event is in progress elsewhere; try again later");
+                    throw new StartInProgressException(trigger.ref());
                 }
                 continue;
             }
