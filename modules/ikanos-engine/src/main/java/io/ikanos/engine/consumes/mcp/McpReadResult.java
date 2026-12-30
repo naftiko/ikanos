@@ -178,6 +178,38 @@ public final class McpReadResult implements ConsumedResult {
         return bytes;
     }
 
+    /**
+     * Fails when the {@code blob} contents of a read, decoded, come to more than {@code maxBytes}
+     * together: an exposed resource that passes them through holds them to its
+     * {@code maxBinarySize}, as it holds any binary answer.
+     *
+     * @throws BinarySizeExceededException when they do
+     */
+    public void requireBlobsWithin(long maxBytes) throws BinarySizeExceededException {
+        if (!resource) {
+            return;
+        }
+        long total = 0;
+        for (JsonNode content : contents()) {
+            if (content.has("blob")) {
+                total += decodedSize(content.path("blob").asString(""));
+            }
+        }
+        if (total > maxBytes) {
+            throw new BinarySizeExceededException(total, maxBytes);
+        }
+    }
+
+    /** The size of base64 text once decoded, without decoding it. */
+    static long decodedSize(String base64) {
+        int length = base64.length();
+        int padding = 0;
+        while (padding < 2 && length - padding > 0 && base64.charAt(length - padding - 1) == '=') {
+            padding++;
+        }
+        return Math.max(0L, (long) length * 3 / 4 - padding);
+    }
+
     @Override
     public ConsumedOperationView operation() {
         return operation;

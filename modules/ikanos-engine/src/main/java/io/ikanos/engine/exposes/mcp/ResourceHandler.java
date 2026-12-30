@@ -631,9 +631,11 @@ public class ResourceHandler {
      * under the requested URI: no URI of the upstream reaches the caller. The resource's own
      * {@code mimeType}, when declared, replaces the upstream's. The upstream's {@code ttlMs} is
      * capped by the resource's own {@code ttlMs}, and only applies with {@code ttlFromUpstream}.
+     * Its {@code blob} contents are held to the {@code maxBinarySize} cap, as any binary answer.
      */
-    private static List<ResourceContent> passThrough(McpServerResourceSpec spec, String uri,
-            McpReadResult read) {
+    private List<ResourceContent> passThrough(McpServerResourceSpec spec, String uri,
+            McpReadResult read) throws IOException {
+        read.requireBlobsWithin(read.operation().maxBinaryBytes(maxBinarySize));
         Freshness freshness = freshness(spec, read);
         List<ResourceContent> contents = new ArrayList<>();
         for (tools.jackson.databind.JsonNode content : read.contents()) {

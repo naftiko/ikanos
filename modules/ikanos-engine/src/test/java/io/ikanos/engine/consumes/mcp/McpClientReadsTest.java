@@ -25,6 +25,7 @@ import org.restlet.ext.mcp.McpProtocol;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.engine.consumes.Freshness;
+import io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -89,6 +90,27 @@ class McpClientReadsTest {
                 {"contents":[{"uri":"a://1","mimeType":"image/png","blob":"AQID"}]}""");
 
         assertEquals(3, result.bytes(10).length);
+    }
+
+    @Test
+    void requireBlobsWithinShouldRefuseBlobsLargerThanTheCapTogether() throws Exception {
+        McpReadResult result = read("""
+                {"contents":[{"uri":"a://1","blob":"AQID"},{"uri":"a://2","blob":"AQ=="},
+                 {"uri":"a://3","text":"ignored"}]}""");
+
+        // 3 + 1 decoded bytes
+        result.requireBlobsWithin(4);
+        BinarySizeExceededException error = assertThrows(BinarySizeExceededException.class,
+                () -> result.requireBlobsWithin(3));
+        assertEquals(4, error.getSizeBytes());
+    }
+
+    @Test
+    void decodedSizeShouldDeductThePadding() {
+        assertEquals(3, McpReadResult.decodedSize("AQID"));
+        assertEquals(2, McpReadResult.decodedSize("AQI="));
+        assertEquals(1, McpReadResult.decodedSize("AQ=="));
+        assertEquals(0, McpReadResult.decodedSize(""));
     }
 
     @Test
