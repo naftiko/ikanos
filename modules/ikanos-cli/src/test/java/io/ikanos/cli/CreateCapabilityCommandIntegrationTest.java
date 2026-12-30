@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 import io.ikanos.Cli;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
-import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.spec.util.SpecDocuments;
 import org.junit.jupiter.api.Test;
 import picocli.CommandLine;
 
@@ -64,7 +64,7 @@ public class CreateCapabilityCommandIntegrationTest {
             assertFalse(Pattern.compile("(?m)^\\s*display:").matcher(content).find(),
                     "The generated capability should not use the removed `display` key");
             IkanosSpec spec = IkanosMappers.lenientYaml().readValue(
-                    YamlAliases.reject(Files.readAllBytes(yaml)), IkanosSpec.class);
+                    SpecDocuments.read(yaml), IkanosSpec.class);
             assertEquals(capabilityName, spec.getInfo().getTitle(),
                     "The generated capability should load, with its name as the title");
         } finally {

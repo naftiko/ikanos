@@ -15,6 +15,7 @@ package io.ikanos.cli;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +25,7 @@ import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.stream.Stream;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.SpecDocuments;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
@@ -80,10 +82,15 @@ public class MigrateCommand implements Callable<Integer> {
         int failed = 0;
         for (Path file : files) {
             try {
-                String text = Files.readString(file, StandardCharsets.UTF_8);
+                String text;
                 String migrated;
                 List<String> left;
                 try {
+                    // Read up to the size limit of an Ikanos document, never past it, and
+                    // fail on bytes that are not UTF-8 rather than rewrite them
+                    text = StandardCharsets.UTF_8.newDecoder()
+                            .decode(ByteBuffer.wrap(SpecDocuments.readWithinSize(file)))
+                            .toString();
                     migrated = migrate(file, text);
                     // A form the text rewrite does not handle (a flow-style 'steps: {...}', a
                     // step written as a '{...}' map over several lines) is reported, not passed
@@ -127,9 +134,13 @@ public class MigrateCommand implements Callable<Integer> {
     }
 
     static String migrate(Path file, String text) {
-        return file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json")
-                ? StepsMigrator.migrateJson(text)
-                : StepsMigrator.migrateYaml(text);
+        // Within the limits of every Ikanos document, or skipped as one that cannot be read
+        if (file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json")) {
+            SpecDocuments.checkJson(text.getBytes(StandardCharsets.UTF_8), file.toString());
+            return StepsMigrator.migrateJson(text);
+        }
+        SpecDocuments.check(text, file.toString());
+        return StepsMigrator.migrateYaml(text);
     }
 
     /** The {@code steps} still in the earlier form once {@code migrated} is read back. */

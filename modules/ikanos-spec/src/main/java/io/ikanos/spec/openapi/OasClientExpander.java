@@ -52,6 +52,7 @@ import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.consumes.oas.OasOperationSpec;
+import io.ikanos.spec.util.SpecDocuments;
 import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
@@ -422,42 +423,29 @@ public final class OasClientExpander {
      * parser's default of 3 Mi code points.
      */
     static JsonNode readTree(byte[] content) {
-        int i = 0;
-        if (content.length >= 3 && (content[0] & 0xFF) == 0xEF && (content[1] & 0xFF) == 0xBB
-                && (content[2] & 0xFF) == 0xBF) {
-            i = 3;
-        }
-        while (i < content.length && Character.isWhitespace(content[i])) {
-            i++;
-        }
-        if (i < content.length && (content[i] == '{' || content[i] == '[')) {
+        if (SpecDocuments.looksLikeJson(content)) {
+            SpecDocuments.checkJson(content, "the contract", ContractFiles.MAX_CONTRACT_BYTES);
             return JsonMapper.builder().build().readTree(content);
         }
+        // Size, nesting, aliases and well-formedness, refused without quoting the document;
+        // swagger-parser expands aliases with no bound, so nested ones could exhaust the heap
+        SpecDocuments.check(content, "the contract", ContractFiles.MAX_CONTRACT_BYTES);
         YAMLFactory factory = YAMLFactory.builder().loadSettings(LoadSettings.builder()
                 .setCodePointLimit(MAX_YAML_CODE_POINTS).build()).build();
         YAMLMapper mapper = YAMLMapper.builder(factory).build();
-        rejectAliasesAndTags(mapper, content);
+        rejectTags(mapper, content);
         return mapper.readTree(content);
     }
 
     /**
-     * Refuses a YAML alias: swagger-parser expands aliases with no bound, so nested ones can
-     * exhaust the heap, and Ikanos documents do not support them either ({@code YamlAliases}).
+     * Refuses a YAML tag: it makes the two YAML readers disagree on a value, as
+     * {@code '$ref: !!binary ...'} is binary to this check and its base64 text, a path, to
+     * swagger-parser.
      */
-    private static void rejectAliasesAndTags(YAMLMapper mapper, byte[] content) {
+    private static void rejectTags(YAMLMapper mapper, byte[] content) {
         try (JsonParser parser = mapper.createParser(content)) {
             while (parser.nextToken() != null) {
-                if (!(parser instanceof YAMLParser yaml)) {
-                    continue;
-                }
-                if (yaml.isCurrentAlias()) {
-                    throw new IllegalArgumentException("YAML alias '*" + parser.getString()
-                            + "' at line " + parser.currentTokenLocation().getLineNr()
-                            + " is not supported: repeat the anchored content instead");
-                }
-                // A tag makes the two YAML readers disagree on a value: '$ref: !!binary ...'
-                // is binary to this check and its base64 text, a path, to swagger-parser
-                String tag = yaml.getRawTag();
+                String tag = parser instanceof YAMLParser yaml ? yaml.getRawTag() : null;
                 if (tag != null) {
                     throw new IllegalArgumentException("YAML tag '" + tag + "' at line "
                             + parser.currentTokenLocation().getLineNr()
