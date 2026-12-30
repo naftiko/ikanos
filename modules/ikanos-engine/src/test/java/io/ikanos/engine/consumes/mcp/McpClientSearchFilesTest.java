@@ -150,6 +150,20 @@ class McpClientSearchFilesTest {
     }
 
     @Test
+    void isPassableUrlShouldAcceptEveryLoopbackFormSecureUrisAccepts() {
+        assertTrue(McpClientAdapter.isPassableUrl("http://127.0.0.2/x"));
+        assertTrue(McpClientAdapter.isPassableUrl("http://LOCALHOST/x"));
+        assertTrue(McpClientAdapter.isPassableUrl("http://[::1]:8080/x"));
+    }
+
+    @Test
+    void isPassableUrlShouldRefuseHttpOnAHostThatOnlyLooksLikeLoopback() {
+        assertFalse(McpClientAdapter.isPassableUrl("http://localhost.evil.com/x"));
+        assertFalse(McpClientAdapter.isPassableUrl("http://127.0.0.1.nip.io/x"));
+        assertFalse(McpClientAdapter.isPassableUrl("https://user@cdn.example.com/x"));
+    }
+
+    @Test
     void downloadDocumentShouldRefuseATargetWithoutCredentials() {
         McpClientException error = refused("[{\"url\":\"https://a\"}]");
 

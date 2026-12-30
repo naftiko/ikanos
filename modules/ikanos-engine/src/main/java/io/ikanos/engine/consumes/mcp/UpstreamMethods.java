@@ -102,6 +102,14 @@ final class UpstreamMethods {
      */
     private volatile Map<String, McpSchema.Tool> searched = Map.of();
 
+    /**
+     * Run when the upstream refuses a call of a searched tool for its headers: the consumed
+     * adapter searches again in the background, since a searched definition has no expiry and a
+     * tools list change reaches it only through a listen stream it may not have.
+     */
+    private volatile Runnable searchedStale = () -> {
+    };
+
     UpstreamMethods(RestletUpstreamTransport transport) {
         this.transport = transport;
     }
@@ -150,6 +158,15 @@ final class UpstreamMethods {
     /** The definition a search found for {@code name}, or {@code null}. */
     McpSchema.Tool searched(String name) {
         return searched.get(name);
+    }
+
+    /**
+     * Sets what runs when the upstream refuses a call of a searched tool for its headers
+     * ({@code discovery: search}): the consumed adapter's background search.
+     */
+    void onSearchedStale(Runnable searchAgain) {
+        this.searchedStale = searchAgain == null ? () -> {
+        } : searchAgain;
     }
 
     /**
@@ -272,7 +289,26 @@ final class UpstreamMethods {
             call = call.progress(progress);
         }
         // On HeaderMismatch the SDK retries once itself, with a fresh listing
-        return result(call.callOnce().contextWrite(context).block(transport.timeout()));
+        try {
+            return result(call.callOnce().contextWrite(context).block(transport.timeout()));
+        } catch (RuntimeException e) {
+            if (found != null && refusedForHeaders(e)) {
+                // The searched definition is kept for the calls in flight, and replaced by the
+                // search this starts
+                searchedStale.run();
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Whether a call failed for the headers its tool definition gave: the upstream's
+     * {@code HeaderMismatch}, or the SDK's retry after one failing on a tool its listing does
+     * not give ({@link IllegalArgumentException}), as for a tool only a search finds.
+     */
+    private static boolean refusedForHeaders(RuntimeException e) {
+        return isHeaderMismatch(e)
+                || reactor.core.Exceptions.unwrap(e) instanceof IllegalArgumentException;
     }
 
     /**
@@ -302,9 +338,12 @@ final class UpstreamMethods {
             // Streamable HTTP transport asks of a client, list the tools again and retry once.
             // A searched definition is dropped too, so the retry does not repeat it: the tool is
             // then sent with its listed definition, or none when only the search finds it (the
-            // next tools list change searches again)
+            // search this starts finds it again)
             definitions.remove(name);
-            forgetSearched(name);
+            if (searched(name) != null) {
+                forgetSearched(name);
+                searchedStale.run();
+            }
             return result(tasksClient.callTool(request, definition(name, context))
                     .contextWrite(context).block(transport.timeout()));
         }

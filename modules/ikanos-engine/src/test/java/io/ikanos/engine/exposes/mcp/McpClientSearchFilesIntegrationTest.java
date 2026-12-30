@@ -292,6 +292,25 @@ public class McpClientSearchFilesIntegrationTest {
     }
 
     @Test
+    void searchDiscoveryShouldSearchAgainAfterTheUpstreamRefusedASearchedToolForItsHeaders()
+            throws Exception {
+        searchOnly = true;
+        McpServerAdapter adapter = start("search", "", TOOLS);
+        assertEquals(List.of("lookup", "export"), searches);
+        mismatch = true;
+
+        call(adapter, "lookup", "{\"id\":\"a1\"}", false);
+
+        // A searched definition has no expiry and no listen stream tells of a change here: the
+        // refusal starts a new search in the background, which finds the tool's definition again
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (searches.size() < 4 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(List.of("lookup", "export", "lookup", "export"), searches);
+    }
+
+    @Test
     void searchDiscoveryShouldFailTheStartWhenTheSearchDoesNotFindADeclaredTool() {
         Exception error = assertThrows(Exception.class, () -> start("search", "",
                 TOOLS + "\n        ghost:\n          description: Not in the catalog"));

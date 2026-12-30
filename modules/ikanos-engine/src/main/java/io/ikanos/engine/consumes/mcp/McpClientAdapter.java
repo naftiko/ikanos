@@ -172,6 +172,11 @@ public class McpClientAdapter extends ClientAdapter {
     private final AtomicLong generation = new AtomicLong();
     /** Counts the refreshes of the output schemas: only the latest one applies its listing. */
     private final AtomicLong schemaRefreshes = new AtomicLong();
+    /**
+     * Whether a search started by a refused call of a searched tool is running
+     * ({@code discovery: search}): calls refused meanwhile start no other.
+     */
+    private final AtomicBoolean searchingAgain = new AtomicBoolean();
     /** The upstream's listen stream, or {@code null} when nothing listens to it. */
     private final AtomicReference<UpstreamListener> listener = new AtomicReference<>();
     /** Whether the listen stream connected once: a later connection may have missed changes. */
@@ -227,6 +232,10 @@ public class McpClientAdapter extends ClientAdapter {
         this.transport = transport(capability, spec, card, bindings);
         // Files extension (experimental): declared on every request only when files is set
         this.transport.declareFiles(spec.getFiles() != null);
+        if (spec.isDiscoverySearch()) {
+            // A searched definition has no expiry: one the upstream refuses is searched again
+            this.transport.methods().onSearchedStale(this::searchAgainAfterRefusal);
+        }
     }
 
     /**
@@ -1082,9 +1091,8 @@ public class McpClientAdapter extends ClientAdapter {
             if (host == null || uri.getRawUserInfo() != null) {
                 return false;
             }
-            return "https".equalsIgnoreCase(uri.getScheme())
-                    || "http".equalsIgnoreCase(uri.getScheme()) && (host.equals("localhost")
-                            || host.equals("127.0.0.1") || host.equals("[::1]"));
+            // The one definition of a loopback host: localhost, 127.0.0.0/8, ::1
+            return SecureUris.isHttpsOrLoopback(url);
         } catch (URISyntaxException e) {
             return false;
         }
@@ -1714,7 +1722,18 @@ public class McpClientAdapter extends ClientAdapter {
      * at start; a tool no longer listed, or whose schema cannot be used, is no longer checked.
      */
     private void refreshOutputSchemas() {
+        refreshOutputSchemas(null);
+    }
+
+    /**
+     * {@link #refreshOutputSchemas()}, then runs {@code done}, if any, once the refresh ended,
+     * applied or not.
+     */
+    private void refreshOutputSchemas(Runnable done) {
         if (!getMcpClientSpec().isDiscoveryVerify()) {
+            if (done != null) {
+                done.run();
+            }
             return;
         }
         long refresh = schemaRefreshes.incrementAndGet();
@@ -1729,8 +1748,26 @@ public class McpClientAdapter extends ClientAdapter {
                 Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the"
                         + " output schemas of its tools could not be listed again after a"
                         + " change (" + e.getMessage() + "): the earlier ones stay");
+            } finally {
+                if (done != null) {
+                    done.run();
+                }
             }
         });
+    }
+
+    /**
+     * {@code discovery: search}: searches the declared tools again in the background after the
+     * upstream refused a call of a searched tool for its headers. A searched definition has no
+     * {@code ttlMs}, and a tools list change reaches the adapter only through a listen stream,
+     * which it may not have, so a definition that predates an {@code x-mcp-header} annotation
+     * would otherwise fail every call of the tool until a restart. One search at a time.
+     * Package-private for tests.
+     */
+    void searchAgainAfterRefusal() {
+        if (searchingAgain.compareAndSet(false, true)) {
+            refreshOutputSchemas(() -> searchingAgain.set(false));
+        }
     }
 
     /**
