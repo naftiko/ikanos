@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.exposes;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.TreeSet;
@@ -28,7 +29,9 @@ import tools.jackson.databind.node.ArrayNode;
  * {@link io.ikanos.engine.exposes.mcp.AgentIdentityResolver#ownerOf}) and, for an entry that
  * reaches a consumed adapter with {@code propagation: exchange} (#1631), the token too: the same
  * authorized party, and scopes that include those of the token the call started with. What such a
- * call obtained depends on that token, and its finished steps are restored, not run again.
+ * call obtained depends on that token, and its finished steps are restored, not run again. An
+ * answer that comes with more scopes raises the binding of the run to them ({@link #raise}), so
+ * what the run obtains from then on is not given to a token like the first.
  *
  * <p>A binding is a text: the owner alone, or the owner, a line break and a JSON array of the
  * party and the scopes. An owner is a JSON array on one line, so the two forms never mix. It never
@@ -78,6 +81,42 @@ public final class CallerBinding {
         JsonNode returning = token(presented);
         return started.get(0).equals(returning.get(0))
                 && scopes(returning).containsAll(scopes(started));
+    }
+
+    /**
+     * A binding raised by a token that comes back for it: the scopes of both. The owner and the
+     * party stay, and a binding to the owner alone is never raised.
+     *
+     * @param bound     the binding so far
+     * @param presented the binding of the request, which {@code bound} admits
+     */
+    public static String raise(String bound, String presented) {
+        return bound.indexOf(SEPARATOR) < 0 || presented.indexOf(SEPARATOR) < 0 ? bound
+                : withScopes(bound, scopes(token(presented)));
+    }
+
+    /** A binding with {@code more} scopes; one to the owner alone stays as it is. */
+    public static String withScopes(String binding, Collection<String> more) {
+        if (binding.indexOf(SEPARATOR) < 0) {
+            return binding;
+        }
+        JsonNode token = token(binding);
+        Set<String> scopes = new TreeSet<>(scopes(token));
+        scopes.addAll(more);
+        ArrayNode raised = MAPPER.createArrayNode().add(token.get(0));
+        scopes.forEach(raised::add);
+        return owner(binding) + SEPARATOR + raised;
+    }
+
+    /** @return the scopes of a binding, none for one to the owner alone */
+    public static Set<String> scopes(String binding) {
+        return binding.indexOf(SEPARATOR) < 0 ? Set.of() : scopes(token(binding));
+    }
+
+    /** @return what never changes in a binding, however it is raised: the owner and the party */
+    public static String identity(String binding) {
+        return binding.indexOf(SEPARATOR) < 0 ? binding
+                : owner(binding) + SEPARATOR + token(binding).get(0);
     }
 
     /** @return the owner of a binding, without the token */

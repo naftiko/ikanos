@@ -75,8 +75,8 @@ public final class McpRequestState {
      * @param uploads the upload request the state answers (files extension): the files to
      *        confirm and their stored objects; {@code null} when it answers none
      * @param expiresAt when the state expires, as it was sealed
-     * @param principal the binding it was sealed under: that of the call's first request, which
-     *        a state sealed for its next round keeps ({@link CallerBinding})
+     * @param principal the binding it was sealed under: that of the call's first request,
+     *        raised by the answers since ({@link CallerBinding#raise})
      */
     public record Content(ObjectNode answers, List<String> pending, String executionId,
             int round, JsonNode bound, ObjectNode carried, JsonNode uploads, Instant expiresAt,

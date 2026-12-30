@@ -357,6 +357,17 @@ public final class JournaledRunner implements Runner {
         return !stores.inbox().pending(executionId).isEmpty();
     }
 
+    /**
+     * The updates delivered to an execution that has not journaled them yet, by path. One is
+     * journaled before it is acknowledged: read before {@link #view}, the two miss none.
+     */
+    public Map<NodePath, Object> pendingUpdates(ExecutionId executionId) {
+        Map<NodePath, Object> updates = new HashMap<>();
+        stores.inbox().pending(executionId)
+                .forEach((path, payload) -> updates.put(path, decodeValue(payload)));
+        return updates;
+    }
+
     /** Delivers an update for {@code path}; returns {@code false} if one was already delivered. */
     public boolean deliver(ExecutionId executionId, NodePath path, Object update) {
         return stores.inbox().deliver(executionId, path, encodeValue(update));

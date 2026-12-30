@@ -35,11 +35,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -83,6 +87,9 @@ public class CallerTokenExchangeIntegrationTest {
     private static final String ACCEPT = "{\"inputResponses\":{\"steps/confirm\":"
             + "{\"action\":\"accept\",\"content\":{\"confirmed\":true}}}}";
 
+    private static final String ACCEPT_LAST = ACCEPT.replace("steps/confirm",
+            "steps/confirm-last");
+
     private static RSAKey signingKey;
     private static HttpServer issuerServer;
     private static String issuer;
@@ -98,6 +105,9 @@ public class CallerTokenExchangeIntegrationTest {
     private final List<Arrived> arrived = new CopyOnWriteArrayList<>();
     /** The {@code jti} whose first call the API answers with a 401, as for a revoked token. */
     private final Set<String> revokedOnce = ConcurrentHashMap.newKeySet();
+    /** Runs with the {@code jti} of each call of the API, before it is answered. */
+    private volatile Consumer<String> onCall = jti -> {
+    };
     private ExchangeEndpoint authorizationServer;
     private HttpServer api;
     private Capability capability;
@@ -348,7 +358,12 @@ public class CallerTokenExchangeIntegrationTest {
                           operations:
                             get-public:
                               method: POST
-                %8$s    - type: mcp
+                %8$s        twice:
+                          path: "/twice"
+                          operations:
+                            get-twice:
+                              method: POST
+                %12$s    - type: mcp
                       address: 127.0.0.1
                       port: %5$d
                       namespace: records-mcp
@@ -362,7 +377,9 @@ public class CallerTokenExchangeIntegrationTest {
                           description: Reads, asks, then reads again
                 %9$s        public:
                           description: Asks between two reads of another API
-                %10$s        photo:
+                %10$s        twice:
+                          description: Asks between three reads
+                %13$s        photo:
                           description: The bytes of a photo
                           call: files.download
                         store:
@@ -417,7 +434,8 @@ public class CallerTokenExchangeIntegrationTest {
                 rounds("public.get-page", "", 14),
                 rounds("crm.get-record", "with: { expected: again }", 10),
                 rounds("public.get-page", "", 10),
-                steps("crm.get-record", "with: { expected: again }", 10));
+                steps("crm.get-record", "with: { expected: again }", 10),
+                twice(14), twice(10));
     }
 
     /** Steps that read, ask, then read again, and answer with what both reads gave. */
@@ -429,6 +447,29 @@ public class CallerTokenExchangeIntegrationTest {
                 outputParameters:
                   - { name: before, type: string }
                   - { name: after, type: string }
+                """.indent(indent);
+    }
+
+    /** Steps that ask twice, and answer with what the three reads gave. */
+    private static String twice(int indent) {
+        return steps("crm.get-record", "with: { expected: twice }", indent) + """
+                  - name: confirm-last
+                    type: elicit
+                    message: Read a last time?
+                    fields:
+                      confirmed: { type: boolean, description: Whether it is read }
+                  - name: last
+                    type: call
+                    what: crm.get-record
+                    with: { expected: twice }
+                mappings:
+                  - { target: before, value: "$.before.caller" }
+                  - { target: after, value: "$.after.caller" }
+                  - { target: last, value: "$.last.caller" }
+                outputParameters:
+                  - { name: before, type: string }
+                  - { name: after, type: string }
+                  - { name: last, type: string }
                 """.indent(indent);
     }
 
@@ -619,6 +660,182 @@ public class CallerTokenExchangeIntegrationTest {
         assertEquals("alice-2", arrived.getLast().actual());
     }
 
+    /**
+     * An answer with more scopes raises what the run is bound to: a token like the first neither
+     * reads, answers nor cancels it any more, with the first handle or the next one.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "memory", "local"})
+    public void aWiderAnswerShouldRaiseWhatAnOperationIsBoundTo(String durability)
+            throws Exception {
+        load(durability);
+        String narrow = token("alice", "narrow", "app", "read");
+        String wide = token("alice", "wide", "app", "read write");
+        String first = handle(post("/twice", "{}", narrow));
+
+        String second = handle(post(first, ACCEPT, wide));
+
+        for (HttpResponse<String> refused : List.of(post(second, ACCEPT_LAST, narrow),
+                rest(second, narrow), delete(second, narrow))) {
+            assertEquals(410, refused.statusCode(), refused.body());
+        }
+        assertHidden(first, narrow, durability);
+        HttpResponse<String> answered = post(second, ACCEPT_LAST,
+                token("alice", "wide-2", "app", "write read"));
+        assertEquals(200, answered.statusCode(), answered.body());
+        assertTrue(answered.body().contains("\"last\":\"wide-2\""), answered.body());
+
+        assertHidden(first, narrow, durability);
+        assertEquals(410, rest(second, narrow).statusCode());
+        assertEquals(410, post(second, ACCEPT_LAST, narrow).statusCode());
+        if (!"none".equals(durability)) {
+            for (String handle : List.of(first, second)) {
+                assertEquals(answered.body(), rest(handle, wide).body());
+            }
+        }
+    }
+
+    /**
+     * What a token like the first gets with the first handle. With no durability nothing is kept:
+     * an answer runs the steps again, with that token.
+     */
+    private void assertHidden(String handle, String narrow, String durability) throws Exception {
+        HttpResponse<String> read = rest(handle, narrow);
+        HttpResponse<String> answer = post(handle, ACCEPT, narrow);
+        if ("none".equals(durability)) {
+            assertEquals(405, read.statusCode(), read.body());
+            assertFalse(answer.body().contains("wide"), answer.body());
+            return;
+        }
+        assertEquals(410, read.statusCode(), read.body());
+        assertEquals(410, answer.statusCode(), answer.body());
+        assertEquals(410, delete(handle, narrow).statusCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "memory", "local"})
+    public void aWiderAnswerShouldRaiseWhatAToolCallIsBoundTo(String durability)
+            throws Exception {
+        load(durability);
+        String narrow = token("alice", "narrow", "app", "read");
+        String wide = token("alice", "wide", "app", "read write");
+        String first = answer(result(call("twice", "{}", "", narrow)), ACCEPT);
+
+        String second = answer(result(call("twice", "{}", first, wide)), ACCEPT_LAST);
+
+        assertRefused(call("twice", "{}", second, narrow));
+        HttpResponse<String> replayed = call("twice", "{}", first, narrow);
+        if ("none".equals(durability)) {
+            assertFalse(replayed.body().contains("wide"), replayed.body());
+        } else {
+            assertRefused(replayed);
+        }
+        JsonNode answered = result(call("twice", "{}", second,
+                token("alice", "wide-2", "app", "write read")));
+        assertEquals("wide-2", answered.path("structuredContent").path("last").asString(),
+                answered.toString());
+
+        assertRefused(call("twice", "{}", second, narrow));
+        if (!"none".equals(durability)) {
+            assertRefused(call("twice", "{}", first, narrow));
+            assertEquals(answered.path("structuredContent"),
+                    result(call("twice", "{}", first, wide)).path("structuredContent"));
+        }
+    }
+
+    /** The binding is raised before the API is called with the wider token, not after. */
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "local"})
+    public void aNarrowReaderShouldBeRefusedWhileTheStepsOfAWiderAnswerRun(String durability)
+            throws Exception {
+        load(durability);
+        String narrow = token("alice", "narrow", "app", "read");
+        String wide = token("alice", "wide", "app", "read write");
+        String handle = handle(post("/again", "{}", narrow));
+        String state = answer(result(call("again", "{}", "", narrow)), ACCEPT);
+        CountDownLatch reached = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        onCall = jti -> {
+            if ("wide".equals(jti)) {
+                reached.countDown();
+                await(release);
+            }
+        };
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<HttpResponse<String>> operation =
+                    pool.submit(() -> post(handle, ACCEPT, wide));
+            Future<HttpResponse<String>> tool =
+                    pool.submit(() -> call("again", "{}", state, wide));
+            try {
+                await(reached);
+                assertEquals(410, rest(handle, narrow).statusCode());
+                assertEquals(410, delete(handle, narrow).statusCode());
+                assertEquals(410, post(handle, ACCEPT, narrow).statusCode());
+                assertRefused(call("again", "{}", state, narrow));
+            } finally {
+                release.countDown();
+            }
+            assertEquals(200, operation.get().statusCode(), operation.get().body());
+            assertTrue(result(tool.get()).toString().contains("wide"), tool.get().body());
+        }
+        assertEquals(410, rest(handle, narrow).statusCode());
+        assertRefused(call("again", "{}", state, narrow));
+    }
+
+    /** Whoever wins, what the wider token obtained is given to that token only. */
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "local"})
+    public void aNarrowAndAWideAnswerAtOnceShouldNotShareWhatTheWideOneObtained(
+            String durability) throws Exception {
+        load(durability);
+        String narrow = token("alice", "narrow", "app", "read");
+        String wide = token("alice", "wide", "app", "read write");
+        for (int i = 0; i < 10; i++) {
+            String handle = handle(post("/again", "{}", narrow));
+            String state = answer(result(call("again", "{}", "", narrow)), ACCEPT);
+            List<Future<HttpResponse<String>>> narrows = new ArrayList<>();
+            try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                pool.submit(() -> post(handle, ACCEPT, wide));
+                narrows.add(pool.submit(() -> post(handle, ACCEPT, narrow)));
+                narrows.add(pool.submit(() -> rest(handle, narrow)));
+                pool.submit(() -> call("again", "{}", state, wide));
+                narrows.add(pool.submit(() -> call("again", "{}", state, narrow)));
+            }
+            narrows.add(CompletableFuture.completedFuture(rest(handle, narrow)));
+            narrows.add(CompletableFuture.completedFuture(call("again", "{}", state, narrow)));
+            for (Future<HttpResponse<String>> response : narrows) {
+                assertFalse(response.get().body().contains("wide"), response.get().body());
+            }
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(30, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The handle of an operation that asks. */
+    private static String handle(HttpResponse<String> asked) {
+        assertEquals(202, asked.statusCode(), asked.body());
+        return URI.create(asked.headers().firstValue("Location").orElseThrow()).getPath();
+    }
+
+    /** The params that answer a call that asks. */
+    private static String answer(JsonNode asked, String responses) {
+        assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
+        return ",\"requestState\":" + asked.path("requestState") + ","
+                + responses.substring(1, responses.length() - 1);
+    }
+
+    private static void assertRefused(HttpResponse<String> response) {
+        assertTrue(IkanosMappers.json().readTree(response.body()).has("error"),
+                response.body());
+        assertFalse(response.body().contains("wide"), response.body());
+    }
+
     /** An entry that exchanges no token keeps the binding to the owner alone. */
     @ParameterizedTest
     @ValueSource(strings = {"none", "local"})
@@ -766,6 +983,7 @@ public class CallerTokenExchangeIntegrationTest {
         if (!path.startsWith("/mcp")) {
             int slash = path.lastIndexOf('/');
             arrived.add(new Arrived(path.substring(0, slash), path.substring(slash + 1), actual));
+            onCall.accept(actual);
             boolean revoked = revokedOnce.remove(actual);
             respond(exchange, revoked ? 401 : 200, "{\"caller\":\"" + actual + "\"}");
             return;

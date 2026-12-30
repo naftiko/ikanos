@@ -69,6 +69,15 @@ public final class InputRounds {
     /** Field of such an outcome: when the round asked, in epoch milliseconds. */
     static final String ASKED_AT = "ikanos:askedAt";
 
+    /**
+     * Field of an update that answers a round, or of a decision under {@link #RAISED}: the scopes
+     * the call is bound to from then on ({@link io.ikanos.engine.exposes.CallerBinding}, #1631).
+     */
+    static final String SCOPES = "ikanos:scopes";
+
+    /** Path of the decisions that raise the binding of a call. */
+    static final NodePath RAISED = NodePath.of("binding");
+
     /** Failure class of a call rejected for invalid parameters: a JSON-RPC error. */
     public static final String INVALID_PARAMS = "invalid-params";
 
@@ -114,8 +123,11 @@ public final class InputRounds {
                     return List.of(new Command.AwaitUpdate(answered, node.get(ASKED)));
                 }
                 Map<NodePath, Object> received = new LinkedHashMap<>();
-                ((JsonNode) update.get()).properties()
-                        .forEach(e -> received.put(new NodePath(e.getKey()), e.getValue()));
+                ((JsonNode) update.get()).properties().forEach(e -> {
+                    if (!SCOPES.equals(e.getKey())) {
+                        received.put(new NodePath(e.getKey()), e.getValue());
+                    }
+                });
                 answers.putAll(received);
                 latest = Map.copyOf(received);
             }

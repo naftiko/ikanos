@@ -64,6 +64,22 @@ class CallerBindingTest {
         assertFalse(CallerBinding.admits(ALICE, binding(BOB, Map.of("azp", "app"))));
     }
 
+    @Test
+    void raiseShouldAddTheScopesOfTheTokenThatComesBack() {
+        String narrow = binding(ALICE, Map.of("azp", "app", "scope", "read"));
+        String wide = binding(ALICE, Map.of("azp", "app", "scope", "write read"));
+
+        assertEquals(wide, CallerBinding.raise(narrow, wide));
+        assertEquals(wide, CallerBinding.raise(wide, narrow), "it never goes down");
+        assertEquals(CallerBinding.identity(narrow), CallerBinding.identity(wide));
+    }
+
+    @Test
+    void raiseShouldLeaveABindingToTheOwnerAlone() {
+        assertEquals(ALICE, CallerBinding.raise(ALICE,
+                binding(ALICE, Map.of("azp", "app", "scope", "read"))));
+    }
+
     /** Microsoft Entra ID names the client in azp or appid, and the scopes in scp. */
     @Test
     void ofShouldReadTheClientAndTheScopesWhateverClaimHoldsThem() {

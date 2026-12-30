@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp.handler;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import io.ikanos.engine.exposes.CallerBinding;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.McpHeader;
@@ -143,8 +144,8 @@ public abstract class McpCallHandler {
         }
         McpRequestState.Content state = openState(params, digest);
         if (state != null) {
-            // Every round stays bound to the token the call started with
-            principal = state.principal();
+            // An answer that comes with more scopes raises what the call is bound to
+            principal = CallerBinding.raise(state.principal(), McpCallContext.presented());
         }
         ObjectNode answers = collectAnswers(params, state);
         ObjectNode carried = state != null ? state.carried().deepCopy()
@@ -288,8 +289,8 @@ public abstract class McpCallHandler {
         }
         String entry = "mrtr:" + adapter.getMcpServerSpec().getNamespace() + "/"
                 + getMethodName() + "/" + name;
-        InlineRounds.Round outcome = journal.inRounds(entry, principal, arguments, executionId,
-                round, params.get("inputResponses"), run::get);
+        InlineRounds.Round outcome = journal.inRounds(entry, principal,
+                McpCallContext.presented(), arguments, executionId, round, params.get("inputResponses"), run::get);
         if (outcome.result() != null) {
             return new HandlerSuccessResult(outcome.result());
         }
@@ -298,7 +299,7 @@ public abstract class McpCallHandler {
         result.set("inputRequests", outcome.questions());
         List<String> pending = new ArrayList<>();
         outcome.questions().propertyNames().forEach(pending::add);
-        result.put("requestState", adapter.getRequestState().seal(principal, digest,
+        result.put("requestState", adapter.getRequestState().seal(outcome.binding(), digest,
                 MAPPER.createObjectNode(), pending, outcome.executionId().value(),
                 outcome.round(), null, outcome.expiresAt()));
         return new HandlerSuccessResult(result);
