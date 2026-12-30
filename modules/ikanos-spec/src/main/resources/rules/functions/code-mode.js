@@ -14,12 +14,14 @@
  *                      `destructive`, so every flow that calls it needs the caller's approval.
  *                      A tool with `codeMode.callable: false`, or with `codeMode.approval`
  *                      `always` or `never`, is skipped: the author decided. So is a tool code
- *                      mode never offers that this function can see: app-only (`ui.visibility`
- *                      without `model`), task mode (its flow's `semantics.interaction.mode:
- *                      task`), or one whose own steps or flow's steps ask for input (`elicit`,
- *                      `sample`, `roots`). A tool whose `ref`
- *                      names a flow of another document is skipped when its own hints and the
- *                      adapter's do not decide;
+ *                      mode never offers: app-only (`ui.visibility` without `model`), task mode
+ *                      (its flow's `semantics.interaction.mode: task`), one that takes files
+ *                      (a `type: file` input, its own or its flow's, `inputParameterSets`
+ *                      included), or one that may ask its caller for input (an `elicit`,
+ *                      `sample` or `roots` step, or a consumed MCP tool with `mayElicit: true`,
+ *                      reached through its steps, its flow, a singleton `call` or `call` steps
+ *                      into flows, at any depth). A tool whose `ref` names a flow of another
+ *                      document is skipped when its own hints and the adapter's do not decide;
  *   - "control-authentication": no control port, a control port without `authentication`, or
  *                      one without `management.codeMode`. The engine reads the flag from the
  *                      first control port and refuses to load code mode unless that port
@@ -79,6 +81,7 @@ function buildModel(doc) {
   }
 
   const flows = new Map(); // "ns.flow" -> flow
+  const flowSets = new Map(); // flow -> the inputParameterSets of its aggregate's definitions
   for (const { list } of sections("aggregates")) {
     for (const [, aggregate] of entries(list)) {
       if (!isObject(aggregate) || typeof aggregate.namespace !== "string") {
@@ -87,11 +90,26 @@ function buildModel(doc) {
       for (const [flowKey, flow] of entries(aggregate.flows)) {
         if (isObject(flow)) {
           flows.set(aggregate.namespace + "." + flowKey, flow);
+          flowSets.set(flow, inputParameterSets(aggregate));
         }
       }
     }
   }
-  return { adapters, controls, flows };
+
+  const elicitingTools = new Set(); // "ns.tool" of consumed MCP tools with mayElicit: true
+  for (const { list } of sections("consumes")) {
+    for (const [, client] of entries(list)) {
+      if (!isObject(client) || client.type !== "mcp" || typeof client.namespace !== "string") {
+        continue;
+      }
+      for (const [toolKey, tool] of entries(client.tools)) {
+        if (isObject(tool) && tool.mayElicit === true) {
+          elicitingTools.add(client.namespace + "." + toolKey);
+        }
+      }
+    }
+  }
+  return { adapters, controls, flows, flowSets, elicitingTools };
 }
 
 // ── production ───────────────────────────────────────────────────────
@@ -147,7 +165,7 @@ function checkHints(model) {
         continue;
       }
       const flow = typeof tool.ref === "string" ? model.flows.get(tool.ref) : undefined;
-      if (neverOffered(tool, flow)) {
+      if (neverOffered(tool, flow, adapter, model)) {
         continue;
       }
       const readOnly = resolvedHint(tool, flow, adapter, "readOnly");
@@ -173,12 +191,11 @@ function checkHints(model) {
 }
 
 /**
- * Whether code mode leaves the tool out, as far as this document shows: app-only, task mode, or
- * steps of its own or of its `ref` flow that ask its caller for input. Not detected, so still
- * reported: tools that take files, and tools that ask only through what they call (a singleton
- * `call`, a `call` step into another flow, or a consumed MCP tool with `mayElicit: true`).
+ * Whether code mode leaves the tool out (McpServerAdapter.codeModeEndpoint), as far as this
+ * document shows: app-only, task mode, takes files (McpServerAdapter.fileTools), or may ask its
+ * caller for input (Elicitation.modes).
  */
-function neverOffered(tool, flow) {
+function neverOffered(tool, flow, adapter, model) {
   const ui = isObject(tool.ui) ? tool.ui : {};
   if (Array.isArray(ui.visibility) && ui.visibility.length > 0
     && !ui.visibility.includes("model")) {
@@ -188,14 +205,76 @@ function neverOffered(tool, flow) {
   if (isObject(interaction) && interaction.mode === "task") {
     return true;
   }
-  return asksForInput(tool.steps) || (flow !== undefined && asksForInput(flow.steps));
+  if (takesFiles(tool, inputParameterSets(adapter))
+    || (flow !== undefined && takesFiles(flow, model.flowSets.get(flow)))) {
+    return true;
+  }
+  const seen = new Set();
+  if (typeof tool.ref === "string") {
+    return flowAsks(flow, model, seen);
+  }
+  return callAsks(tool.call, model, seen) || stepsAsk(tool.steps, model, seen);
+}
+
+/**
+ * Whether a tool or flow takes a file: a `type: file` input among its inputs as the engine
+ * expands them (DefinitionsExpander): the entries of its `inputParameterSets`, from `sets`,
+ * then its own `inputParameters`, an own entry replacing a set's entry of the same name.
+ */
+function takesFiles(unit, sets) {
+  const inputs = new Map();
+  const names = Array.isArray(unit.inputParameterSets) ? unit.inputParameterSets
+    : typeof unit.inputParameterSets === "string" ? [unit.inputParameterSets] : [];
+  for (const setName of names) {
+    const set = typeof setName === "string" && Object.prototype.hasOwnProperty.call(sets, setName)
+      ? sets[setName] : undefined;
+    for (const [key, input] of entries(set)) {
+      inputs.set(inputName(key, input), input);
+    }
+  }
+  for (const [key, input] of entries(unit.inputParameters)) {
+    inputs.set(inputName(key, input), input);
+  }
+  return [...inputs.values()].some((input) => isObject(input) && input.type === "file");
+}
+
+function inputName(key, input) {
+  return isObject(input) && typeof input.name === "string" ? input.name : String(key);
+}
+
+/** The `definitions.inputParameterSets` of an adapter or aggregate, or an empty object. */
+function inputParameterSets(owner) {
+  return isObject(owner.definitions) && isObject(owner.definitions.inputParameterSets)
+    ? owner.definitions.inputParameterSets : {};
 }
 
 const ASKING_STEPS = ["elicit", "sample", "roots"];
 
-function asksForInput(node) {
+/** Whether a flow of this document asks: its singleton `call`, or its steps. Each flow once. */
+function flowAsks(flow, model, seen) {
+  if (!isObject(flow) || seen.has(flow)) {
+    return false;
+  }
+  seen.add(flow);
+  return callAsks(flow.call, model, seen) || stepsAsk(flow.steps, model, seen);
+}
+
+/** A singleton `call`: a string, or an object with `operation`. */
+function callAsks(call, model, seen) {
+  const target = typeof call === "string" ? call
+    : isObject(call) && typeof call.operation === "string" ? call.operation : undefined;
+  return target !== undefined && targetAsks(target, model, seen);
+}
+
+/** A call target: a consumed MCP tool with `mayElicit: true`, or a flow that asks. */
+function targetAsks(target, model, seen) {
+  return model.elicitingTools.has(target) || flowAsks(model.flows.get(target), model, seen);
+}
+
+/** Steps, nested ones included: one that asks, or a `call` step into a target that asks. */
+function stepsAsk(node, model, seen) {
   if (Array.isArray(node)) {
-    return node.some(asksForInput);
+    return node.some((child) => stepsAsk(child, model, seen));
   }
   if (!isObject(node)) {
     return false;
@@ -203,7 +282,11 @@ function asksForInput(node) {
   if (ASKING_STEPS.includes(node.type)) {
     return true;
   }
-  return Object.values(node).some(asksForInput);
+  if (node.type === "call" && typeof node.what === "string"
+    && targetAsks(node.what, model, seen)) {
+    return true;
+  }
+  return Object.values(node).some((child) => stepsAsk(child, model, seen));
 }
 
 /**
