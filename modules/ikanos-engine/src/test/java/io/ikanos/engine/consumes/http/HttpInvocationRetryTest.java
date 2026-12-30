@@ -26,6 +26,8 @@ import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
@@ -64,6 +66,8 @@ class HttpInvocationRetryTest {
     private final List<String> heads = new CopyOnWriteArrayList<>();
     private final List<String> received = new CopyOnWriteArrayList<>();
     private final List<Socket> open = new CopyOnWriteArrayList<>();
+    /** The connections the client closed. */
+    private final Semaphore closed = new Semaphore(0);
     private ServerSocket upstream;
     private String scheme = "http";
     private HttpClientAdapter adapter;
@@ -133,7 +137,9 @@ class HttpInvocationRetryTest {
                 socket.getOutputStream().flush();
             }
         } catch (java.io.IOException e) {
-            // closed: the test is over
+            // closed by the client, or the test is over
+        } finally {
+            closed.release();
         }
     }
 
@@ -318,12 +324,15 @@ class HttpInvocationRetryTest {
     }
 
     @Test
-    void invokeShouldReturnTheConnectionOfADiscardedAnswer() throws Exception {
-        answer(UNAVAILABLE, UNAVAILABLE, OK);
+    void invokeShouldReleaseTheConnectionOfADiscardedAnswer() throws Exception {
+        // Its body never ends, so that nothing but its release frees its connection
+        String endless = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 100\r\n\r\nbusy";
+        answer(endless, endless, OK);
 
         assertEquals(200, call("GET", null).invoke().status());
         assertEquals(3, received.size());
-        assertEquals(1, open.size(), "Each attempt reuses the connection of the one before");
+        assertTrue(closed.tryAcquire(2, 10, TimeUnit.SECONDS),
+                "Both connections are closed: " + closed.availablePermits());
     }
 
     @Test
