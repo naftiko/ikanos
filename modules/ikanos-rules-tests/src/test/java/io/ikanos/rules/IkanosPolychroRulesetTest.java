@@ -2785,6 +2785,14 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void elicitSafetyRuleShouldCountAKafkaPublicationAsUnsafe() {
+        LintResult result = lintFixture("rules/polychro-durability-kafka-elicit.yaml");
+        assertEquals(1, findings(result, "ikanos-elicit-after-unsafe-requires-durability"),
+            "Expected one replay finding, on the question after the publication."
+                + System.lineSeparator() + result.output());
+    }
+
+    @Test
     public void elicitSafetyRuleShouldNotFireUnderADurableMode() {
         // Under memory and local, a question after a write resumes a journal instead of
         // replaying the write.

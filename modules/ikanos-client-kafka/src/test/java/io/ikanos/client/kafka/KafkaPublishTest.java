@@ -21,12 +21,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
@@ -34,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.spec.consumes.kafka.KafkaClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.CallerClaimMissingException;
 
 /** The operations of a Kafka adapter, against a mock producer. */
 class KafkaPublishTest {
@@ -91,6 +98,23 @@ class KafkaPublishTest {
                     inputParameters:
                       id: { type: string, required: false }
                 """ + fields.indent(4));
+    }
+
+    /** An operation with the given fields, one object input, {@code order}, and one binding. */
+    private KafkaClientAdapter withObject(String fields) {
+        return new KafkaClientAdapter(null, spec("""
+                type: kafka
+                namespace: orders
+                bootstrapServers: localhost:9092
+                operations:
+                  publish:
+                    description: Publishes
+                    topic: orders
+                    inputParameters:
+                      order: { type: object }
+                      is-paid: { type: boolean, required: false }
+                """ + fields.indent(4)), Map.of("secrets", Map.of("TENANT", "t1"), "is_paid", "x",
+                "is-test", "y"), properties -> producer);
     }
 
     private static String text(byte[] bytes) {
@@ -217,6 +241,59 @@ class KafkaPublishTest {
     }
 
     @Test
+    void aFieldThatAnInputLacksShouldNotPublishAPartialKeyOrHeader() throws Exception {
+        Map<String, Object> call = Map.of("order", Map.of("ref", "r1"));
+        KafkaClientAdapter key = withObject("key: 'o-{{order.id}}'\nvalue: {}\n");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> key.prepare("publish", call));
+        assertTrue(error.getMessage().contains("order.id"), error.getMessage());
+
+        withObject("headers: { a: 'o-{{order.id}}', b: 'o-{{order.ref}}' }\nvalue: {}\n")
+                .prepare("publish", call).invoke();
+        assertNull(header(published(), "a"));
+        assertEquals("o-r1", header(published(), "b"));
+    }
+
+    @Test
+    void aHeaderThatReadsAClaimShouldFailACallWithoutOne() {
+        KafkaClientAdapter adapter = withFields(
+                "headers: { actor: '{{auth.claims.sub}}' }\nvalue: {}\n");
+        assertThrows(CallerClaimMissingException.class,
+                () -> adapter.prepare("publish", Map.of()));
+        KafkaClientAdapter key = withFields("key: '{{auth.claims.sub}}'\nvalue: {}\n");
+        assertThrows(CallerClaimMissingException.class,
+                () -> key.prepare("publish", Map.of()));
+    }
+
+    @Test
+    void theAdapterShouldRefuseAWholeBindNamespaceAndAnUnknownKeyOfOne() throws Exception {
+        for (String fields : List.of("key: '{{secrets}}'\nvalue: {}\n",
+                "headers: { a: '{{secrets}}' }\nvalue: {}\n", "value: { a: '{{secrets}}' }\n")) {
+            IllegalArgumentException whole = assertThrows(IllegalArgumentException.class,
+                    () -> withObject(fields), fields);
+            assertTrue(whole.getMessage().contains("whole bind namespace"), whole.getMessage());
+        }
+        IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class,
+                () -> withObject("value: { a: '{{secrets.TENNANT}}' }\n"));
+        assertTrue(unknown.getMessage().contains("secrets.TENNANT"), unknown.getMessage());
+
+        withObject("value: { a: '{{secrets.TENANT}}' }\n")
+                .prepare("publish", Map.of("order", Map.of())).invoke();
+        assertEquals("{\"a\":\"t1\"}", text(published().value()));
+    }
+
+    @Test
+    void aConditionShouldNameOneInputOrBinding() throws Exception {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> withObject("value: { a: { $onlyIf: is_paid, b: 1 } }\n"));
+        assertTrue(error.getMessage().contains("more than one"), error.getMessage());
+
+        withObject("value: { a: { $onlyIf: is_test, b: 1 } }\n")
+                .prepare("publish", Map.of("order", Map.of())).invoke();
+        assertEquals("{\"a\":{\"b\":1}}", text(published().value()));
+    }
+
+    @Test
     void operationsShouldBeDeclaredAndCountAsWrites() {
         KafkaClientAdapter adapter = adapter(SHIPPED);
         assertTrue(adapter.declaresOperation("publish-shipped"));
@@ -255,6 +332,45 @@ class KafkaPublishTest {
         ConsumedResult result = adapter.prepare("publish-shipped", CALL).invoke();
         assertEquals(502, result.status());
         assertEquals("unreachable", result.stepOutcome());
+    }
+
+    @Test
+    void aProducerWhoseCredentialsWereRefusedShouldBeReplaced() throws Exception {
+        MockProducer<byte[], byte[]> refused = producer(true);
+        refused.sendException = new SaslAuthenticationException("invalid credentials");
+        Iterator<MockProducer<byte[], byte[]>> opened = List.of(refused, producer).iterator();
+        KafkaClientAdapter adapter = new KafkaClientAdapter(null, spec(SHIPPED),
+                Map.of("ENV", "prod"), properties -> opened.next());
+        assertEquals(502, adapter.prepare("publish-shipped", CALL).invoke().status());
+        assertTrue(refused.closed());
+        assertEquals(200, adapter.prepare("publish-shipped", CALL).invoke().status());
+    }
+
+    @Test
+    void aProducerThatTimedOutShouldStayOpenUntilTheOtherPublicationsEnd() throws Exception {
+        MockProducer<byte[], byte[]> slow = producer(false);
+        Iterator<MockProducer<byte[], byte[]>> opened = List.of(slow, producer).iterator();
+        KafkaClientAdapter adapter = new KafkaClientAdapter(null, spec(SHIPPED),
+                Map.of("ENV", "prod"), properties -> opened.next());
+        CompletableFuture<Integer> waiting = CompletableFuture.supplyAsync(() -> {
+            try {
+                return adapter.prepare("publish-shipped", CALL).invoke().status();
+            } catch (Exception e) {
+                throw new CompletionException(e);
+            }
+        });
+        while (slow.history().isEmpty()) {
+            assertFalse(waiting.isDone());
+            Thread.sleep(10);
+        }
+        slow.sendException = new TimeoutException("expired");
+        assertEquals(504, adapter.prepare("publish-shipped", CALL).invoke().status());
+        assertFalse(slow.closed());
+        assertEquals(200, adapter.prepare("publish-shipped", CALL).invoke().status());
+
+        slow.completeNext();
+        assertEquals(200, waiting.get(10, TimeUnit.SECONDS));
+        assertTrue(slow.closed());
     }
 
     @Test

@@ -42,7 +42,8 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>The key, the headers and the value are templates of the declared inputs, the bindings and the
  * caller's claims only: any other name is refused at load, so a misspelled input cannot publish
- * an empty field. The topic is resolved from the bindings once: a caller never chooses it.</p>
+ * an empty field (a name inside a section is optional, and not checked), and so is a whole bind
+ * namespace, which would publish every value it holds. The topic is resolved from the bindings once: a caller never chooses it.</p>
  */
 final class KafkaOperation {
 
@@ -102,16 +103,21 @@ final class KafkaOperation {
                 template, inputs));
         checkValue(spec.getValue(), inputs);
         if (spec.getValue() instanceof Map<?, ?> || spec.getValue() instanceof Collection<?>) {
+            // As the call resolves them, on the inputs and the bindings together
+            Set<String> names = new HashSet<>(inputs);
+            names.addAll(bindings.keySet());
             for (String condition : JsonBodyMarkers.conditions(spec.getValue())) {
                 String head = GuardNames.head(condition);
-                List<String> matches = GuardNames.matches(inputs, head);
+                if (Templates.CALLER_ROOT.equals(head)) {
+                    continue;
+                }
+                List<String> matches = GuardNames.matches(names, head);
                 if (matches.size() > 1) {
                     throw new IllegalArgumentException(where + " value has '"
                             + JsonBodyMarkers.ONLY_IF + ": " + condition + "', but "
                             + GuardNames.ambiguityError(head, matches));
                 }
-                if (matches.isEmpty() && !Templates.CALLER_ROOT.equals(head)
-                        && !bindings.containsKey(head)) {
+                if (matches.isEmpty()) {
                     throw undeclared("value", List.of(condition));
                 }
             }
@@ -137,12 +143,20 @@ final class KafkaOperation {
             throw new IllegalArgumentException(where + " " + field
                     + " is not a valid template: " + error);
         }
-        Map<String, Object> known = new HashMap<>(bindings);
-        inputs.forEach(input -> known.put(input, true));
-        known.put(Templates.CALLER_ROOT, true);
-        List<String> unknown = Templates.missingVariables(template, known);
+        // An input hides the binding of its name, and is only known at the call
+        Map<String, Object> bound = new HashMap<>(bindings);
+        bound.keySet().removeAll(inputs);
+        List<String> unknown = Templates.unresolvedVariables(template, bound).stream()
+                .filter(name -> !inputs.contains(GuardNames.head(name))
+                        && !Templates.CALLER_ROOT.equals(GuardNames.head(name)))
+                .toList();
         if (!unknown.isEmpty()) {
             throw undeclared(field, unknown);
+        }
+        List<String> namespaces = Templates.namespaceVariables(template, bound);
+        if (!namespaces.isEmpty()) {
+            throw new IllegalArgumentException(where + " " + field + " "
+                    + Templates.describeNamespaceVariables(namespaces));
         }
     }
 
@@ -173,16 +187,19 @@ final class KafkaOperation {
      * @param parameters the call's parameters, may be null
      * @return the record, without the trace context
      * @throws IllegalArgumentException when a required input is missing or has another type, the
-     *         key is empty, or the value is not JSON; the message holds no caller value
+     *         key is empty, or the value is not JSON; the message holds no caller value. A
+     *         {@code CallerClaimMissingException} when the caller has no value for a claim
      */
     ProducerRecord<byte[], byte[]> record(Map<String, Object> parameters) {
         Map<String, Object> scope = scope(parameters != null ? parameters : Map.of());
         ProducerRecord<byte[], byte[]> record =
                 new ProducerRecord<>(topic, key(scope), value(scope));
         spec.getHeaders().forEach((name, template) -> {
+            // A caller claim is never optional (#998)
+            Templates.requireCallerValues(template, scope);
             // As an absent member of the value: a header an optional input leaves without its
             // value is not sent, rather than sent half empty
-            if (Templates.missingVariables(template, scope).isEmpty()) {
+            if (Templates.unresolvedVariables(template, scope).isEmpty()) {
                 record.headers().add(name, utf8(render(template, scope)));
             }
         });
@@ -258,7 +275,8 @@ final class KafkaOperation {
     }
 
     private void requireAll(String field, String template, Map<String, Object> scope) {
-        List<String> missing = Templates.missingVariables(template, scope);
+        Templates.requireCallerValues(template, scope);
+        List<String> missing = Templates.unresolvedVariables(template, scope);
         if (!missing.isEmpty()) {
             throw new IllegalArgumentException("Unresolved template parameters in the " + field
                     + " of " + where + ": " + missing);

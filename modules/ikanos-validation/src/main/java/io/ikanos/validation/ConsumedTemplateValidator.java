@@ -42,7 +42,8 @@ import io.ikanos.spec.consumes.mcp.McpClientSpec;
  * {@code data}, including form fields and multipart parts), and the authentication values that
  * {@code ConsumedAuthentication} renders for HTTP and MCP adapters (basic and digest username and
  * password, bearer token, API key name and value), and the {@code $onlyIf}, {@code $first} and
- * {@code $keep} markers of structured body data (#1132). Templates are compiled the way the engine
+ * {@code $keep} markers of structured body data (#1132), and the topic, key, headers and value of
+ * a Kafka operation (#1607). Templates are compiled the way the engine
  * renders them ({@link Templates#templateError}). Messages name the adapter namespace, the
  * operation and the location, plus the kind and line of the parse error, and never echo the
  * template text, which may hold static credentials.</p>

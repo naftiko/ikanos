@@ -14,6 +14,7 @@
 package io.ikanos.client.kafka;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Properties;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
@@ -24,7 +25,9 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.contract.ContractClientAdapter;
@@ -36,6 +39,11 @@ import io.ikanos.engine.consumes.contract.ContractClientAdapter;
  * <p>A publication waits for the brokers' acknowledgement ({@code acks=all}). The producer is
  * idempotent, so its own retries write a record once; a step run again after a crash publishes it
  * again.</p>
+ *
+ * <p>An idempotent producer whose first connections fail to authenticate never obtains its
+ * producer ID, so it publishes nothing more, even once the brokers accept the credentials. A
+ * producer that timed out or failed as a whole is therefore replaced at the next publication, and
+ * closed once the publications that still use it end.</p>
  */
 final class KafkaPublisher {
 
@@ -54,10 +62,21 @@ final class KafkaPublisher {
     private final Properties properties;
     private final Function<Properties, Producer<byte[], byte[]>> producers;
 
-    /** Guards {@link #producer} and {@link #stopped}. */
+    /** Guards {@link #current}, its {@code users} and {@link #stopped}. */
     private final Object lock = new Object();
-    private Producer<byte[], byte[]> producer;
+    private OpenProducer current;
     private boolean stopped;
+
+    /** An open producer, and how many publications use it. */
+    private static final class OpenProducer {
+
+        private final Producer<byte[], byte[]> producer;
+        private int users;
+
+        OpenProducer(Producer<byte[], byte[]> producer) {
+            this.producer = producer;
+        }
+    }
 
     /**
      * @param namespace the adapter's namespace
@@ -116,28 +135,56 @@ final class KafkaPublisher {
     }
 
     void stop() {
-        Producer<byte[], byte[]> open;
+        OpenProducer open;
         synchronized (lock) {
             stopped = true;
-            open = producer;
-            producer = null;
+            open = current;
+            current = null;
         }
         if (open != null) {
             // Outside the lock: closing waits for the records being sent
-            open.close(KafkaBrokerConsumer.CLOSE_TIMEOUT);
+            open.producer.close(KafkaBrokerConsumer.CLOSE_TIMEOUT);
         }
     }
 
-    private Producer<byte[], byte[]> producer() {
+    /** Takes the current producer, opened if there is none, until {@link #release}. */
+    private OpenProducer acquire() {
         synchronized (lock) {
             if (stopped) {
                 throw new IllegalStateException("consumes type kafka '" + namespace
                         + "' is stopped");
             }
-            if (producer == null) {
-                producer = producers.apply(properties);
+            if (current == null) {
+                current = new OpenProducer(producers.apply(properties));
             }
-            return producer;
+            current.users++;
+            return current;
+        }
+    }
+
+    /** Gives a producer back. One no longer current is closed by the last publication using it. */
+    private void release(OpenProducer open) {
+        synchronized (lock) {
+            open.users--;
+            if (open == current || open.users > 0) {
+                return;
+            }
+        }
+        try {
+            // No publication waits for it any more
+            open.producer.close(Duration.ZERO);
+        } catch (KafkaException e) {
+            LOGGER.log(Level.WARNING, e, () -> "consumes type kafka '" + namespace
+                    + "' failed to close a producer it replaced");
+        }
+    }
+
+    /** Has the next publication open another producer. */
+    private void retire(OpenProducer open) {
+        synchronized (lock) {
+            if (current == open) {
+                current = null;
+            }
         }
     }
 
@@ -154,25 +201,34 @@ final class KafkaPublisher {
             record.headers().remove(name);
             record.headers().add(name, value.getBytes(StandardCharsets.UTF_8));
         });
-        Producer<byte[], byte[]> open;
+        OpenProducer open;
         try {
-            open = producer();
+            open = acquire();
         } catch (KafkaException e) {
             log(operation, e);
             return KafkaConsumedResult.noProducer(operation.view(), e);
         }
         try {
-            return KafkaConsumedResult.published(operation.view(), open.send(record).get());
+            return KafkaConsumedResult.published(operation.view(),
+                    open.producer.send(record).get());
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof TimeoutException
+                    || e.getCause() instanceof AuthenticationException) {
+                retire(open);
+            }
             log(operation, e.getCause());
             return KafkaConsumedResult.failure(operation.view(), e.getCause());
         } catch (InterruptException e) {
             // Kafka's unchecked form, which sets the thread's flag again
             Thread.interrupted();
             throw new InterruptedException(e.getMessage());
-        } catch (KafkaException e) {
+        } catch (KafkaException | IllegalStateException e) {
+            // Thrown rather than returned: the producer is in a failed state, or closed
+            retire(open);
             log(operation, e);
             return KafkaConsumedResult.failure(operation.view(), e);
+        } finally {
+            release(open);
         }
     }
 

@@ -1,0 +1,53 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Question after a Kafka publication under none
+  description: >-
+    Negative fixture: under the none mode, a flow publishes a record to a
+    Kafka topic, then asks for a confirmation. The answer replays the steps,
+    so the record would be published again.
+    MUST FIRE ikanos-elicit-after-unsafe-requires-durability once.
+capability:
+  consumes:
+  - type: kafka
+    namespace: topics
+    description: Order topics.
+    bootstrapServers: "{{KAFKA_BROKERS}}"
+    operations:
+      publish-shipped:
+        description: Announces a shipped order.
+        topic: shop.orders.shipped
+        key: "{{id}}"
+        value: { order: "{{id}}" }
+        inputParameters:
+          id: { type: string }
+  aggregates:
+  - title: order flows
+    namespace: orders
+    flows:
+      announce-then-confirm:
+        description: Announces an order, then asks for a confirmation
+        inputParameters:
+          id: { type: string, description: Order id }
+        steps:
+          - name: announce
+            type: call
+            what: topics.publish-shipped
+            with:
+              id: orders.id
+          - name: confirm
+            type: elicit
+            message: Confirm the shipment
+            fields:
+              confirmed:
+                type: boolean
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9318
+    namespace: orders-mcp
+    description: Order tools
+    tools:
+      announce-then-confirm:
+        description: Announce an order, then confirm
+        ref: orders.announce-then-confirm
+        hints: { readOnly: false }
