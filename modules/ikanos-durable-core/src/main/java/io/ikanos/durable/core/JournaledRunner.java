@@ -56,6 +56,7 @@ import io.ikanos.durable.store.PayloadCodec;
 import io.ikanos.durable.store.SignalInbox;
 import io.ikanos.durable.store.StoreFeature;
 import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.UnleasedQuery;
 
 /**
  * Runner of the durable modes: every outcome, decision and update is appended to the journal
@@ -263,6 +264,11 @@ public final class JournaledRunner implements Runner {
     public List<ExecutionRecord> listUnownedWithUpdates(ExecutionStatus status, String key,
             int limit) {
         return stores.index().listUnleasedWithUpdates(status, key, clock.instant(), limit);
+    }
+
+    /** Up to {@code limit} of the executions {@code query} asks for that no replica runs. */
+    public List<ExecutionRecord> listUnowned(UnleasedQuery query, int limit) {
+        return stores.index().listUnleased(query, clock.instant(), limit);
     }
 
     /** Up to {@code limit} executions with {@code status}, oldest first. */

@@ -14,7 +14,6 @@
 package io.ikanos.durable.store.memory;
 
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,14 +63,14 @@ final class MemoryExecutionIndex implements ExecutionIndex {
     @Override
     public List<ExecutionRecord> list(ExecutionStatus status, int limit) {
         return records.values().stream().filter(r -> r.status() == status)
-                .sorted(Comparator.comparing(ExecutionRecord::createdAt)).limit(limit).toList();
+                .sorted(OLDEST_FIRST).limit(limit).toList();
     }
 
     @Override
     public List<ExecutionRecord> listUnder(String prefix, ExecutionStatus status) {
         return records.values().stream().filter(r -> r.status() == status)
                 .filter(r -> r.executionId().value().startsWith(prefix))
-                .sorted(Comparator.comparing(ExecutionRecord::createdAt)).toList();
+                .sorted(OLDEST_FIRST).toList();
     }
 
     @Override
@@ -81,13 +80,13 @@ final class MemoryExecutionIndex implements ExecutionIndex {
                 .filter(r -> value == null ? r.labels().containsKey(key)
                         : value.equals(r.labels().get(key)))
                 .filter(r -> createdBefore == null || r.createdAt().isBefore(createdBefore))
-                .sorted(Comparator.comparing(ExecutionRecord::createdAt)).limit(limit).toList();
+                .sorted(OLDEST_FIRST).limit(limit).toList();
     }
 
     @Override
     public List<ExecutionRecord> findByLabel(String key, String value) {
         return records.values().stream().filter(r -> value.equals(r.labels().get(key)))
-                .sorted(Comparator.comparing(ExecutionRecord::createdAt)).toList();
+                .sorted(OLDEST_FIRST).toList();
     }
 
     @Override

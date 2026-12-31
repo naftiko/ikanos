@@ -34,6 +34,7 @@ import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionIndex;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.durable.store.WorkQueue;
 import io.ikanos.engine.execution.StepInterpreter;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
@@ -63,6 +64,11 @@ public final class AwaitedEvents {
     static final String ENTRY = "await";
     /** The label of a wait naming the flow it belongs to, for operators. */
     static final String FLOW_LABEL = "awaitFlow";
+    /** The label of a wait naming, by a digest, the run it belongs to. */
+    static final String RUN_LABEL = "awaitRun";
+
+    /** The most open waits of one run looked for at once: its steps wait one at a time. */
+    private static final int RUN_WAITS = 100;
 
     private static final String WAIT_PREFIX = "await:";
 
@@ -98,17 +104,20 @@ public final class AwaitedEvents {
     private final Consumer<ExecutionId> wake;
     /** The event-side expressions of the waits on each event, by event name. */
     private final Map<String, Set<String>> sides = new LinkedHashMap<>();
+    private final WorkQueue queue;
     private volatile DurableTimers timers;
 
     /**
+     * @param queue where the timers of the waits are kept
      * @param steps the {@code await} steps of the capability's flows
      * @param wake wakes the execution a flow runs in, once something arrived for its steps
      */
-    AwaitedEvents(JournaledRunner runner, ExecutionIndex index, Clock clock,
+    AwaitedEvents(JournaledRunner runner, ExecutionIndex index, WorkQueue queue, Clock clock,
             Iterable<OperationStepAwaitSpec> steps, long evaluationLimit,
             Consumer<ExecutionId> wake) {
         this.runner = runner;
         this.index = index;
+        this.queue = queue;
         this.clock = clock;
         this.evaluationLimit = evaluationLimit;
         this.wake = wake;
@@ -176,7 +185,8 @@ public final class AwaitedEvents {
         wait.put(DEADLINE, deadline.toEpochMilli());
         ExecutionId id = waitId(execution, arrival);
         runner.start(ExecutionRequest.of(id, wait), ENTRY,
-                Map.of(LABEL, TriggeredExecutions.digest(canonical(expected)), FLOW_LABEL, flow));
+                Map.of(LABEL, TriggeredExecutions.digest(canonical(expected)), FLOW_LABEL, flow,
+                        RUN_LABEL, TriggeredExecutions.digest(root.value())));
         timers.schedule(TIMER_KIND, id.value(), deadline);
         ObjectNode registered = MAPPER.createObjectNode();
         registered.put(DEADLINE, deadline.toString());
@@ -315,6 +325,33 @@ public final class AwaitedEvents {
             wake.accept(root);
         }
         return first;
+    }
+
+    /**
+     * Ends the open waits of a run that ended without them, and their timers, which a capability
+     * without {@code await} steps would never fire.
+     *
+     * @param root the execution the flow ran in
+     * @return how many were ended
+     */
+    int end(ExecutionId root) {
+        int ended = 0;
+        for (ExecutionRecord record : runner.listLabelled(ExecutionStatus.RUNNING, RUN_LABEL,
+                TriggeredExecutions.digest(root.value()), null, RUN_WAITS)) {
+            ExecutionId id = record.executionId();
+            if (!index.compareAndSetStatus(id, ExecutionStatus.RUNNING,
+                    ExecutionStatus.COMPLETED)) {
+                continue;
+            }
+            ended++;
+            JsonNode wait = wait(id);
+            if (wait != null) {
+                // Kept when it was set for another time or is firing: it then finds the wait ended
+                queue.dequeue(DurableTimers.entry(TIMER_KIND, id.value()),
+                        Instant.ofEpochMilli(wait.path(DEADLINE).asLong()));
+            }
+        }
+        return ended;
     }
 
     /** Where a wait marks the flow's execution it resolved: one path per wait. */

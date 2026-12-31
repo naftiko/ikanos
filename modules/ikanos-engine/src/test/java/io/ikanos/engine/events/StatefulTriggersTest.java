@@ -575,6 +575,8 @@ class StatefulTriggersTest {
         assertEquals(1, started().size());
         assertEquals(2, started().get(0).path("count").asInt());
 
+        // Later than the start before, which the list of starts goes by
+        clock.advance(Duration.ofMillis(1));
         process.stateful.offer(trigger, event("q1", "ais.positions", "IMO2"));
         process.stateful.offer(trigger, event("q2", "ais.positions", "IMO2"));
         process.stateful.offer(trigger, event("q3", "ais.positions", "IMO2"));

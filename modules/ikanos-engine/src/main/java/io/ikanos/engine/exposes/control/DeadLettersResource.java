@@ -33,7 +33,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Control port resource for the dead letters of MCP Events (plan item 30): the events of consumed
- * sources that could not be processed.
+ * sources that could not be processed, and the runs of flows that failed because the capability
+ * changed before they ended, whatever started them.
  *
  * <p>{@code GET /events/dead-letters} lists them, the oldest first, at most {@code limit}
  * ({@value #DEFAULT_LIMIT} by default, {@value #MAX_LIMIT} at most). {@code GET
@@ -52,7 +53,7 @@ public class DeadLettersResource extends ServerResource {
     public Representation getDeadLetters() {
         EventsRuntime events = events();
         if (events == null) {
-            return error(Status.CLIENT_ERROR_NOT_FOUND, "This capability reads no event source");
+            return error(Status.CLIENT_ERROR_NOT_FOUND, "This capability declares no MCP Events");
         }
         String id = id();
         if (id != null) {
@@ -82,7 +83,7 @@ public class DeadLettersResource extends ServerResource {
     public Representation replay(Representation ignored) {
         EventsRuntime events = events();
         if (events == null) {
-            return error(Status.CLIENT_ERROR_NOT_FOUND, "This capability reads no event source");
+            return error(Status.CLIENT_ERROR_NOT_FOUND, "This capability declares no MCP Events");
         }
         String id = id();
         if (id == null) {

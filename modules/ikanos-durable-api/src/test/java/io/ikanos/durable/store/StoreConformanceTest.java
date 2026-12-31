@@ -282,6 +282,53 @@ public abstract class StoreConformanceTest {
                 ExecutionStatus.SUSPENDED, "kind", null, null, 10)), "Any value of the label");
     }
 
+    @Test
+    void indexShouldNarrowTheUnleasedExecutionsBeforeTheLimit() {
+        ExecutionId a = pinned("a", "v1", NOW, "x");
+        ExecutionId b = pinned("b", "v2", NOW.plusSeconds(1), "y");
+        ExecutionId c = pinned("c", "v1", NOW.plusSeconds(2), "y");
+        ExecutionId d = pinned("d", "v3", NOW.plusSeconds(3), "x");
+        stores.inbox().deliver(c, PATH, new byte[] {1});
+        UnleasedQuery all = UnleasedQuery.of(ExecutionStatus.RUNNING, "kind");
+
+        assertEquals(List.of(a, b, c, d), ids(stores.index().listUnleased(all, NOW, 10)));
+        assertEquals(List.of(b, d), ids(stores.index().listUnleased(all.ofOtherSpecs("v1"), NOW,
+                2)));
+        assertEquals(List.of(a, c), ids(stores.index().listUnleased(all.ofSpec("v1"), NOW, 2)));
+        assertEquals(List.of(b), ids(stores.index().listUnleased(all.labelled("y"), NOW, 1)));
+        assertEquals(List.of(d), ids(stores.index().listUnleased(
+                all.labelled("x").ofOtherSpecs("v1"), NOW, 1)));
+        assertEquals(List.of(), ids(stores.index().listUnleased(
+                all.ofOtherSpecs("v1").havingUpdates(), NOW, 10).stream()
+                        .filter(record -> !stores.inbox().pending(record.executionId()).isEmpty())
+                        .toList()));
+    }
+
+    @Test
+    void indexShouldPageThroughTheUnleasedExecutions() {
+        // Two created at the same time are told apart by their ID
+        ExecutionId a = pinned("a", "v1", NOW, "x");
+        ExecutionId b = pinned("b", "v1", NOW, "x");
+        ExecutionId c = pinned("c", "v1", NOW.plusSeconds(1), "x");
+        UnleasedQuery query = UnleasedQuery.of(ExecutionStatus.RUNNING, "kind");
+
+        List<ExecutionRecord> page = stores.index().listUnleased(query, NOW, 1);
+        assertEquals(List.of(a), ids(page));
+        page = stores.index().listUnleased(query.following(page.get(0)), NOW, 1);
+        assertEquals(List.of(b), ids(page));
+        page = stores.index().listUnleased(query.following(page.get(0)), NOW, 2);
+        assertEquals(List.of(c), ids(page));
+        assertEquals(List.of(a, b, c), ids(stores.index().listLabelled(ExecutionStatus.RUNNING,
+                "kind", null, null, 10)), "The order of every list");
+    }
+
+    private ExecutionId pinned(String id, String specDigest, Instant createdAt, String kind) {
+        ExecutionId executionId = new ExecutionId(id);
+        stores.index().create(new ExecutionRecord(executionId, specDigest, "e",
+                ExecutionStatus.RUNNING, createdAt, null, Map.of("kind", kind)));
+        return executionId;
+    }
+
     private ExecutionId labelled(String id, ExecutionStatus status, Instant createdAt,
             String kind) {
         ExecutionId executionId = new ExecutionId(id);

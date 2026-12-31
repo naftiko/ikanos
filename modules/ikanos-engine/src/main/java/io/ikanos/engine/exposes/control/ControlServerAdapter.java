@@ -80,14 +80,11 @@ public class ControlServerAdapter extends ServerAdapter {
             router.attach("/scripting", ScriptingResource.class);
         }
 
-        // The dead letters of MCP Events, when the capability consumes event sources
-        if (consumesEvents(capability)) {
-            router.attach("/events/dead-letters", DeadLettersResource.class);
-            router.attach("/events/dead-letters/{id}", DeadLettersResource.class);
-        }
-
         // The operator views of MCP Events and their purge, when the capability declares any
         if (declaresEvents(capability)) {
+            // Also of the runs a contract or a schedule started, once a redeploy cut them short
+            router.attach("/events/dead-letters", DeadLettersResource.class);
+            router.attach("/events/dead-letters/{id}", DeadLettersResource.class);
             for (String view : List.of(EventsResource.SOURCES, EventsResource.SUBSCRIPTIONS,
                     EventsResource.WAITS, EventsResource.BUFFERS, EventsResource.PURGE,
                     EventsResource.ASYNCAPI)) {

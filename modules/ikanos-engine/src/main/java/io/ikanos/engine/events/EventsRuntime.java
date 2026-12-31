@@ -257,14 +257,17 @@ public final class EventsRuntime {
         StatefulTriggers kept = stores == null ? null
                 : new StatefulTriggers(stores.inbox(), clock, executions, byFlow.values(), limit);
         AwaitedEvents waits = stores == null || runner == null ? null
-                : new AwaitedEvents(runner, stores.index(), clock, awaitSteps, limit,
-                        executions::wake);
+                : new AwaitedEvents(runner, stores.index(), stores.queue(), clock, awaitSteps,
+                        limit, executions::wake);
         this.stateful = kept == null || kept.isEmpty() ? null : kept;
         this.buffers = kept;
         this.awaits = waits == null || waits.isEmpty() ? null : waits;
         // Kept whenever there is a store, as for the buffers: the waits an earlier spec left
         // are still listed and purged once no flow awaits any more
         this.waitStore = waits;
+        if (waits != null) {
+            executions.onRunEnded(waits::end);
+        }
         Set<String> names = new LinkedHashSet<>();
         awaitSteps.forEach(step -> names.addAll(step.getEventNames()));
         this.awaited = this.awaits == null ? Set.of() : Set.copyOf(names);
