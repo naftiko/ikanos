@@ -261,7 +261,11 @@ class ConsumedInvocationRetryTest {
         List<String> lines;
         try (LogCapture log = new LogCapture()) {
             new Call(new StubResult(1000), new StubResult(503), new StubResult(200)).invoke();
-            lines = log.messages();
+            // Restlet logs to the same logger from other threads, such as a client that the
+            // garbage collector stops: keep only what the call logs, on this thread.
+            String thread = Thread.currentThread().getName();
+            lines = log.events().stream().filter(event -> thread.equals(event.getThreadName()))
+                    .map(event -> event.getFormattedMessage()).toList();
         }
 
         assertEquals(List.of(
