@@ -54,9 +54,13 @@ import io.ikanos.durable.core.ExecutionBusyException;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.FlowResult;
+import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.util.IkanosMappers;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -952,7 +956,9 @@ final class TriggeredExecutions {
     private Object execute(ExecutionId id, FlowTrigger trigger, RetryPolicy policy, int attempt)
             throws Exception {
         // An attempt run again, as when its flow wakes from an await, waited its delay already:
-        // its steps' execution exists from its first run
+        // its steps' execution exists once it started one. A flow that is a single HTTP or SQL
+        // call has no such execution (DurableScope.steps), so an attempt cut short during the
+        // call waits its delay again; it never wakes from an await, which is a step
         boolean started = attempt > 1
                 && runner.status(DurableScope.steps(id, attempt)).isPresent();
         if (!started && !backoff(policy, attempt)) {
@@ -976,7 +982,9 @@ final class TriggeredExecutions {
 
     /**
      * Runs the flow with its inputs, in a span that continues the event's trace, and returns
-     * its mapped output, or {@code null} when it has none.
+     * its mapped output, or {@code null} when it has none. The upstream error that a flow with a
+     * single {@code call} returns for its caller to answer (#879) has no one to be answered to
+     * here, so it fails the run as a failed step does (#1625).
      */
     JsonNode runFlow(FlowTrigger trigger, EventEnvelope event, Map<String, Object> inputs)
             throws Exception {
@@ -991,26 +999,52 @@ final class TriggeredExecutions {
                         .startSpan()
                 : Span.getInvalid();
         try (Scope scope = span.makeCurrent()) {
-            FlowResult result = trigger.flow().execute(new LinkedHashMap<>(inputs));
+            FlowResult result = runToSuccess(trigger.flow(), inputs);
             if (result == null) {
                 return null;
             }
             if (result.mockOutput != null) {
                 return result.mockOutput;
             }
-            if (result.mappedOutput != null) {
-                return MAPPER.readTree(result.mappedOutput);
-            }
-            if (result.lastResult != null) {
-                result.lastResult.release();
-            }
-            return null;
+            return result.mappedOutput == null ? null : MAPPER.readTree(result.mappedOutput);
         } catch (Exception e) {
             TelemetryBootstrap.recordError(span, e);
             throw e;
         } finally {
             TelemetryBootstrap.endSpan(span);
         }
+    }
+
+    /**
+     * Runs the flow and releases what its last call returned, failing when that is the error of
+     * a single {@code call}. An adapter that reports an error by throwing, such as the MCP one,
+     * may quote the upstream in its message, which a dead letter shows: the failure then names
+     * the operation and the outcome only, with the exception as its cause, as a step's does.
+     */
+    private static FlowResult runToSuccess(AggregateFlow flow, Map<String, Object> inputs)
+            throws Exception {
+        FlowResult result;
+        try {
+            result = flow.execute(new LinkedHashMap<>(inputs));
+        } catch (Exception e) {
+            String outcome = flow.isSingleCall() ? StepOutcomes.reportedBy(e) : null;
+            if (outcome == null || e instanceof InsufficientScopeException) {
+                // Another failure, or one that says what to grant and nothing of the upstream's
+                throw e;
+            }
+            throw new IllegalStateException("Call to '" + flow.getCall().getOperation()
+                    + "' failed (outcome: " + outcome + ")", e);
+        }
+        if (result == null || result.lastResult == null) {
+            return result;
+        }
+        if (flow.isSingleCall()) {
+            // Releases the result it fails on
+            OperationStepExecutor.failCallIfUnsuccessful(flow.getCall().getOperation(),
+                    result.lastResult);
+        }
+        result.lastResult.release();
+        return result;
     }
 
     /**

@@ -169,6 +169,15 @@ public class AggregateFlow {
         return spec.getCall();
     }
 
+    /**
+     * Whether this flow is a single {@code call:}, with no {@code steps}: it returns the
+     * upstream's error as its result, for its caller to answer (#879), where a failed step throws.
+     */
+    public boolean isSingleCall() {
+        return spec.getCall() != null
+                && (spec.getSteps() == null || spec.getSteps().isEmpty());
+    }
+
     public Map<String, Object> getWith() {
         return spec.getWith();
     }

@@ -79,6 +79,10 @@ class ScheduleTriggerIntegrationTest {
     private Capability capability;
     /** Whether the capability declares nothing of MCP Events but the schedule. */
     private boolean scheduleOnly;
+    /** Whether the flow is a single {@code call}, with no steps. */
+    private boolean singleCall;
+    /** What the ledger answers a reconciliation with. */
+    private volatile int ledgerStatus = 200;
     private int upstreamPort;
     private int controlPort;
 
@@ -117,7 +121,7 @@ class ScheduleTriggerIntegrationTest {
             }
             byte[] body = "{\"status\":\"reconciled\"}".getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
+            exchange.sendResponseHeaders(ledgerStatus, body.length);
             try (OutputStream out = exchange.getResponseBody()) {
                 out.write(body);
             }
@@ -195,6 +199,13 @@ class ScheduleTriggerIntegrationTest {
                     """;
             assertTrue(yaml.contains(contract) && yaml.contains(report), yaml);
             yaml = yaml.replace(contract, "").replace(report, "");
+        }
+        if (singleCall) {
+            int steps = yaml.indexOf("          steps:\n");
+            int exposes = yaml.indexOf("  exposes:\n");
+            assertTrue(steps > 0 && exposes > steps, yaml);
+            yaml = yaml.substring(0, steps) + "          call: ledger.reconcile-day\n"
+                    + yaml.substring(exposes);
         }
         return new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
     }
@@ -357,6 +368,35 @@ class ScheduleTriggerIntegrationTest {
         held.set(null);
         holding.countDown();
         await(() -> done().size() == 1, "the held run ending");
+    }
+
+    @Test
+    void failedSingleCallShouldBeCountedAsAFailedRunWhenJournaled() throws Exception {
+        assertASingleCallThatFailsIsAFailedRun(local());
+    }
+
+    @Test
+    void failedSingleCallShouldBeCountedAsAFailedRunWhenUnjournaled() throws Exception {
+        assertASingleCallThatFailsIsAFailedRun("");
+    }
+
+    private void assertASingleCallThatFailsIsAFailedRun(String durability) throws Exception {
+        singleCall = true;
+        ledgerStatus = 500;
+        start(durability);
+        awaitCursor();
+
+        act("run", 202);
+        await(() -> !runs().isEmpty(), "the end of the run");
+
+        assertEquals(1, runs().path("failed").asInt(), runs().toString());
+        assertFalse(runs().has("completed"), runs().toString());
+        assertEquals(1, reconciled.size());
+    }
+
+    /** The flow's runs since the capability started, by outcome. */
+    private JsonNode runs() {
+        return capability.getEvents().sourcesView().path("flows").get(0).path("runs");
     }
 
     @Test

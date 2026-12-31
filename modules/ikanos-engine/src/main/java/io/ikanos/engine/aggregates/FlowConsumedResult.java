@@ -135,9 +135,7 @@ public class FlowConsumedResult implements ConsumedResult {
     @Override
     public Freshness freshness() {
         ConsumedResult last = passThrough();
-        boolean singleCall = flow.getCall() != null
-                && (flow.getSteps() == null || flow.getSteps().isEmpty());
-        return last != null && singleCall ? last.freshness() : Freshness.UNKNOWN;
+        return last != null && flow.isSingleCall() ? last.freshness() : Freshness.UNKNOWN;
     }
 
     @Override
