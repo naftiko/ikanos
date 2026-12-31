@@ -412,6 +412,16 @@ final class JdbcDatabase implements AutoCloseable {
         }
     }
 
+    /**
+     * The most client-state writes no caller waits on that may be in flight at once
+     * ({@link io.ikanos.durable.store.ClientStateStore#backgroundWrites()}): half the pool, so
+     * the journal keeps at least the other half, and none with a pool of 1, whose only connection
+     * they would take. No limit on H2: its writes go to a local file, in turn with the journal's.
+     */
+    int backgroundWrites() {
+        return pool == null ? Integer.MAX_VALUE : pool.getMaximumPoolSize() / 2;
+    }
+
     /** A connection of its own, outside the pool, opened as the pool opens its connections. */
     Connection connect() throws SQLException {
         Properties properties = new Properties();

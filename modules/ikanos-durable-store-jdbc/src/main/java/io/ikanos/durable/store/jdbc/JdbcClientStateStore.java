@@ -211,6 +211,11 @@ final class JdbcClientStateStore implements ClientStateStore {
         });
     }
 
+    @Override
+    public int backgroundWrites() {
+        return database.backgroundWrites();
+    }
+
     private long nextVersion(Connection c) throws SQLException {
         try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(
                 "SELECT " + database.dialect().nextValue("client_state_versions"))) {

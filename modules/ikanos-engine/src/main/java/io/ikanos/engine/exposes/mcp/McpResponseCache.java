@@ -58,8 +58,9 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>Under durability {@code local} or {@code distributed} the answers are kept in its store ({@link ClientState}, namespace
  * {@code exposes/<namespace>}, sealed), shared by the replicas, written off the call path; a
- * store that fails means no caching, not a fall back to memory. Under {@code none} or
- * {@code memory}, whose store is unbounded, in this
+ * store that fails means no caching, not a fall back to memory. Under {@code none},
+ * {@code memory}, whose store is unbounded, or a {@code store.poolSize} of 1, which leaves no
+ * connection for these writes ({@link ClientState#writtenLater}), in this
  * process, serialized, at most {@link #MAX_MEMORY_BYTES} for this adapter, the least recently used out
  * first. An answer larger than {@link #MAX_ANSWER_BYTES} is not kept.</p>
  */
@@ -67,7 +68,8 @@ public final class McpResponseCache {
 
     /**
      * The most bytes of answers kept in process, under durability {@code none} or
-     * {@code memory}, each counted with its key and bookkeeping ({@link #ENTRY_OVERHEAD}).
+     * {@code memory} or a {@code store.poolSize} of 1, each counted with its key and
+     * bookkeeping ({@link #ENTRY_OVERHEAD}).
      */
     static final int MAX_MEMORY_BYTES = 32 * 1024 * 1024;
 
@@ -130,7 +132,7 @@ public final class McpResponseCache {
             return null;
         }
         return new McpResponseCache(
-                ClientState.outOfProcess(capability, "exposes/" + server.getNamespace()),
+                ClientState.writtenLater(capability, "exposes/" + server.getNamespace()),
                 server.getAuthentication() != null,
                 capability != null ? capability.getSpecDigest() : null, Clock.systemUTC());
     }

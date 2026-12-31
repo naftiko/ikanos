@@ -15,7 +15,17 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import java.net.ServerSocket;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,6 +44,7 @@ import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -212,6 +223,74 @@ class McpResponseCacheIntegrationTest {
             assertThat(storeHolds(memory)).isFalse();
         } finally {
             memory.stop();
+        }
+    }
+
+    /**
+     * A PostgreSQL pool of one connection leaves none for writes in the background: the answers
+     * stay in the bounded in-process cache rather than nowhere, and a warning says so at start.
+     */
+    @Test
+    void callShouldBeAnsweredFromMemoryWhenThePoolHasOneConnection() throws Exception {
+        String yaml = capability(upstreamPort).replace("port: 9097", "port: 19096")
+                .replace("  consumes:\n", """
+                  - type: control
+                    port: 19095
+                    durability:
+                      mode: distributed
+                      store:
+                        url: "%s"
+                        poolSize: 1
+                      sealingKey: "%s"
+                  consumes:
+                """);
+        List<String> warnings = new CopyOnWriteArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord entry) {
+                if (entry.getMessage().contains("poolSize")) {
+                    warnings.add(entry.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {
+                // Nothing buffered
+            }
+
+            @Override
+            public void close() {
+                // Nothing to release
+            }
+        };
+        Logger logger = Logger.getLogger("io.ikanos.engine.execution.Durability");
+        logger.addHandler(handler);
+        try (EmbeddedPostgres server = EmbeddedPostgres.builder()
+                .setPGStartupWait(Duration.ofSeconds(60)).start()) {
+            Capability single = new Capability(IkanosMappers.lenientYaml().readValue(
+                    yaml.formatted(server.getJdbcUrl("postgres", "postgres"),
+                            Base64.getEncoder().encodeToString(new byte[16])),
+                    IkanosSpec.class));
+            McpServerAdapter kept = (McpServerAdapter) single.getServerAdapters().stream()
+                    .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
+            try {
+                dispatch(kept, "counted");
+                dispatch(kept, "counted");
+
+                assertThat(HITS.get()).isEqualTo(1);
+                assertThat(warnings).hasSize(1);
+            } finally {
+                single.stop();
+            }
+            try (Connection c = server.getPostgresDatabase().getConnection();
+                    Statement s = c.createStatement();
+                    ResultSet answers = s.executeQuery("SELECT COUNT(*) FROM client_state "
+                            + "WHERE state_key LIKE 'response/%'")) {
+                answers.next();
+                assertThat(answers.getInt(1)).isZero();
+            }
+        } finally {
+            logger.removeHandler(handler);
         }
     }
 

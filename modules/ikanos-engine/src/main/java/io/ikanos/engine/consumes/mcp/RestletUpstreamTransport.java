@@ -302,7 +302,7 @@ public final class RestletUpstreamTransport {
      * @return this transport
      */
     RestletUpstreamTransport keepIn(io.ikanos.engine.execution.ClientState state) {
-        methods.keepIn(state);
+        methods.keepIn(io.ikanos.engine.execution.ClientState.writtenLater(state));
         this.sessions = state;
         return this;
     }

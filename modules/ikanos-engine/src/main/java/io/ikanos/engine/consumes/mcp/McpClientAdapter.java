@@ -204,7 +204,7 @@ public class McpClientAdapter extends ClientAdapter {
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.credential = credentialOf(spec, bindings);
         this.transport = transport(capability, spec, card, bindings);
-        this.state = ClientState.outOfProcess(capability, upstreamNamespace());
+        keepIn(ClientState.outOfProcess(capability, upstreamNamespace()));
     }
 
     /**
@@ -254,11 +254,12 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * Keeps what this adapter keeps of its upstream (resource reads, tool listing, legacy
      * session) in {@code state}, as durability {@code local} or {@code distributed} does; {@code null} for
-     * memory only. For the
-     * tests: the adapter takes its capability's on its own.
+     * memory only. The reads and the listing, written in the background, stay in memory too on a
+     * store that takes no such write ({@link ClientState#writtenLater}). Called by the
+     * constructor with the capability's, and by the tests.
      */
-    void keepIn(ClientState state) {
-        this.state = state;
+    final void keepIn(ClientState state) {
+        this.state = ClientState.writtenLater(state);
         transport.keepIn(state);
     }
 
@@ -337,8 +338,7 @@ public class McpClientAdapter extends ClientAdapter {
         }
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
-                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card))
-                .keepIn(ClientState.outOfProcess(capability, upstreamNamespace()));
+                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card));
     }
 
     /**

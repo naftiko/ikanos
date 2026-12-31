@@ -504,6 +504,52 @@ class RestletUpstreamTransportTest {
         }
     }
 
+    /**
+     * A store that takes no background write, as a PostgreSQL pool of one connection, never holds
+     * the listing nor the reads: they stay in memory, and no call waits on the store for them.
+     */
+    @Test
+    void callShouldNotAskAStoreThatTakesNoBackgroundWrite() {
+        List<String> asked = new CopyOnWriteArrayList<>();
+        io.ikanos.durable.store.ClientStateStore memory =
+                io.ikanos.durable.store.memory.MemoryStoreProvider.openStores(
+                        java.time.Clock.systemUTC()).clients();
+        io.ikanos.durable.store.ClientStateStore store =
+                (io.ikanos.durable.store.ClientStateStore) java.lang.reflect.Proxy.newProxyInstance(
+                        getClass().getClassLoader(),
+                        new Class<?>[] {io.ikanos.durable.store.ClientStateStore.class},
+                        (proxy, method, arguments) -> switch (method.getName()) {
+                            case "backgroundWrites" -> 0;
+                            case "hashCode" -> System.identityHashCode(proxy);
+                            case "equals" -> proxy == arguments[0];
+                            default -> {
+                                asked.add(method.getName() + " " + arguments[1]);
+                                yield method.invoke(memory, arguments);
+                            }
+                        });
+        adapter.keepIn(io.ikanos.engine.execution.ClientState.over(store, "billing",
+                io.ikanos.engine.exposes.mcp.McpRequestState.randomKey(), "pod-a"));
+        listAnswer = """
+                "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object"}}],\
+                "resultType":"complete","ttlMs":60000,"cacheScope":"private"}""";
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        taskCall(transport);
+        taskCall(transport);
+        callAnswer = """
+                "result":{"contents":[{"uri":"docs://terms","text":"Net 30"}],\
+                "resultType":"complete","ttlMs":60000,"cacheScope":"public"}""";
+        for (int i = 0; i < 2; i++) {
+            adapter.readResource("terms", IkanosMappers.json().createObjectNode()
+                    .put("uri", "docs://terms"), null, Map.of("token", "t"));
+        }
+
+        assertEquals(1, listings(), seen.toString());
+        assertEquals(1, seen.stream().filter(line -> line.startsWith("resources/read")).count());
+        assertTrue(asked.stream().noneMatch(call -> call.contains(UpstreamMethods.LISTING_KEY)
+                || call.contains("mcp/resource-read/")), asked.toString());
+    }
+
     /** Waits, up to 5 s, until the store holds the entry {@code key} of {@code namespace}. */
     @org.junit.jupiter.api.Test
     void upstreamStateShouldBeBoundToTheEndpoint() throws Exception {

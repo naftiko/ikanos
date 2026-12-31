@@ -17,15 +17,18 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -62,7 +65,7 @@ import tools.jackson.databind.ObjectMapper;
  * the store answered, and {@link Lease#confirmed()} whether the store granted the lease.</p>
  *
  * <p>After a failure the store is left alone for {@link #PAUSE}, then one background read tests it
- * ({@link #skip}): a store that cannot be reached costs a wait to the operations under way when it
+ * ({@link #skip}), or a write of {@link #writeLater} itself, on its own thread: a store that cannot be reached costs a wait to the operations under way when it
  * goes, never again to the ones after.</p>
  */
 public final class ClientState {
@@ -70,7 +73,7 @@ public final class ClientState {
     /** How long a read is answered from the in-process cache. */
     static final Duration CACHE_TTL = Duration.ofSeconds(2);
 
-    /** How long the store is left alone after a failure, before one read tests it. */
+    /** How long the store is left alone after a failure, before an operation tests it. */
     static final Duration PAUSE = Duration.ofSeconds(3);
 
     /**
@@ -94,15 +97,16 @@ public final class ClientState {
     private static final Logger LOGGER = Logger.getLogger(ClientState.class.getName());
     private static final ObjectMapper JSON = IkanosMappers.json();
     /**
-     * The most writes {@link #writeLater} has in flight at once, in this process: past it a
-     * write is dropped (it is best effort), so a slow store never piles up memory, and these
-     * writes hold at most this many connections: well under the PostgreSQL pool's default 10,
-     * leaving the rest to the journal.
+     * The most writes {@link #writeLater} has in flight at once on a store, which may take fewer
+     * ({@link ClientStateStore#backgroundWrites()}): past it a write is dropped (it is best
+     * effort), so a slow store never piles up memory, and these writes leave connections to the
+     * journal whatever the size of the store's pool.
      */
     static final int MAX_WRITES_IN_FLIGHT = 4;
 
-    private static final java.util.concurrent.Semaphore WRITES =
-            new java.util.concurrent.Semaphore(MAX_WRITES_IN_FLIGHT);
+    /** The writes each open store still takes: shared by its adapters, never by two stores. */
+    private static final Map<ClientStateStore, Semaphore> WRITES =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     /** Where {@link #writeLater} writes: a virtual thread per write. */
     private static final Executor WRITER = Executors.newThreadPerTaskExecutor(
@@ -141,6 +145,8 @@ public final class ClientState {
     }
 
     private final ClientStateStore store;
+    /** The writes {@link #writeLater} may still start on {@link #store}. */
+    private final Semaphore writes;
     private final String namespace;
     private final SecretKey key;
     private final String owner;
@@ -177,10 +183,17 @@ public final class ClientState {
         this.closed = closed;
         this.pause = Objects.requireNonNull(pause, "pause");
         this.store = Objects.requireNonNull(store, "store");
+        this.writes = WRITES.computeIfAbsent(store,
+                opened -> new Semaphore(writesInFlight(opened)));
         this.namespace = Objects.requireNonNull(namespace, "namespace");
         this.key = Objects.requireNonNull(key, "key");
         this.owner = Objects.requireNonNull(owner, "owner");
         this.clock = clock;
+    }
+
+    /** The most writes {@link #writeLater} has in flight at once on {@code store}, 0 for none. */
+    static int writesInFlight(ClientStateStore store) {
+        return Math.clamp(store.backgroundWrites(), 0, MAX_WRITES_IN_FLIGHT);
     }
 
     /**
@@ -198,6 +211,20 @@ public final class ClientState {
      */
     public static ClientState outOfProcess(Capability capability, String namespace) {
         return of(capability, namespace, false);
+    }
+
+    /**
+     * As {@link #outOfProcess}, but {@code null} too on a store that takes no background write
+     * ({@link ClientStateStore#backgroundWrites()}), such as a PostgreSQL pool of one connection:
+     * for what is only ever written with {@link #writeLater}, which would then keep nothing.
+     */
+    public static ClientState writtenLater(Capability capability, String namespace) {
+        return writtenLater(outOfProcess(capability, namespace));
+    }
+
+    /** {@code state}, or {@code null} when there is none or its store takes no background write. */
+    public static ClientState writtenLater(ClientState state) {
+        return state == null || writesInFlight(state.store) == 0 ? null : state;
     }
 
     private static ClientState of(Capability capability, String namespace, boolean inMemory) {
@@ -338,6 +365,10 @@ public final class ClientState {
             cache.remove(key);
             return false;
         }
+        return put(key, value, ttl);
+    }
+
+    private boolean put(String key, JsonNode value, Duration ttl) {
         try {
             byte[] sealed = seal(key, value);
             long version = store.put(namespace, key, sealed, ttl);
@@ -354,27 +385,33 @@ public final class ClientState {
     /**
      * Writes {@code value} under {@code key} as {@link #write} does, off the caller's thread: for
      * what a call keeps for later calls, such as a listing or an answer, which the call itself
-     * has no reason to wait on the store for. Dropped, as a failed write is, when
-     * {@link #MAX_WRITES_IN_FLIGHT} writes are already in flight.
+     * has no reason to wait on the store for. Dropped, as a failed write is, when the store
+     * already has as many of them in flight as it takes ({@link #MAX_WRITES_IN_FLIGHT} at most).
      *
      * @param ttl how long it lives, or {@code null} for ever
      * @return the write, completed with whether the store kept it
      */
     public CompletableFuture<Boolean> writeLater(String key, JsonNode value, Duration ttl) {
-        if (!WRITES.tryAcquire()) {
+        if (!writes.tryAcquire()) {
             cache.remove(key);
             return CompletableFuture.completedFuture(false);
         }
         try {
             return CompletableFuture.supplyAsync(() -> {
                 try {
-                    return write(key, value, ttl);
+                    if (isPaused()) {
+                        cache.remove(key);
+                        return false;
+                    }
+                    // Itself the test of a store that failed: a read of its own, as skip()
+                    // starts, would hold a connection past the limit
+                    return put(key, value, ttl);
                 } finally {
-                    WRITES.release();
+                    writes.release();
                 }
             }, WRITER);
         } catch (RuntimeException e) {
-            WRITES.release();
+            writes.release();
             throw e;
         }
     }
@@ -603,6 +640,11 @@ public final class ClientState {
     private byte[] aad(String key) {
         return ("ikanos client state\n" + namespace + "\n" + key)
                 .getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Whether the store failed and is still left alone. */
+    private boolean isPaused() {
+        return failing.get() && !pause.isZero() && System.nanoTime() - pausedUntil < 0;
     }
 
     private void succeeded() {
