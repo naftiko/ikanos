@@ -13,7 +13,6 @@
  */
 package io.ikanos.engine.consumes.http;
 
-import javax.net.ssl.SSLException;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.data.Status;
@@ -21,6 +20,8 @@ import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.ReplayableBody;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
@@ -40,8 +41,11 @@ public class HttpInvocation extends ConsumedInvocation {
     private final HttpClientAdapter adapter;
     private final HttpClientOperationSpec operationSpec;
     private final Request request;
-    /** The response read; a retry after a {@code 401} replaces it (#1218). */
+    /** The response read; a retry replaces it (#1218, #384). */
     private Response response;
+    /** The body to put back before each attempt, when the call may be retried (#384). */
+    private ReplayableBody body;
+    private boolean sent;
     private final ConsumedOperationView operation;
 
     HttpInvocation(HttpClientAdapter adapter, HttpClientOperationSpec operationSpec,
@@ -103,7 +107,40 @@ public class HttpInvocation extends ConsumedInvocation {
     }
 
     @Override
+    protected RetryPolicy retryPolicy() {
+        return adapter.getRetryPolicy();
+    }
+
+    /** Keeps a copy of the body, unless it is a stream, which can be sent only once. */
+    @Override
+    protected boolean prepareToRetry() {
+        body = idempotent() ? ReplayableBody.of(request.getEntity()) : null;
+        return body != null;
+    }
+
+    /** A stopped client would start again if it were sent another request. */
+    @Override
+    protected boolean isStopped() {
+        return adapter.getHttpClient().isStopped();
+    }
+
+    /** Leaves the status and headers, so an answer whose retry is given up can be returned. */
+    @Override
+    protected void discard(ConsumedResult result) {
+        result.release();
+        response.setEntity(null);
+    }
+
+    @Override
     protected ConsumedResult doInvoke() {
+        if (body != null) {
+            request.setEntity(body.next());
+        }
+        if (sent) {
+            // Nothing of the answer before this one, such as a header, reaches the caller
+            response = new Response(request);
+        }
+        sent = true;
         // Inject W3C trace context after the client span is current so downstream services see
         // this span as the parent.
         OtelRestletBridge.injectContext(request);
@@ -168,13 +205,8 @@ public class HttpInvocation extends ConsumedInvocation {
         if (!status.isConnectorError()) {
             return "ok";
         }
-        for (Throwable cause = status.getThrowable(); cause != null; cause = cause.getCause()) {
-            if (cause instanceof SSLException) {
-                return "handshake_failure";
-            }
-            if (cause.getCause() == cause) {
-                break;
-            }
+        if (RetryPolicy.isTlsFailure(status.getThrowable())) {
+            return "handshake_failure";
         }
         return "connection_failure";
     }

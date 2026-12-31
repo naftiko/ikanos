@@ -28,6 +28,11 @@ capability:
       authentication:
         type: "bearer"
         token: "{{PETSTORE_TOKEN}}"
+      # Send a failed call again, up to three times in all: reads only here, since the
+      # POST of createPet does not say it is `idempotent`
+      resiliency:
+        retry:
+          maxAttempts: 3
       operations:
         getPetById:
           description: "One pet by id."

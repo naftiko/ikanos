@@ -24,6 +24,7 @@ import tools.jackson.databind.annotation.JsonDeserialize;
 import io.ikanos.spec.InputParameterMapDeserializer;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.ResiliencySpec;
 import io.ikanos.spec.consumes.TunneledClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedAuthenticationDeserializer;
@@ -56,6 +57,7 @@ public class OasClientSpec extends ClientSpec implements TunneledClientSpec {
     private final AtomicReference<String> undeclaredInputs = new AtomicReference<>();
     private final AtomicReference<AuthenticationSpec> authentication = new AtomicReference<>();
     private final AtomicReference<TunnelConfigSpec> tunnel = new AtomicReference<>();
+    private final AtomicReference<ResiliencySpec> resiliency = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = InputParameterMapDeserializer.class)
@@ -148,6 +150,16 @@ public class OasClientSpec extends ClientSpec implements TunneledClientSpec {
 
     public void setTunnel(TunnelConfigSpec tunnel) {
         this.tunnel.set(tunnel);
+    }
+
+    /** @return how calls that fail for a moment are handled, or {@code null} to send each once */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ResiliencySpec getResiliency() {
+        return resiliency.get();
+    }
+
+    public void setResiliency(ResiliencySpec resiliency) {
+        this.resiliency.set(resiliency);
     }
 
     /** @return the adapter-level parameters sent on every request */

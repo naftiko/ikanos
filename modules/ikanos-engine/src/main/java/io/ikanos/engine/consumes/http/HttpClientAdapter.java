@@ -29,6 +29,7 @@ import tools.jackson.databind.ObjectReader;
 import io.ikanos.engine.execution.ClientState;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelClientTransport;
@@ -100,6 +101,10 @@ public class HttpClientAdapter extends ClientAdapter {
 
     /** The client certificate of an {@code mtls} adapter (#379), or {@code null}. */
     private final MtlsMaterial mtls;
+
+    /** The {@code resiliency.retry} of the adapter (#384), or {@code null} to send calls once. */
+    private volatile RetryPolicy retryPolicy;
+
     public HttpClientAdapter(Capability capability, HttpClientSpec spec) {
         this(capability, spec, Map.of());
     }
@@ -122,6 +127,7 @@ public class HttpClientAdapter extends ClientAdapter {
         super(capability, spec);
         this.baseUri = resolveBaseUri(spec.getNamespace(), spec.getBaseUri(),
                 capability != null ? capability.getBindings() : null);
+        this.retryPolicy = RetryPolicy.of(spec.getNamespace(), spec.getResiliency());
         Tunnel tunnel = selectTunnel(spec, tunnels);
         IkanosHttpClientHelper.ensureRegistered();
         Context restletContext = ConsumedAuthentication.clientContext(spec.getAuthentication());
@@ -725,6 +731,16 @@ public class HttpClientAdapter extends ClientAdapter {
     /** @return the client certificate of an {@code mtls} adapter, or {@code null} */
     public MtlsMaterial getMtlsMaterial() {
         return mtls;
+    }
+
+    /** @return when a failed call is sent again, or {@code null} to send each call once */
+    RetryPolicy getRetryPolicy() {
+        return retryPolicy;
+    }
+
+    /** For the tests, which replace the policy's clock and wait. */
+    void setRetryPolicy(RetryPolicy retryPolicy) {
+        this.retryPolicy = retryPolicy;
     }
 
     /**

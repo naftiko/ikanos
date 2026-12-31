@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.restlet.Context;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.ikanos.engine.observability.TelemetryBootstrap;
@@ -27,10 +28,11 @@ import io.opentelemetry.context.Scope;
  * <p>Produced by {@link ClientAdapter#prepare(String, java.util.Map)}. Preparation and invocation
  * stay separate so that templating and parameter errors surface before any network call.</p>
  *
- * <p>{@link #invoke()} is a template method: it opens the OpenTelemetry client span, runs the
- * protocol-specific {@link #doInvoke()} inside it, annotates the span from the result, records
- * metrics, and closes the span. A new adapter therefore cannot forget to trace. Trace-context
- * propagation onto the wire is protocol specific and belongs in {@link #doInvoke()}.</p>
+ * <p>{@link #invoke()} is a template method: for each attempt (one, unless the adapter retries), it
+ * opens the OpenTelemetry client span, runs the protocol-specific {@link #doInvoke()} inside it,
+ * annotates the span from the result, records metrics, and closes the span. A new adapter therefore
+ * cannot forget to trace. Trace-context propagation onto the wire is protocol specific and belongs
+ * in {@link #doInvoke()}.</p>
  */
 public abstract class ConsumedInvocation {
 
@@ -47,7 +49,9 @@ public abstract class ConsumedInvocation {
     public abstract ConsumedOperationView operation();
 
     /**
-     * Execute the call exactly once.
+     * Execute the call: once, or, when its adapter declares a {@code resiliency.retry} and the call
+     * is {@linkplain #idempotent() idempotent}, again after an answer {@link RetryPolicy} covers.
+     * Each attempt has its own client span and metrics. The caller gets the last answer.
      *
      * @return the result; never {@code null}
      * @throws IllegalStateException if called more than once
@@ -62,11 +66,47 @@ public abstract class ConsumedInvocation {
             // A run before this one sent the call and recorded no answer
             throw InterruptedCallException.of(target());
         }
+        RetryPolicy policy = retryPolicy();
+        if (policy == null || !prepareToRetry()) {
+            return attempt(0);
+        }
+        long firstSent = policy.now();
+        for (int attempts = 1;; attempts++) {
+            ConsumedResult result = attempt(attempts - 1);
+            if (attempts >= policy.maxAttempts() || !RetryPolicy.covers(result)
+                    || !idempotent() || isStopped() || Thread.currentThread().isInterrupted()) {
+                return result;
+            }
+            long delay = policy.delayMillis(attempts, result);
+            if (policy.isPastLimit(firstSent, delay)) {
+                return result;
+            }
+            // Before the wait, so its connection serves other calls meanwhile
+            discard(result);
+            if (!policy.await(delay, this::isStopped) || policy.isPastLimit(firstSent, 0)) {
+                return result;
+            }
+            Context.getCurrentLogger().info("Sending the call to " + target() + " again (attempt "
+                    + (attempts + 1) + " of " + policy.maxAttempts() + ") " + delay + " ms after "
+                    + (result.noResponseReceived() ? "no answer" : "status " + result.status()));
+        }
+    }
 
+    /**
+     * Sends the call once, in a client span of its own.
+     *
+     * @param resends how many times it was sent before
+     */
+    private ConsumedResult attempt(int resends) throws Exception {
         TelemetryBootstrap telemetry = TelemetryBootstrap.get();
         ClientSpanDescriptor descriptor = spanDescriptor();
         Span span = telemetry.startClientSpan(descriptor.operation(), descriptor.target(),
                 namespace());
+        if (resends > 0) {
+            span.setAttribute(
+                    OtelNullSafety.nonNullLongKey(TelemetryBootstrap.ATTR_HTTP_RESEND_COUNT),
+                    resends);
+        }
         long startNanos = System.nanoTime();
         ConsumedResult result = null;
         try (Scope scope = span.makeCurrent()) {
@@ -98,6 +138,34 @@ public abstract class ConsumedInvocation {
         return false;
     }
 
+    /** @return when a failed call is sent again, or {@code null} (the default) to send it once */
+    protected RetryPolicy retryPolicy() {
+        return null;
+    }
+
+    /**
+     * Called once, before the first attempt of a call with a {@link #retryPolicy()}, to keep what
+     * another attempt needs.
+     *
+     * @return {@code false} when the call can be sent only once
+     */
+    protected boolean prepareToRetry() {
+        return true;
+    }
+
+    /** Whether the adapter was stopped, so that nothing more may be sent. */
+    protected boolean isStopped() {
+        return false;
+    }
+
+    /**
+     * Releases an answer another attempt replaces. Its status must stay readable: it is returned
+     * when the wait before that attempt is cut short.
+     */
+    protected void discard(ConsumedResult result) {
+        result.release();
+    }
+
     /**
      * Whether this call journals its own sends in a journaled run, as an MCP tool call that may
      * answer with a task does: it then decides itself what to send again on resume, and the
@@ -115,7 +183,7 @@ public abstract class ConsumedInvocation {
     }
 
     /**
-     * Protocol-specific execution, called once inside the client span.
+     * Protocol-specific execution, called inside the client span: once per attempt.
      *
      * @return the result; must not be {@code null}
      * @throws Exception if the call fails
