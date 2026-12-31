@@ -25,6 +25,7 @@ import com.fasterxml.jackson.annotation.JsonSetter;
 import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.ResiliencySpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedAuthenticationDeserializer;
 
@@ -71,6 +72,7 @@ public class McpClientSpec extends ClientSpec {
     private final AtomicReference<String> discoveryCard = new AtomicReference<>();
     private final AtomicReference<String> protocolVersion = new AtomicReference<>();
     private final AtomicReference<McpClientLoggingSpec> logging = new AtomicReference<>();
+    private final AtomicReference<ResiliencySpec> resiliency = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = McpClientToolMapDeserializer.class)
@@ -207,6 +209,16 @@ public class McpClientSpec extends ClientSpec {
 
     public void setLogging(McpClientLoggingSpec logging) {
         this.logging.set(logging);
+    }
+
+    /** @return how calls that fail for a moment are handled, or {@code null} to send each once */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ResiliencySpec getResiliency() {
+        return resiliency.get();
+    }
+
+    public void setResiliency(ResiliencySpec resiliency) {
+        this.resiliency.set(resiliency);
     }
 
     /**

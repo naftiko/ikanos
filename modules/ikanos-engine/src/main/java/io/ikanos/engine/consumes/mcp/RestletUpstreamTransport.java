@@ -28,6 +28,9 @@ import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.consumes.FilteringClient;
+import io.ikanos.engine.consumes.LastAnswer;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.util.McpClientCredentialsExtension;
@@ -114,7 +117,12 @@ public final class RestletUpstreamTransport {
 
     /** What a request takes from its call: the credential's parameters, and the trace context. */
     record CallState(Map<String, Object> templates, boolean withCredential,
-            io.opentelemetry.context.Context telemetry) {
+            io.opentelemetry.context.Context telemetry, LastAnswer answer) {
+
+        CallState(Map<String, Object> templates, boolean withCredential,
+                io.opentelemetry.context.Context telemetry) {
+            this(templates, withCredential, telemetry, new LastAnswer());
+        }
     }
 
     /**
@@ -162,6 +170,8 @@ public final class RestletUpstreamTransport {
     private final AuthenticationSpec authentication;
     private final Map<String, Object> startTemplates;
     private final Duration timeout;
+    /** The {@code resiliency.retry} of the adapter (#384), or {@code null} to send calls once. */
+    private volatile RetryPolicy retryPolicy;
     /** The revision asked of Restlet: {@code MODERN_VERSION}, {@code VERSION} or {@code AUTO}. */
     private final String protocol;
     /** The token manager of an {@code oauth2} adapter, or {@code null}. */
@@ -258,6 +268,22 @@ public final class RestletUpstreamTransport {
     /** The time limit of a request. */
     Duration timeout() {
         return timeout;
+    }
+
+    /** Sets when a failed call is sent again. Called before the transport is opened. */
+    RestletUpstreamTransport retrying(RetryPolicy policy) {
+        this.retryPolicy = policy;
+        return this;
+    }
+
+    /** @return when a failed call is sent again, or {@code null} to send each call once */
+    RetryPolicy retryPolicy() {
+        return retryPolicy;
+    }
+
+    /** Whether calls may be sent: opened, and not stopped since. */
+    synchronized boolean isOpen() {
+        return open;
     }
 
     /** What each MCP method sends, for the tests. */
@@ -397,8 +423,10 @@ public final class RestletUpstreamTransport {
      * started for a {@code 2026-07-28} upstream, so it speaks that revision.
      */
     private org.restlet.ext.mcp.McpClientAdapter newAdapter(boolean asking) {
+        // The answer to the requests of the start, which belong to no call
+        LastAnswer answer = new LastAnswer();
         org.restlet.ext.mcp.McpClientAdapter adapter =
-                new org.restlet.ext.mcp.McpClientAdapter(connector(), endpoint);
+                new org.restlet.ext.mcp.McpClientAdapter(connector(answer), endpoint);
         adapter.setProtocolVersion(asking ? McpProtocol.MODERN_VERSION : protocol);
         // A legacy server may open a session on initialize: kept, sent, renewed when it expires
         // and deleted at stop. No effect on a 2026-07-28 server
@@ -420,11 +448,14 @@ public final class RestletUpstreamTransport {
                 applyStartCredential(request);
                 return;
             }
+            state.answer().attach(request);
             apply(request, state);
         });
         try {
             adapter.start();
         } catch (RuntimeException e) {
+            // Read first: the stop may send a request of its own
+            RetryPolicy.Answer last = answerTo(e, answer);
             try {
                 adapter.stop();
             } catch (RuntimeException stopFailure) {
@@ -436,7 +467,8 @@ public final class RestletUpstreamTransport {
             }
             Throwable cause = Exceptions.unwrap(e);
             throw new McpClientException("The Restlet MCP client cannot start on " + endpoint
-                    + ": " + cause.getMessage(), cause);
+                    + ": " + cause.getMessage(), cause, StepOutcomes.FAILURE,
+                    last);
         }
         return adapter;
     }
@@ -481,16 +513,29 @@ public final class RestletUpstreamTransport {
             return;
         }
         LegacyCall call = legacyCall.get();
-        if ((call == null || call.ended) && message.has("id") && message.has("method")
+        boolean inProgress = call != null && !call.ended;
+        if (!inProgress && isRequest(message)
                 && !"initialize".equals(message.path("method").asString(""))) {
             throw new NoCallException();
         }
         CallState state = call == null ? null : call.state;
         if (state == null) {
             applyStartCredential(request);
-        } else {
-            apply(request, state);
+            return;
         }
+        if (inProgress && isRequest(message)) {
+            // The answer to a handshake sent after its call ended says nothing of that call
+            state.answer().attach(request);
+        }
+        apply(request, state);
+    }
+
+    /**
+     * Whether {@code message} is a JSON-RPC request: the answer to a notification, or to the reply
+     * to a server's own request, says nothing of the call.
+     */
+    private static boolean isRequest(JsonNode message) {
+        return message.has("method") && message.has("id");
     }
 
     /** The JSON-RPC message of {@code request}, or a missing node when it has none. */
@@ -583,44 +628,34 @@ public final class RestletUpstreamTransport {
      * the request once more, and ends the call on {@code insufficient_scope}. Restlet's MCP client
      * takes a {@code Client}, not a {@code Restlet}, so the filter sits in a {@code Client} with
      * no connector of its own; each Restlet client of the transport gets one, over the same
-     * connector and token manager.
+     * connector and token manager. An adapter that retries records each answer below that filter.
+     *
+     * @param start where the answers to requests that belong to no call are recorded
      */
-    private Client connector() {
-        return tokens == null ? client : new AuthorizingClient(client, tokens);
+    private Client connector(LastAnswer start) {
+        if (tokens == null && retryPolicy == null) {
+            return client;
+        }
+        org.restlet.Restlet sending = retryPolicy == null ? client
+                : LastAnswer.recording(client, start);
+        return new FilteringClient(client,
+                tokens == null ? sending : new McpAuthorizationFilter(sending, tokens));
     }
 
-    /** A {@code Client} that sends through {@link McpAuthorizationFilter} to the connector. */
-    static final class AuthorizingClient extends Client {
-
-        private final Client next;
-        private final org.restlet.Restlet filter;
-
-        AuthorizingClient(Client next, OAuth2TokenManager tokens) {
-            // No protocol: no connector of its own, the requests go to next
-            super(next.getContext(), java.util.List.of());
-            this.next = next;
-            this.filter = new McpAuthorizationFilter(next, tokens);
+    /**
+     * The answer behind a failure, for the retry: {@code null} when nothing was sent, and when the
+     * caller's thread was interrupted, which says nothing of the upstream.
+     */
+    private static RetryPolicy.Answer answerTo(Throwable failure, LastAnswer last) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof InterruptedException) {
+                return null;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
         }
-
-        @Override
-        public boolean isStarted() {
-            return next.isStarted();
-        }
-
-        @Override
-        public synchronized void start() {
-            // next is the adapter's to start
-        }
-
-        @Override
-        public synchronized void stop() {
-            // next is the adapter's to stop
-        }
-
-        @Override
-        public void handle(org.restlet.Request request, org.restlet.Response response) {
-            filter.handle(request, response);
-        }
+        return last.get();
     }
 
     /**
@@ -766,7 +801,8 @@ public final class RestletUpstreamTransport {
             throw new McpClientException("Upstream MCP " + method + " failed: "
                     + cause.getMessage(), cause,
                     UpstreamMethods.RESOURCES_READ.equals(method) && isNotFound(code)
-                            ? StepOutcomes.NOT_FOUND : StepOutcomes.FAILURE);
+                            ? StepOutcomes.NOT_FOUND : StepOutcomes.FAILURE,
+                    answerTo(e, state.answer()));
         }
     }
 

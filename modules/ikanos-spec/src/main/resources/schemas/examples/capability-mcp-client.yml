@@ -39,6 +39,10 @@ capability:
         type: "bearer"
         token: "{{secrets.VENDOR_BILLING_TOKEN}}"
       discovery: "verify"
+      # A failed read-only or idempotent call is sent again, up to 3 times in all.
+      resiliency:
+        retry:
+          maxAttempts: 3
       tools:
         get-invoice:
           description: "Retrieve one invoice."

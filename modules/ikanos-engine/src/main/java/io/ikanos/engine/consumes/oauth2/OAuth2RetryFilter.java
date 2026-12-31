@@ -24,7 +24,7 @@ import org.restlet.Restlet;
  *
  * <p>Whatever sends the request is behind the filter, so the retry survives a change of
  * transport: a Restlet {@code Client}, as the MCP client's
- * ({@code RestletUpstreamTransport.AuthorizingClient}, through {@code McpAuthorizationFilter}),
+ * ({@code FilteringClient}, through {@code McpAuthorizationFilter}),
  * and a connector that sends the request itself and only lets Ikanos customize it before the
  * send. The caller sees one response, as for any request: the retry's answer is copied into
  * the response it passed, so nothing of the refused one reaches it.</p>

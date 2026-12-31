@@ -14,7 +14,6 @@
 package io.ikanos.engine.consumes;
 
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.restlet.Context;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.ikanos.engine.observability.TelemetryBootstrap;
@@ -70,26 +69,38 @@ public abstract class ConsumedInvocation {
         if (policy == null || !prepareToRetry()) {
             return attempt(0);
         }
-        long firstSent = policy.now();
-        for (int attempts = 1;; attempts++) {
-            ConsumedResult result = attempt(attempts - 1);
-            if (attempts >= policy.maxAttempts() || !RetryPolicy.covers(result)
-                    || !idempotent() || isStopped() || Thread.currentThread().isInterrupted()) {
-                return result;
+        return policy.run(new RetryPolicy.Call<ConsumedResult>() {
+
+            @Override
+            public ConsumedResult attempt(int resends) throws Exception {
+                return ConsumedInvocation.this.attempt(resends);
             }
-            long delay = policy.delayMillis(attempts, result);
-            if (policy.isPastLimit(firstSent, delay)) {
-                return result;
+
+            @Override
+            public RetryPolicy.Answer answerOf(ConsumedResult result) {
+                return RetryPolicy.Answer.of(result);
             }
-            // Before the wait, so its connection serves other calls meanwhile
-            discard(result);
-            if (!policy.await(delay, this::isStopped) || policy.isPastLimit(firstSent, 0)) {
-                return result;
+
+            @Override
+            public boolean mayBeSentAgain() {
+                return ConsumedInvocation.this.mayBeSentAgain();
             }
-            Context.getCurrentLogger().info("Sending the call to " + target() + " again (attempt "
-                    + (attempts + 1) + " of " + policy.maxAttempts() + ") " + delay + " ms after "
-                    + (result.noResponseReceived() ? "no answer" : "status " + result.status()));
-        }
+
+            @Override
+            public boolean isStopped() {
+                return ConsumedInvocation.this.isStopped();
+            }
+
+            @Override
+            public void discard(ConsumedResult result) {
+                ConsumedInvocation.this.discard(result);
+            }
+
+            @Override
+            public String target() {
+                return ConsumedInvocation.this.target();
+            }
+        });
     }
 
     /**
@@ -136,6 +147,14 @@ public abstract class ConsumedInvocation {
      */
     public boolean idempotent() {
         return false;
+    }
+
+    /**
+     * Whether a failed call may be sent again while it runs. As {@link #idempotent()}, unless the
+     * protocol answers that by asking the upstream, which a call that just failed must not wait on.
+     */
+    protected boolean mayBeSentAgain() {
+        return idempotent();
     }
 
     /** @return when a failed call is sent again, or {@code null} (the default) to send it once */

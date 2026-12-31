@@ -20,6 +20,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 import javax.net.ssl.SSLException;
+import org.restlet.Context;
 import org.restlet.data.Status;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.spec.consumes.ResiliencySpec;
@@ -27,7 +28,9 @@ import io.ikanos.spec.consumes.RetrySpec;
 
 /**
  * When a consumed call is sent again, and after how long (#384): the {@code resiliency.retry} of a
- * consumed adapter, whatever its protocol. {@link ConsumedInvocation#invoke()} runs the loop.
+ * consumed adapter, whatever its protocol. {@link #run} is the loop: around each attempt of
+ * {@link ConsumedInvocation#invoke()}, or, for an MCP call in a journaled run, around the send in
+ * its journaled action.
  *
  * <p>An answer is retried when the upstream gave none, or answered {@code 429}, {@code 502},
  * {@code 503} or {@code 504}. The delay before attempt {@code n + 1} is drawn between 0 and 200 ms
@@ -70,6 +73,62 @@ public final class RetryPolicy {
                 () -> ThreadLocalRandom.current().nextDouble());
     }
 
+    /**
+     * What the upstream answered to one attempt, as far as a retry needs it.
+     *
+     * @param status the HTTP status, or a status that means no answer
+     *        ({@link ConsumedResult#noResponseReceived(int)})
+     * @param retryAfter the {@code Retry-After} header, or {@code null}
+     * @param cause why there was no answer, or {@code null}
+     */
+    public record Answer(int status, String retryAfter, Throwable cause) {
+
+        static Answer of(ConsumedResult result) {
+            return new Answer(result.status(), result.header("Retry-After"),
+                    result.failureCause());
+        }
+    }
+
+    /**
+     * A failure of a protocol that reports the upstream's answers as exceptions, such as MCP. Any
+     * other exception ends the call: it is no answer of the upstream.
+     */
+    public interface AnsweredFailure {
+
+        /** @return the answer that failed the call, or {@code null} when it was not sent */
+        Answer upstreamAnswer();
+    }
+
+    /**
+     * A call as {@link #run} sends it, attempt after attempt.
+     *
+     * @param <T> what an attempt gives
+     */
+    public interface Call<T> {
+
+        /**
+         * Sends the call once.
+         *
+         * @param resends how many times it was sent before
+         */
+        T attempt(int resends) throws Exception;
+
+        /** The answer behind what an attempt gave, or {@code null} when it needs no other. */
+        Answer answerOf(T given);
+
+        /** Whether sending the call again is safe, asked only when another attempt is wanted. */
+        boolean mayBeSentAgain();
+
+        /** Whether the adapter was stopped, so that nothing more may be sent. */
+        boolean isStopped();
+
+        /** Releases what an attempt gave, which another attempt replaces. */
+        void discard(T given);
+
+        /** The call in messages, such as {@code namespace.operation}. */
+        String target();
+    }
+
     private final int maxAttempts;
     private final Timing timing;
 
@@ -107,6 +166,56 @@ public final class RetryPolicy {
         return maxAttempts;
     }
 
+    /**
+     * Sends a call until an answer is not one to retry, the attempts or the time run out, or the
+     * call is no longer wanted.
+     *
+     * @return what the last attempt gave
+     * @throws Exception what the last attempt threw
+     */
+    public <T> T run(Call<T> call) throws Exception {
+        long firstSent = now();
+        for (int attempts = 1;; attempts++) {
+            T given = null;
+            Exception failure = null;
+            Answer answer;
+            try {
+                given = call.attempt(attempts - 1);
+                answer = call.answerOf(given);
+            } catch (Exception e) {
+                failure = e;
+                answer = e instanceof AnsweredFailure answered ? answered.upstreamAnswer() : null;
+            }
+            if (attempts >= maxAttempts || answer == null || !covers(answer)
+                    || !call.mayBeSentAgain() || call.isStopped()
+                    || Thread.currentThread().isInterrupted()) {
+                return end(given, failure);
+            }
+            long delay = delayMillis(attempts, answer);
+            if (isPastLimit(firstSent, delay)) {
+                return end(given, failure);
+            }
+            if (given != null) {
+                // Before the wait, so its connection serves other calls meanwhile
+                call.discard(given);
+            }
+            if (!await(delay, call::isStopped) || isPastLimit(firstSent, 0)) {
+                return end(given, failure);
+            }
+            Context.getCurrentLogger().info("Sending the call to " + call.target()
+                    + " again (attempt " + (attempts + 1) + " of " + maxAttempts + ") " + delay
+                    + " ms after " + (ConsumedResult.noResponseReceived(answer.status())
+                            ? "no answer" : "status " + answer.status()));
+        }
+    }
+
+    private static <T> T end(T given, Exception failure) throws Exception {
+        if (failure != null) {
+            throw failure;
+        }
+        return given;
+    }
+
     long now() {
         return timing.nanoTime().getAsLong();
     }
@@ -116,11 +225,11 @@ public final class RetryPolicy {
      * except on a TLS error (the certificate will be the same) and on an error inside the
      * connector, such as a request it cannot write.
      */
-    static boolean covers(ConsumedResult result) {
-        int status = result.status();
+    static boolean covers(Answer answer) {
+        int status = answer.status();
         if (ConsumedResult.noResponseReceived(status)) {
             return status != Status.CONNECTOR_ERROR_INTERNAL.getCode()
-                    && !failedInHandshake(result.failureCause());
+                    && !failedInHandshake(answer.cause());
         }
         return status == 429 || status == 502 || status == 503 || status == 504;
     }
@@ -167,12 +276,12 @@ public final class RetryPolicy {
      * How long to wait before the next attempt.
      *
      * @param attempts how many attempts were made
-     * @param result the answer of the last one
+     * @param answer the answer to the last one
      */
-    long delayMillis(int attempts, ConsumedResult result) {
+    long delayMillis(int attempts, Answer answer) {
         long ceiling = Math.min(MAX_DELAY_MILLIS, FIRST_DELAY_MILLIS << (attempts - 1));
         long jittered = (long) (timing.random().getAsDouble() * ceiling);
-        return Math.max(jittered, retryAfterMillis(result.header("Retry-After"),
+        return Math.max(jittered, retryAfterMillis(answer.retryAfter(),
                 timing.currentTimeMillis().getAsLong()));
     }
 

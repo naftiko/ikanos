@@ -17,6 +17,7 @@ import java.util.Map;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -76,6 +77,16 @@ final class McpReadInvocation extends ConsumedInvocation {
     @Override
     public ConsumedOperationView operation() {
         return operation;
+    }
+
+    @Override
+    protected RetryPolicy retryPolicy() {
+        return adapter.retryPolicyOfACall();
+    }
+
+    @Override
+    protected boolean isStopped() {
+        return adapter.isStopped();
     }
 
     @Override

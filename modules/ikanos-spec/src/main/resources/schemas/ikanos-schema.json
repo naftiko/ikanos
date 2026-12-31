@@ -4052,7 +4052,7 @@
       "properties": {
         "retry": {
           "type": "object",
-          "description": "Send a failed call again. Off unless declared. A call is sent again only when it is idempotent (see the operation's `idempotent`) and the upstream gave no answer (connection refused or lost, timeout) or answered `429`, `502`, `503` or `504`; never on a TLS failure, such as a refused certificate, or when the connection is lost or times out before its TLS handshake ends. The wait before the second attempt is random, up to 200 ms, and that bound doubles at each attempt; a `Retry-After` header of the answer (seconds or a date) is the shortest wait. No attempt starts more than 30 seconds after the first one was sent: when the wait would pass that limit, the call ends at once. The caller gets the last answer. A token renewed after a `401` does not count as an attempt. Not applied to `forward` mode.",
+          "description": "Send a failed call again. Off unless declared. A call is sent again only when it is idempotent (see the operation's `idempotent`, or the `hints` of an MCP tool) and the upstream gave no answer (connection refused or lost, timeout) or answered `429`, `502`, `503` or `504`; never on a TLS failure, such as a refused certificate, or when the connection is lost or times out before its TLS handshake ends. The wait before the second attempt is random, up to 200 ms, and that bound doubles at each attempt; a `Retry-After` header of the answer (seconds or a date) is the shortest wait. No attempt starts more than 30 seconds after the first one was sent: when the wait would pass that limit, the call ends at once. The caller gets the last answer. A token renewed after a `401` does not count as an attempt. Not applied to `forward` mode.",
           "properties": {
             "maxAttempts": {
               "type": "integer",
@@ -4340,6 +4340,10 @@
           "default": "verify",
           "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing, list the upstream resources (and resource templates, for a declared `uri` that is a template) and prompts and fail if a declared one is missing or a prompt does not declare a required upstream argument (a legacy upstream is checked for its tools only); cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream; a `card` is still read when the capability loads), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`. An object gives the mode as `mode` and names the upstream's MCP Server Card (SEP-2127) as `card`: `discovery: { card: https://billing.example.com/mcp/server-card }`. The card is read when the capability loads: its first `streamable-http` remote gives `endpoint` when it is left out, and its `supportedProtocolVersions` the revision `protocolVersion: auto` speaks. A card gives no credential: a remote that asks for one needs `authentication`."
         },
+        "resiliency": {
+          "$ref": "#/$defs/ConsumedResiliency",
+          "description": "How the adapter reacts when the upstream server fails for a moment, in either protocol revision. A resource read and a prompt get may be sent again. A tool call may only when the tool's `hints` say so (`readOnly: true` or `idempotent: true`) or, without a hint that decides, when the upstream annotated it `idempotentHint` or `readOnlyHint` at start-up (`discovery: verify`). A tool result that reports an error (`isError`), a JSON-RPC error in a successful answer, an event stream that breaks and a request that got no answer in 30 seconds are not sent again. When the upstream answers with a task, its polls and the answers sent to it follow `retry` too; the tool is not called again. Start-up discovery does not."
+        },
         "tools": {
           "type": "object",
           "propertyNames": {
@@ -4565,7 +4569,7 @@
         },
         "hints": {
           "$ref": "#/$defs/McpToolHints",
-          "description": "Locally declared behaviour hints. Never derived from upstream annotations. In a durability mode other than `none`, they also say whether a call that a restart or a failover cut off after it was sent may be sent again on resume: yes with `readOnly: true` or `idempotent: true`, no with `idempotent: false` (the tool then answers an error result naming the call, `interrupted-call`). Without them, the upstream's `idempotentHint` or `readOnlyHint` decides, and a tool with neither is not sent again."
+          "description": "Locally declared behaviour hints. Never derived from upstream annotations. In a durability mode other than `none`, they also say whether a call that a restart or a failover cut off after it was sent may be sent again on resume: yes with `readOnly: true` or `idempotent: true`, no with `idempotent: false` (the tool then answers an error result naming the call, `interrupted-call`). Without them, the upstream's `idempotentHint` or `readOnlyHint` decides, and a tool with neither is not sent again. The adapter's `resiliency.retry` follows the same rule for a call that just failed, with the annotations listed at start-up."
         },
         "outputParameters": {
           "type": "object",

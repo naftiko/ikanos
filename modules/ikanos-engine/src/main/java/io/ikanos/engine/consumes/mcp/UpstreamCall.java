@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import io.ikanos.durable.ActionFailedException;
 import io.ikanos.durable.ActionOutcome;
 import io.ikanos.durable.Command;
@@ -342,7 +343,9 @@ final class UpstreamCall {
         if (journaled) {
             capabilities.putObject("extensions").putObject(TASKS);
         }
-        return transport.call("tools/call", toolName, params, templates);
+        Supplier<JsonNode> send = () -> transport.call("tools/call", toolName, params, templates);
+        return journaled ? adapter.sendInAction("tools/call", toolName,
+                () -> adapter.mayBeSentAgain(toolName), send) : send.get();
     }
 
     /** The reply of a {@code tools/call}, as the sub-run journals it. */
@@ -415,7 +418,7 @@ final class UpstreamCall {
             while (true) {
                 ObjectNode params = JSON.createObjectNode();
                 params.put("taskId", taskId);
-                JsonNode state = transport.call("tasks/get", taskId, params, templates);
+                JsonNode state = poll(taskId, params);
                 String status = state.path("status").asString();
                 switch (status) {
                     case "completed" -> {
@@ -467,11 +470,29 @@ final class UpstreamCall {
         }
     }
 
+    /** One poll, sent again as the adapter's {@code resiliency.retry} says. */
+    private JsonNode poll(String taskId, ObjectNode params) throws InterruptedException {
+        try {
+            return adapter.sendInAction("tasks/get", toolName, () -> true,
+                    () -> transport.call("tasks/get", taskId, params, templates));
+        } catch (McpClientException e) {
+            if (transport.retryPolicy() != null && Thread.interrupted()) {
+                // Cancelled while it waited to poll again: ends as a wait between two polls does
+                InterruptedException interrupted = new InterruptedException(e.getMessage());
+                interrupted.initCause(e);
+                throw interrupted;
+            }
+            throw e;
+        }
+    }
+
     private void update(String taskId, JsonNode responses) {
         ObjectNode params = JSON.createObjectNode();
         params.put("taskId", taskId);
         params.set("inputResponses", responses);
-        transport.call("tasks/update", taskId, params, templates);
+        // The same answers under the same keys: sent again as on resume (sendsTheTool)
+        adapter.sendInAction("tasks/update", toolName, () -> true,
+                () -> transport.call("tasks/update", taskId, params, templates));
     }
 
     /**
