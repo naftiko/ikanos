@@ -2957,6 +2957,19 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void localSealingKeyRuleShouldFireWhenAConsumedMcpAdapterKeepsClientState() {
+        assertRuleFires("rules/polychro-durability-local-client-state.yaml",
+            "ikanos-local-client-state-requires-sealing-key");
+    }
+
+    @Test
+    public void localSealingKeyRuleShouldNotFireWithoutClientState() {
+        String output = lintFixture("rules/polychro-durability-local.yaml").output();
+        assertTrue(!output.contains("ikanos-local-client-state-requires-sealing-key"),
+            "Expected no sealing key finding without consumed client state.\n" + output);
+    }
+
+    @Test
     public void distributedRuleShouldFireWithoutAStore() {
         assertRuleFires("rules/polychro-durability-distributed-no-store.yaml",
             "ikanos-distributed-requires-store-url");

@@ -150,6 +150,22 @@ public class JournaledRunnerTest {
     }
 
     @Test
+    void runShouldNotRunAgainAnEndedExecutionWhoseJournalWasSwept() {
+        runner.run(new ExecutionRequest(ID, null, Map.of(CONFIRM, true), null), CLEARANCE,
+                recording);
+        calls.clear();
+        // A retention sweep deletes the journal first and the index record last
+        stores.journal().truncate(ID);
+
+        ExecutionResult again = runner.run(ExecutionRequest.of(ID, null), CLEARANCE, recording);
+
+        assertEquals("expired",
+                assertInstanceOf(ExecutionResult.Failed.class, again).failure().errorClass());
+        assertTrue(calls.isEmpty());
+        assertEquals(ExecutionStatus.COMPLETED, runner.status(ID).orElseThrow());
+    }
+
+    @Test
     void runShouldRecordAFailedActionAndFailTheExecution() {
         ActionExecutor slotTaken = request -> {
             if (request.path().equals(BOOK)) {
@@ -377,7 +393,7 @@ public class JournaledRunnerTest {
         runner.deliver(ID, CONFIRM, true);
         StaleIndex index = new StaleIndex(stores.index());
         JournaledRunner racing = new JournaledRunner(new Stores(stores.journal(), index,
-                stores.queue(), stores.inbox(), stores.blobs()), STRINGS, CLOCK, "sha256:tree");
+                stores.queue(), stores.inbox(), stores.blobs(), stores.clients()), STRINGS, CLOCK, "sha256:tree");
         // The cancel reads SUSPENDED; the run completes before the cancel writes its status.
         index.afterNextFind = () -> racing.run(ExecutionRequest.of(ID, null), CLEARANCE,
                 recording);

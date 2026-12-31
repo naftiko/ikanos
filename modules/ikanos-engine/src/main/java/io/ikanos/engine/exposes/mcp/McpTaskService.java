@@ -169,13 +169,14 @@ public final class McpTaskService {
     private final InlineRounds inline;
     private final List<Consumer<String>> listeners = new CopyOnWriteArrayList<>();
 
-    /**
-     * @param ttlMs how long a task is kept after creation, from the durability retention, or
-     *        {@code null} when unbounded
-     */
     private volatile Consumer<ExecutionId> onCancel = id -> {
     };
 
+    /**
+     * @param ttlMs how long a task is kept once it ended, from the durability retention, or
+     *        {@code null} when unbounded: measured from its end, so a task is kept at least as
+     *        long as the {@code ttlMs} it advertises, which MCP counts from its creation
+     */
     public McpTaskService(JournaledRunner runner, Clock clock, Long ttlMs) {
         this(runner, clock, ttlMs, Executors.newVirtualThreadPerTaskExecutor());
     }
@@ -715,7 +716,18 @@ public final class McpTaskService {
         String caller = digest(principal);
         return runner.findByLabel(TASK_ID, taskId).stream()
                 .filter(record -> caller.equals(record.labels().get(PRINCIPAL)))
+                .filter(record -> !expired(record))
                 .findFirst().orElse(null);
+    }
+
+    /**
+     * Whether a task ended more than its advertised {@code ttlMs} ago (#1189): it is answered as
+     * an unknown task, as it is once the retention sweep has deleted it. A task that has not
+     * ended never expires.
+     */
+    boolean expired(ExecutionRecord record) {
+        return ttlMs != null && record.status().isTerminal()
+                && !lastUpdatedAt(record).plusMillis(ttlMs).isAfter(clock.instant());
     }
 
     /** A task waiting on input: {@code input_required}, with the questions of its last round. */

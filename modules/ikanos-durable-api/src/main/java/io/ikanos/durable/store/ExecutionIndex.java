@@ -13,6 +13,7 @@
  */
 package io.ikanos.durable.store;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -97,5 +98,25 @@ public interface ExecutionIndex {
     default List<ExecutionRecord> listUnder(String prefix, ExecutionStatus status) {
         return list(status, Integer.MAX_VALUE).stream()
                 .filter(record -> record.executionId().value().startsWith(prefix)).toList();
+    }
+
+    /**
+     * Lists up to {@code limit} root executions (IDs without {@code /}) that ended more than
+     * {@code retention} ago: terminal, with their last status change older than {@code retention}
+     * in store time, oldest first. The executions nested in a root are never listed: they go
+     * with it ({@link #deleteEnded}). A store that keeps no end time lists none.
+     */
+    default List<ExecutionId> listEnded(Duration retention, int limit) {
+        return List.of();
+    }
+
+    /**
+     * Deletes the index records of {@code root} and of the executions nested in it
+     * ({@code <root>/...}), labels included, only if {@code root} is still terminal and ended more
+     * than {@code retention} ago, in store time, atomically: two sweepers deleting the same root
+     * get one {@code true}. Returns whether it deleted the root.
+     */
+    default boolean deleteEnded(ExecutionId root, Duration retention) {
+        return false;
     }
 }

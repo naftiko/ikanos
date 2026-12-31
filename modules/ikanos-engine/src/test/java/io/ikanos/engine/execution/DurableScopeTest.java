@@ -135,7 +135,8 @@ public class DurableScopeTest {
                 journal.truncate(id);
             }
         };
-        return new Stores(shared, memory.index(), memory.queue(), memory.inbox(), memory.blobs());
+        return new Stores(shared, memory.index(), memory.queue(), memory.inbox(), memory.blobs(),
+                memory.clients());
     }
 
     @Test
@@ -486,7 +487,7 @@ public class DurableScopeTest {
             }
         };
         return new Stores(counting, memory.index(), memory.queue(), memory.inbox(),
-                memory.blobs());
+                memory.blobs(), memory.clients());
     }
 
     @Test

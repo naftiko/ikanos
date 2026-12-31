@@ -241,9 +241,11 @@ class ConsumedOAuth2JournalIntegrationTest {
                 journal.append(new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1));
             }
         }
-        // The scan reads the journal: the result of the call that ran with the token is in it
-        assertTrue(journal.toString().contains("slot-1"),
-                "The store should hold the journaled result of the call");
+        // The scan reads the store, whose payloads the declared sealingKey seals (#1506): the
+        // result of the call that ran with the token is journaled, but not in plain text
+        assertTrue(journal.length() > 0, "The scan should read the store");
+        assertFalse(journal.toString().contains("slot-1"),
+                "The journaled result of the call is sealed under the declared sealingKey");
         assertFalse(journal.toString().contains(TOKEN), "The access token is never journaled");
         assertFalse(journal.toString().contains(SECRET), "The client secret is never journaled");
         // The header value is "Bearer <token>": no bearer credential, and no header line either

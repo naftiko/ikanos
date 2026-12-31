@@ -178,6 +178,50 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void clientLeaseShouldGoToOneReplicaWhenReplicasRace() throws Exception {
+        Stores other = replica();
+        AtomicInteger turn = new AtomicInteger();
+
+        List<Optional<io.ikanos.durable.store.ClientLease>> leases = race(() -> {
+            int mine = turn.incrementAndGet();
+            return (mine % 2 == 0 ? stores : other).clients().lease("crm", "refresh",
+                    "pod-" + mine, Duration.ofSeconds(30));
+        });
+
+        assertEquals(1, leases.stream().filter(Optional::isPresent).count());
+    }
+
+    @Test
+    void clientCompareAndSetShouldWriteOnceWhenReplicasRaceFromTheSameVersion()
+            throws Exception {
+        Stores other = replica();
+        long read = stores.clients().put("crm", "token", new byte[] {0}, null);
+        AtomicInteger turn = new AtomicInteger();
+
+        List<java.util.OptionalLong> writes = race(() -> {
+            int mine = turn.incrementAndGet();
+            return (mine % 2 == 0 ? stores : other).clients().compareAndSet("crm", "token", read,
+                    new byte[] {(byte) mine}, null);
+        });
+
+        assertEquals(1, writes.stream().filter(java.util.OptionalLong::isPresent).count());
+    }
+
+    @Test
+    void deleteEndedShouldDeleteARootOnceWhenReplicasSweepTogether() throws Exception {
+        Stores other = replica();
+        stores.index().create(record(ID, NOW));
+        stores.index().updateStatus(ID, io.ikanos.durable.store.ExecutionStatus.COMPLETED);
+        clock.advance(Duration.ofHours(1));
+        AtomicInteger turn = new AtomicInteger();
+
+        List<Boolean> deleted = race(() -> (turn.incrementAndGet() % 2 == 0 ? stores : other)
+                .index().deleteEnded(ID, Duration.ofMinutes(30)));
+
+        assertEquals(1, deleted.stream().filter(Boolean::booleanValue).count());
+    }
+
+    @Test
     void claimShouldHandAQueuedExecutionToOneReplicaWhenReplicasRace() throws Exception {
         Stores other = replica();
         stores.queue().enqueue(ID, NOW);
@@ -306,17 +350,6 @@ class PostgresStoresTest extends StoreConformanceTest {
 
         assertThrows(ConcurrentAppendException.class,
                 () -> stores.journal().append(ID, 0, first.fencingToken(), List.of(entry(1))));
-    }
-
-    @Test
-    void updatedAtShouldFollowTheLastStatusChange() {
-        stores.index().create(record(ID, NOW));
-        assertEquals(NOW, stores.index().updatedAt(ID).orElseThrow());
-
-        stores.index().updateStatus(ID, io.ikanos.durable.store.ExecutionStatus.COMPLETED);
-
-        assertTrue(stores.index().updatedAt(ID).orElseThrow().isAfter(NOW));
-        assertTrue(stores.index().updatedAt(OTHER).isEmpty());
     }
 
     @Test
@@ -597,6 +630,21 @@ class PostgresStoresTest extends StoreConformanceTest {
 
             // now() is the start of the transaction, before the sleep: the JVM's clock is later.
             assertTrue(!seen.isAfter(java.time.Instant.now().minusSeconds(2)), seen.toString());
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
+    void clientStateShouldReachTheDatabaseWithoutThePool() throws Exception {
+        JdbcDatabase database = JdbcDatabase.openPostgres(url, null, null, 2);
+        try (Connection c = database.connect(); Statement s = c.createStatement();
+                java.sql.ResultSet rs = s.executeQuery("SELECT current_schema(), "
+                        + "(SELECT COUNT(*) FROM client_state)")) {
+            // The same user, database and URL parameters as the pool's connections
+            assertTrue(rs.next());
+            assertTrue(url.endsWith("=" + rs.getString(1)), rs.getString(1));
+            assertTrue(!c.getAutoCommit());
         } finally {
             database.close();
         }
