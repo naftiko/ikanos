@@ -13,10 +13,12 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.restlet.Client;
@@ -115,14 +117,31 @@ public final class RestletUpstreamTransport {
             io.opentelemetry.context.Context telemetry) {
     }
 
-    /** A legacy call: its state, and whether it has ended, so nothing waits for its result. */
+    /**
+     * A legacy call: its state, and whether it has ended, so nothing waits for its result. A thread
+     * created during the call can outlive it and keep this object, but not the state, dropped a
+     * delay after the call ended ({@link #end}).
+     */
     private static final class LegacyCall {
 
-        private final CallState state;
+        private volatile CallState state;
         private volatile boolean ended;
 
         LegacyCall(CallState state) {
             this.state = state;
+        }
+
+        void end(Duration keep) {
+            ended = true;
+            // Weak: a call that no thread kept goes at once, whatever its size
+            WeakReference<LegacyCall> kept = new WeakReference<>(this);
+            CompletableFuture.delayedExecutor(keep.toMillis(), TimeUnit.MILLISECONDS, Runnable::run)
+                    .execute(() -> {
+                        LegacyCall call = kept.get();
+                        if (call != null) {
+                            call.state = null;
+                        }
+                    });
         }
     }
 
@@ -439,6 +458,8 @@ public final class RestletUpstreamTransport {
      * {@code initialize} handshake of the start, the deletion of the session at stop), the
      * credential the bindings alone render. What follows from a call may be sent after it ended,
      * and still gets its state: a reply to the server, or the handshake after an expired session.
+     * The state is kept for twice the request timeout, enough for one handshake and what follows
+     * it; a request sent later still gets what one outside a call does.
      * Any other request whose thread belongs to no call in progress is not sent: its caller has
      * stopped waiting for it, or it is the next call's, which {@link #legacy} then runs once more
      * from its own thread.
@@ -453,10 +474,11 @@ public final class RestletUpstreamTransport {
                 && !"initialize".equals(message.path("method").asString(""))) {
             throw new NoCallException();
         }
-        if (call == null) {
+        CallState state = call == null ? null : call.state;
+        if (state == null) {
             applyStartCredential(request);
         } else {
-            apply(request, call.state);
+            apply(request, state);
         }
     }
 
@@ -506,7 +528,7 @@ public final class RestletUpstreamTransport {
             return call.get();
         } finally {
             legacyCall.remove();
-            current.ended = true;
+            current.end(timeout.multipliedBy(2));
         }
     }
 

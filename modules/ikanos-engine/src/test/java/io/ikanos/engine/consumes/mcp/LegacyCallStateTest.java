@@ -21,6 +21,7 @@ import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -66,6 +67,10 @@ class LegacyCallStateTest {
 
     /** Customizes a request with {@code body}, and returns the token it gets, or {@code null}. */
     private String customize(String body) {
+        return customize(transport, body);
+    }
+
+    private static String customize(RestletUpstreamTransport transport, String body) {
         Request request = new Request(Method.POST, "http://localhost/mcp");
         request.setEntity(body, MediaType.APPLICATION_JSON);
         transport.customizeLegacy(request);
@@ -119,6 +124,43 @@ class LegacyCallStateTest {
     @Test
     void handshakeShouldKeepTheStateOfItsCallWhenSentDuringTheNextOne() throws Exception {
         assertEquals("first", customizedAfterItsCall(INITIALIZE));
+    }
+
+    @Test
+    void threadThatOutlivesItsCallShouldNotKeepTheState() throws Exception {
+        RestletUpstreamTransport brief = new RestletUpstreamTransport(null, "old",
+                "http://localhost/mcp", new BearerAuthenticationSpec("{{token}}"),
+                Map.of("token", "start"), null, java.time.Duration.ofMillis(200),
+                McpProtocol.VERSION);
+        CountDownLatch read = new CountDownLatch(1);
+        CountDownLatch ended = new CountDownLatch(1);
+        FutureTask<List<String>> tokens = new FutureTask<>(() -> {
+            List<String> seen = new java.util.ArrayList<>();
+            try {
+                seen.add(customize(brief, INITIALIZE));
+            } finally {
+                read.countDown();
+            }
+            ended.await();
+            while (!"start".equals(seen.getLast())) {
+                Thread.sleep(20);
+                seen.add(customize(brief, INITIALIZE));
+            }
+            return seen;
+        });
+        brief.legacy(state("first"), () -> {
+            Thread.ofPlatform().daemon().start(tokens);
+            try {
+                return read.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        ended.countDown();
+
+        List<String> seen = tokens.get(30, TimeUnit.SECONDS);
+
+        assertEquals(Set.of("first", "start"), Set.copyOf(seen));
     }
 
     @Test
