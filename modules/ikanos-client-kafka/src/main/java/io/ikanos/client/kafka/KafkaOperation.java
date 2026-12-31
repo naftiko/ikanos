@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -46,13 +47,17 @@ import tools.jackson.databind.ObjectMapper;
  * caller's claims only: any other name is refused at load, so a misspelled input cannot publish
  * an empty field (a name inside a section is optional, and may be unknown). So is what would
  * publish every value it holds: a whole bind namespace, in a section too, a section opened on
- * one, or {@code {{.}}} where it is the whole scope. The topic is resolved from the bindings
+ * one, or {@code {{.}}} where it may be the whole scope. The topic is resolved from the bindings
  * once: a caller never chooses it.</p>
  */
 final class KafkaOperation {
 
     /** What Kafka accepts as a topic name ({@code org.apache.kafka.common.internals.Topic}). */
     private static final Pattern TOPIC = Pattern.compile("[a-zA-Z0-9._-]{1,249}");
+
+    /** The input types whose section reads the input itself: a boolean keeps the outer scope. */
+    private static final Set<String> OWN_SCOPE =
+            Set.of("string", "number", "integer", "object", "array");
 
     private static final ObjectMapper JSON = IkanosMappers.json();
 
@@ -157,21 +162,25 @@ final class KafkaOperation {
         if (!unknown.isEmpty()) {
             throw undeclared(field, unknown);
         }
-        if (rendersEverything(template)) {
-            throw new IllegalArgumentException(where + " " + field + " uses {{.}} or {{this}},"
-                    + " which holds every input and binding: name one of them");
-        }
         List<String> namespaces = wholeNamespaces(template, bound);
         if (!namespaces.isEmpty()) {
             throw new IllegalArgumentException(where + " " + field + " "
                     + Templates.describeNamespaceVariables(namespaces));
         }
+        if (rendersEverything(template)) {
+            throw new IllegalArgumentException(where + " " + field + " uses {{.}} or {{this}},"
+                    + " which may hold every input and binding there: name one of them, or use it"
+                    + " in a section on an input declared with a type other than boolean, such as"
+                    + " {{#order}}{{#items}}{{.}}{{/items}}{{/order}}");
+        }
     }
 
     /**
-     * Whether {@code {{.}}} or {@code {{this}}} is used where it is every value of the call:
-     * outside a section, or in one that keeps the outer scope, an inverted section or one on a
-     * boolean input.
+     * Whether {@code {{.}}} or {@code {{this}}} is used where it may be every value of the call:
+     * outside a section, or in one that keeps the outer scope, as an inverted section and one on
+     * {@code true} do. Only a section on an input declared with another type is known to have its
+     * own scope: a member of an input, a binding, a claim or an input without a type may be
+     * {@code true}.
      */
     private boolean rendersEverything(String template) {
         boolean[] found = new boolean[1];
@@ -184,9 +193,9 @@ final class KafkaOperation {
             @Override
             public boolean visitSection(String name) {
                 found[0] |= isCurrentScope(name);
-                return spec.getInputParameters().stream().anyMatch(input ->
-                        name.trim().equals(input.getName())
-                                && "boolean".equalsIgnoreCase(input.getType()));
+                return spec.getInputParameters().stream().noneMatch(input ->
+                        name.trim().equals(input.getName()) && input.getType() != null
+                                && OWN_SCOPE.contains(input.getType().toLowerCase(Locale.ROOT)));
             }
         });
         return found[0];

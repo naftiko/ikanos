@@ -114,6 +114,7 @@ class KafkaPublishTest {
                     inputParameters:
                       order: { type: object }
                       is-paid: { type: boolean, required: false }
+                      untyped: { required: false }
                 """ + fields.indent(4)), Map.of("secrets", Map.of("TENANT", "t1"), "is_paid", "x",
                 "is-test", "y"), properties -> producer);
     }
@@ -311,7 +312,14 @@ class KafkaPublishTest {
                 "value: '{{.}}'\nvalueFormat: string\n",
                 "value: { a: '{{^order}}{{.}}{{/order}}' }\n",
                 "value: { a: '{{#is-paid}}{{.}}{{/is-paid}}' }\n",
-                "value: { a: '{{#is-paid}}{{this}}{{/is-paid}}' }\n")) {
+                "value: { a: '{{#is-paid}}{{this}}{{/is-paid}}' }\n",
+                // Each of these may be true at the call, and then keeps the outer scope
+                "value: { a: '{{#order.flag}}{{.}}{{/order.flag}}' }\n",
+                "value: { a: '{{#order.refs}}{{.}}{{/order.refs}}' }\n",
+                "value: { a: '{{#untyped}}{{.}}{{/untyped}}' }\n",
+                "value: { a: '{{#is-test}}{{.}}{{/is-test}}' }\n",
+                "value: { a: '{{#secrets.TENANT}}{{.}}{{/secrets.TENANT}}' }\n",
+                "value: { a: '{{#auth.claims.admin}}{{.}}{{/auth.claims.admin}}' }\n")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> withObject(fields), fields);
             assertTrue(error.getMessage().contains("every input and binding"),
@@ -334,11 +342,20 @@ class KafkaPublishTest {
     void aSectionOfAnInputShouldRenderItsItems() throws Exception {
         withObject("""
                 value:
-                  a: '{{#order.refs}}{{.}};{{/order.refs}}'
-                  b: '{{#order.refs}}{{#this}}{{this}};{{/this}}{{/order.refs}}'
+                  a: '{{#order}}{{#refs}}{{.}};{{/refs}}{{/order}}'
+                  b: '{{#order}}{{#refs}}{{#this}}{{this}};{{/this}}{{/refs}}{{/order}}'
                 """).prepare("publish", Map.of("order", Map.of("refs", List.of("r1", "r2"))))
                 .invoke();
         assertEquals("{\"a\":\"r1;r2;\",\"b\":\"r1;r2;\"}", text(published().value()));
+    }
+
+    @Test
+    void aTrueMemberInASectionOfAnInputShouldNotRenderTheBindings() throws Exception {
+        withObject("value: { a: '{{#order}}{{#flag}}{{.}}{{/flag}}{{/order}}' }\n")
+                .prepare("publish", Map.of("order", Map.of("flag", true))).invoke();
+        String value = text(published().value());
+        assertTrue(value.contains("flag"), value);
+        assertFalse(value.contains("t1") || value.contains("TENANT"), value);
     }
 
     @Test
