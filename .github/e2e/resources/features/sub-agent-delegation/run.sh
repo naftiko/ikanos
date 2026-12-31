@@ -88,9 +88,10 @@ if [ -z "$SUB_TOKEN" ]; then
 fi
 PARENT_CLAIMS=$(claims "$PARENT_TOKEN")
 
+# 61 when the clock ticks between Keycloak's readings for iat and exp.
 check "delegation-exchanged-token-is-narrower" "$(claims "$SUB_TOKEN")" \
   '.scope == "fleet:read" and .aud == "http://ikanos-e2e" and .sub == $parent.sub
-   and .azp == "fleet-delegator" and (.exp - .iat) == 60' \
+   and .azp == "fleet-delegator" and (.exp - .iat | . == 60 or . == 61)' \
   --argjson parent "$PARENT_CLAIMS"
 
 # The parent's token names its subject's roles. The exchanged one must not: a tool may require one.
