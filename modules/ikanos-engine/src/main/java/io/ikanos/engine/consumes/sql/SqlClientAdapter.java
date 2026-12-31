@@ -174,8 +174,10 @@ public class SqlClientAdapter extends ClientAdapter {
         connection.getProperties().forEach((key, value) -> resolved.put(key, resolveFromBindings(
                 namespace, "connection.properties." + key, value, bindings)));
         this.properties = Collections.unmodifiableMap(resolved);
-        this.jdbcUrl = JdbcUrl.check(namespace, url, properties);
-        this.urlQuery = "postgresql".equals(jdbcUrl.system())
+        boolean byPassword = connection.getAuthentication() == null;
+        this.jdbcUrl = JdbcUrl.check(namespace, url, properties, byPassword);
+        // A cloud login reads the URL on its own (SqlTokenTarget)
+        this.urlQuery = byPassword && "postgresql".equals(jdbcUrl.system())
                 ? Collections.unmodifiableMap(JdbcUrl.queryParameters(namespace,
                         JdbcUrl.withoutUserInfo(url).url()))
                 : Map.of();

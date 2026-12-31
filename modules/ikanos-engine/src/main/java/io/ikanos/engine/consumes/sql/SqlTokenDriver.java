@@ -14,8 +14,9 @@
 package io.ikanos.engine.consumes.sql;
 
 import java.io.IOException;
-import java.net.URISyntaxException;
-import java.nio.file.Path;
+import java.io.InputStream;
+import java.net.URL;
+import java.net.URLConnection;
 import java.security.CodeSource;
 import java.sql.Driver;
 import java.sql.DriverManager;
@@ -156,17 +157,23 @@ enum SqlTokenDriver {
      * @throws IllegalArgumentException when the setting is not one of those accepted
      */
     String accept(String where, String name) {
-        return accept(where, name, true);
+        return accept(where, name, "the '" + name + "' setting");
     }
 
-    /** @param quoted whether the error may quote the name, which could be a piece of a secret */
-    String accept(String where, String name, boolean quoted) {
+    /**
+     * The same for a setting of the URL, whose name the error does not quote: it is a piece of a
+     * secret when a separator in a password or a store password is not escaped.
+     */
+    String acceptFromUrl(String where, String name) {
+        return accept(where, name, "one of the settings of connection.url");
+    }
+
+    private String accept(String where, String name, String called) {
         // The drivers fold case in several ways, by which some letters outside ASCII become an
         // ASCII one: such a name would not be found here, and could be by the driver
         String accepted = isAscii(name) ? names.get(name) : null;
         if (accepted == null) {
-            throw new IllegalArgumentException(where + " does not accept "
-                    + (quoted ? "the '" + name + "' setting" : "a setting of connection.url")
+            throw new IllegalArgumentException(where + " does not accept " + called
                     + ": with a token, the " + subprotocol + " driver takes only "
                     + String.join(", ", settings));
         }
@@ -195,9 +202,12 @@ enum SqlTokenDriver {
                     + classes.get(0) + "), not to " + type);
         }
         String problem = problem(found.getMajorVersion(), found.getMinorVersion(),
-                manifestVersion(found.getClass()));
+                fullVersion(found.getClass()));
         if (problem != null) {
-            throw new IllegalStateException(problem);
+            String file = fileName(location(found.getClass()));
+            throw new IllegalStateException(problem + (file == null ? "" : ". The driver in use"
+                    + " comes from " + file + ": of two copies, the first on the class path is"
+                    + " used"));
         }
         return found;
     }
@@ -238,7 +248,7 @@ enum SqlTokenDriver {
     /**
      * @param major what the driver says of itself
      * @param minor what the driver says of itself
-     * @param full the version in the manifest of its jar, or {@code null}
+     * @param full the version its jar gives, or {@code null}
      * @return why this version does not get a token, or {@code null} when it does
      */
     String problem(int major, int minor, String full) {
@@ -247,14 +257,14 @@ enum SqlTokenDriver {
         Matcher release = full == null ? null : RELEASE.matcher(full.trim());
         if (release == null || !release.matches()) {
             return "the " + subprotocol + " driver says it is version " + major + "." + minor
-                    + ", and the manifest of its jar gives no full version, so it gets no token: "
+                    + ", and its jar gives no full version, so it gets no token: "
                     + advice();
         }
         Version found = new Version(Integer.parseInt(release.group(1)),
                 Integer.parseInt(release.group(2)), Integer.parseInt(release.group(3)));
         if (found.major() != major || found.minor() != minor) {
             return "the " + subprotocol + " driver says it is version " + major + "." + minor
-                    + ", and the manifest of its jar says " + found + ", so it gets no token: "
+                    + ", and its jar says " + found + ", so it gets no token: "
                     + advice();
         }
         return found.isBefore(minimum) ? "the " + subprotocol + " driver " + found
@@ -265,22 +275,61 @@ enum SqlTokenDriver {
         return "use the jar of its vendor, in version " + minimum + " or later";
     }
 
+    /** @return the version this copy of the driver has, or {@code null} when it does not say */
+    String fullVersion(Class<?> type) {
+        return this == POSTGRESQL ? pgjdbcVersion(type) : manifestVersion(type);
+    }
+
+    /**
+     * pgjdbc holds its full version in a class of its own, which stays with the driver in a jar
+     * that merges others, as {@code ikanos.jar} does: the manifest there is not the vendor's. It is
+     * read by name, from the loader of the driver, so it is never the one of another copy or a
+     * constant of the compiler.
+     */
+    private static String pgjdbcVersion(Class<?> type) {
+        try {
+            return (String) Class.forName("org.postgresql.util.DriverInfo", true,
+                    type.getClassLoader()).getField("DRIVER_VERSION").get(null);
+        } catch (ReflectiveOperationException | ClassCastException | LinkageError none) {
+            return null;
+        }
+    }
+
     /** @return the version in the manifest of the jar a class comes from, or {@code null} */
+    @SuppressWarnings("deprecation") // the constructor that keeps the protocol handler of a URL
     static String manifestVersion(Class<?> type) {
-        CodeSource source = type.getProtectionDomain().getCodeSource();
-        if (source == null || source.getLocation() == null) {
+        URL source = location(type);
+        if (source == null) {
             return null;
         }
-        try (JarFile jar = new JarFile(Path.of(source.getLocation().toURI()).toFile())) {
-            Manifest manifest = jar.getManifest();
-            if (manifest == null) {
-                return null;
+        try {
+            // A jar in a jar is a URL that ends with "!/", of a protocol its own loader handles
+            URL file = source.toString().endsWith("!/") ? new URL(source, JarFile.MANIFEST_NAME)
+                    : new URL("jar:" + source + "!/" + JarFile.MANIFEST_NAME);
+            URLConnection connection = file.openConnection();
+            // Else the jar would stay open
+            connection.setUseCaches(false);
+            try (InputStream in = connection.getInputStream()) {
+                Attributes attributes = new Manifest(in).getMainAttributes();
+                String version = attributes.getValue(Attributes.Name.IMPLEMENTATION_VERSION);
+                return version != null ? version : attributes.getValue("Bundle-Version");
             }
-            Attributes attributes = manifest.getMainAttributes();
-            String version = attributes.getValue(Attributes.Name.IMPLEMENTATION_VERSION);
-            return version != null ? version : attributes.getValue("Bundle-Version");
-        } catch (IOException | URISyntaxException | RuntimeException unreadable) {
+        } catch (IOException | RuntimeException unreadable) {
             return null;
         }
+    }
+
+    private static URL location(Class<?> type) {
+        CodeSource source = type.getProtectionDomain().getCodeSource();
+        return source == null ? null : source.getLocation();
+    }
+
+    /** @return the last name in a URL, such as {@code ikanos.jar}, or {@code null} */
+    private static String fileName(URL location) {
+        if (location == null) {
+            return null;
+        }
+        String[] names = location.toString().split("[!/\\\\]+");
+        return names[names.length - 1];
     }
 }

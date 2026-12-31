@@ -264,6 +264,13 @@
             <version>13.6.3.jre11</version>
             <scope>test</scope>
         </dependency>
+        <!-- Loads a driver from a jar inside a jar, as an executable Spring Boot application does -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-loader</artifactId>
+            <version>4.2.1</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -341,7 +348,8 @@
                     </environmentVariables>
                 </configuration>
             </plugin>
-            <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint of the client modules' oauth2 tests -->
+            <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint of the client modules' oauth2 tests,
+                 and TestPki, throwaway certificates -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
@@ -353,6 +361,7 @@
                         <configuration>
                             <includes>
                                 <include>io/ikanos/engine/consumes/oauth2/TokenEndpoint*.class</include>
+                                <include>io/ikanos/engine/consumes/http/TestPki*.class</include>
                             </includes>
                         </configuration>
                     </execution>

@@ -345,7 +345,7 @@ class SqlTokenDriverTlsTest {
         Class<?> oldest = driver.checked(OLDEST.get(driver)).getClass();
 
         assertEquals(LOADERS.get(driver), oldest.getClassLoader());
-        String version = SqlTokenDriver.manifestVersion(oldest);
+        String version = driver.fullVersion(oldest);
         assertTrue((version + ".").startsWith(driver.minimum() + "."), version);
     }
 

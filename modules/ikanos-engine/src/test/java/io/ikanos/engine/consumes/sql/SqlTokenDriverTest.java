@@ -19,15 +19,29 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.DriverPropertyInfo;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.loader.launch.LaunchedClassLoader;
 
 /** Which drivers get a token. */
 class SqlTokenDriverTest {
@@ -62,7 +76,7 @@ class SqlTokenDriverTest {
     void problemShouldRefuseAVersionThatTheManifestDoesNotGive(String driver, int major, int minor,
             String full) {
         assertEquals("the " + driver + " driver says it is version " + major + "." + minor
-                + ", and the manifest of its jar gives no full version, so it gets no token: use"
+                + ", and its jar gives no full version, so it gets no token: use"
                 + " the jar of its vendor, in version " + SqlTokenDriver.of(driver).minimum()
                 + " or later", SqlTokenDriver.of(driver).problem(major, minor, full));
     }
@@ -76,7 +90,7 @@ class SqlTokenDriverTest {
         String problem = SqlTokenDriver.of(driver).problem(major, minor, full);
 
         assertTrue(problem.startsWith("the " + driver + " driver says it is version " + major + "."
-                + minor + ", and the manifest of its jar says " + full.replace(".jre11", "")),
+                + minor + ", and its jar says " + full.replace(".jre11", "")),
                 problem);
         assertTrue(problem.endsWith("in version " + SqlTokenDriver.of(driver).minimum()
                 + " or later"), problem);
@@ -97,6 +111,54 @@ class SqlTokenDriverTest {
     void manifestVersionShouldBeAbsentOutsideAJar() {
         assertNull(SqlTokenDriver.manifestVersion(SqlTokenDriver.class));
         assertNull(SqlTokenDriver.manifestVersion(String.class));
+    }
+
+    /** In an executable Spring Boot jar, a driver comes from a jar inside a jar. */
+    @Test
+    void checkedShouldReadTheVersionOfADriverInAJarInsideAJar(@TempDir Path directory)
+            throws Exception {
+        Path outer = directory.resolve("app.jar");
+        List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                Stream.of(SqlTokenDriver.class, NestedDriverProbe.class, LaunchedClassLoader.class)
+                        .map(SqlTokenDriverTest::source).collect(Collectors.joining(
+                                File.pathSeparator)),
+                NestedDriverProbe.class.getName(), outer.toString()));
+        List<String> expected = new ArrayList<>();
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(outer))) {
+            for (SqlTokenDriver driver : SqlTokenDriver.values()) {
+                byte[] jar = Files.readAllBytes(Path.of("target", "minimum-sql-drivers",
+                        driver.subprotocol() + ".jar"));
+                JarEntry entry = new JarEntry("BOOT-INF/lib/" + driver.subprotocol() + ".jar");
+                CRC32 checksum = new CRC32();
+                checksum.update(jar);
+                // Spring Boot reads a jar in place, so it is not compressed
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(jar.length);
+                entry.setCrc(checksum.getValue());
+                out.putNextEntry(entry);
+                out.write(jar);
+                command.add(driver.subprotocol());
+                expected.add(driver.subprotocol() + "=" + driver.minimum());
+            }
+        }
+        Path output = directory.resolve("output.txt");
+
+        int exit = new ProcessBuilder(command).redirectErrorStream(true)
+                .redirectOutput(output.toFile()).start().waitFor();
+
+        List<String> lines = Files.readAllLines(output);
+        assertEquals(0, exit, lines::toString);
+        assertEquals(expected, lines.stream().filter(line -> line.contains("=")).toList());
+    }
+
+    private static String source(Class<?> type) {
+        try {
+            return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI())
+                    .toString();
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** A driver of someone else for the same URLs. */

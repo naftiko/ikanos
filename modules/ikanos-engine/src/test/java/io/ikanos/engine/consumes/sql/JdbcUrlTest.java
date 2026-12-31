@@ -364,4 +364,14 @@ class JdbcUrlTest {
         assertEquals("consumes 'erp' connection.url has a malformed % escape in the value of a"
                 + " query parameter", message);
     }
+
+    @Test
+    void checkShouldNotNameARefusedSettingOfTheUrlForACloudLogin() {
+        String message = assertThrows(IllegalArgumentException.class, () -> JdbcUrl.check("erp",
+                "jdbc:mariadb://db/erp?keyStorePassword=p&SocketFactory=x", null, false))
+                .getMessage();
+
+        assertTrue(message.contains("it is refused"), message);
+        assertFalse(message.contains("SocketFactory"), message);
+    }
 }

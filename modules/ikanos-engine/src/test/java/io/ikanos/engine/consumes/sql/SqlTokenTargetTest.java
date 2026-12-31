@@ -105,10 +105,12 @@ class SqlTokenTargetTest {
     void ofShouldRefuseASettingThatIsNotListed(String url, String setting) {
         String message = refusal(url, Map.of());
 
-        assertTrue(message.startsWith("here does not accept the '" + setting + "' setting: with a"
-                + " token, the "), message);
+        assertTrue(message.startsWith("here does not accept one of the settings of connection.url:"
+                + " with a token, the "), message);
+        assertFalse(message.contains(setting), message);
         String base = url.split("[?;]")[0];
-        assertEquals(message, refusal(base, Map.of(setting, "x")));
+        assertEquals(message.replace("one of the settings of connection.url", "the '" + setting
+                + "' setting"), refusal(base, Map.of(setting, "x")));
     }
 
     @Test
@@ -283,13 +285,26 @@ class SqlTokenTargetTest {
                 .startsWith("here needs a local file in '" + setting + "'"));
     }
 
-    @Test
-    void ofShouldNotQuoteAPieceOfAPasswordThatIsNotEscaped() {
-        String message = refusal("jdbc:postgresql://app:12?hun&ter2=x@db.example.com/erp",
-                Map.of());
+    /** The rest of a store password that holds a separator, or of user information. */
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc:postgresql://app:12?hun&ter2=x@db.example.com/erp",
+        "jdbc:mysql://db.example.com/erp?trustCertificateKeyStorePassword=p&hunter2",
+        "jdbc:mariadb://db.example.com/erp?keyStorePassword=p&hunter2=x",
+        "jdbc:sqlserver://db.example.com;trustStorePassword=p;hunter2=x"})
+    void ofShouldNotQuoteAPieceOfAPasswordThatIsNotEscaped(String url) {
+        String message = refusal(url, Map.of());
 
-        assertTrue(message.startsWith("here does not accept a setting of connection.url: "),
-                message);
+        assertTrue(message.startsWith("here does not accept one of the settings of"
+                + " connection.url: "), message);
         assertFalse(message.contains("hun") || message.contains("ter2"), message);
+    }
+
+    @Test
+    void ofShouldNotQuoteACredentialNameOfTheUrl() {
+        assertEquals("here signs in with a token: remove the user, password or token from the"
+                + " settings of connection.url",
+                refusal("jdbc:mariadb://db.example.com/erp?keyStorePassword=p&uid=x", Map.of()));
+        assertTrue(refusal("jdbc:mariadb://db.example.com/erp", Map.of("uid", "x"))
+                .contains("remove the 'uid' setting"));
     }
 }

@@ -117,6 +117,15 @@ final class JdbcUrl {
      *     property. The URL itself is never echoed, as it may come from a secret store.
      */
     static JdbcUrl check(String namespace, String url, Map<String, String> properties) {
+        return check(namespace, url, properties, true);
+    }
+
+    /**
+     * @param quoted whether an error may quote the name of a refused setting of the URL, when it
+     *     cannot be a piece of the user information
+     */
+    static JdbcUrl check(String namespace, String url, Map<String, String> properties,
+            boolean quoted) {
         if (url == null || !url.regionMatches(true, 0, "jdbc:", 0, 5) || url.length() < 7) {
             throw new IllegalArgumentException("consumes '" + namespace
                     + "' connection.url must resolve to a JDBC URL (jdbc:<driver>:...)");
@@ -124,13 +133,13 @@ final class JdbcUrl {
         String decoded = percentDecoded(url);
         Matcher name = PROPERTY_NAME.matcher(decoded);
         while (name.find()) {
-            if (mayBeQuoted(decoded.substring(name.end()))) {
+            if (quoted && mayBeQuoted(decoded.substring(name.end()))) {
                 refuseIfDenied(namespace, name.group(1), "connection.url");
             } else if (isDenied(name.group(1))) {
                 throw new IllegalArgumentException("consumes '" + namespace + "' connection.url"
-                        + " sets, before an '@', a driver property which can load classes, read"
-                        + " local files or run scripts; it is refused. Write a password with '%'"
-                        + " escapes");
+                        + " sets a driver property which can load classes, read local files or run"
+                        + " scripts; it is refused. If it is a piece of a password, escape the"
+                        + " password");
             }
         }
         JdbcUrl parsed = parse(url);

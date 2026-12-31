@@ -87,19 +87,22 @@ record SqlTokenTarget(String driver, String url, String host, int port,
         } else if (!settings.isEmpty()) {
             readQuery(where, settings.substring(1), url);
         }
-        for (Map<String, String> source : List.of(declared, url)) {
-            for (String name : source.keySet()) {
-                if (CREDENTIALS.contains(name.toLowerCase(Locale.ROOT))) {
-                    throw new IllegalArgumentException(where + " signs in with a token: remove"
-                            + " the '" + name + "' setting");
-                }
+        for (String name : declared.keySet()) {
+            if (CREDENTIALS.contains(name.toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException(where + " signs in with a token: remove the '"
+                        + name + "' setting");
             }
+        }
+        // The names in the URL are not quoted: see SqlTokenDriver.acceptFromUrl
+        if (url.keySet().stream().anyMatch(
+                name -> CREDENTIALS.contains(name.toLowerCase(Locale.ROOT)))) {
+            throw new IllegalArgumentException(where + " signs in with a token: remove the user,"
+                    + " password or token from the settings of connection.url");
         }
         Map<String, String> properties = new TreeMap<>();
         // The URL wins over connection.properties
         declared.forEach((name, value) -> properties.put(driver.accept(where, name), value));
-        url.forEach((name, value) -> properties.put(
-                driver.accept(where, name, JdbcUrl.mayBeQuoted(connectionUrl)), value));
+        url.forEach((name, value) -> properties.put(driver.acceptFromUrl(where, name), value));
         SqlTokenFiles.requireLocal(where, driver, properties);
         switch (driver) {
             case POSTGRESQL -> postgres(where, properties, certificateAuthorityOnly);
