@@ -55,8 +55,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>A call's credential, rendered from its own parameters, and the caller's trace context travel
  * with the call. In {@code 2026-07-28}, as a Reactor context ({@code contextWrite}), which Restlet
  * hands to {@code setCallCustomizer} on the worker that sends the request. A legacy request gets
- * no such context, so the legacy calls of a transport are sent one at a time, the call in
- * progress held where the request customizer reads it ({@link #legacy(CallState, Supplier)}).
+ * no such context, so the legacy calls of a transport are sent one at a time, each bound to its
+ * thread and to the threads that send for it, where the request customizer reads it
+ * ({@link #legacy(CallState, Supplier)}).
  * What it serves and how it behaves:</p>
  * <ul>
  *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
@@ -114,6 +115,28 @@ public final class RestletUpstreamTransport {
             io.opentelemetry.context.Context telemetry) {
     }
 
+    /** A legacy call: its state, and whether it has ended, so nothing waits for its result. */
+    private static final class LegacyCall {
+
+        private final CallState state;
+        private volatile boolean ended;
+
+        LegacyCall(CallState state) {
+            this.state = state;
+        }
+    }
+
+    /** A legacy request that was not sent, as its thread belongs to no call in progress. */
+    private static final class NoCallException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        NoCallException() {
+            super("The request was not sent: no call in progress asks for it", null, false,
+                    false);
+        }
+    }
+
     private final Client client;
     private final String endpoint;
     private final String namespace;
@@ -150,8 +173,16 @@ public final class RestletUpstreamTransport {
     private boolean stopped = true;
     /** Sends the legacy calls one at a time: a legacy request carries no context of its call. */
     private final ReentrantLock legacyLock = new ReentrantLock();
-    /** The legacy call in progress, which the request customizer reads, or {@code null}. */
-    private volatile CallState legacyCall;
+    /**
+     * The legacy call of the current thread, which the request customizer reads, or none.
+     *
+     * <p>It relies on Restlet 3.0.0-m4 sending each request on a new thread, started by the one
+     * that asks for it ({@code McpWorkers}, a virtual thread per task): the caller's, or the one of
+     * the exchange it follows, for a reply or a handshake. To check again with 3.0.0-m5, which
+     * also sends a request again after an expired session, and to drop once Restlet hands a legacy
+     * request the context of its call.</p>
+     */
+    private final InheritableThreadLocal<LegacyCall> legacyCall = new InheritableThreadLocal<>();
 
     /**
      * A transport that speaks {@code 2026-07-28} only, for an unnamed namespace.
@@ -404,52 +435,92 @@ public final class RestletUpstreamTransport {
      * Restlet's request customizer, which runs before the call customizer on a
      * {@code 2026-07-28} request, and alone on a legacy one. A {@code 2026-07-28} request, which
      * names its revision in its {@code _meta}, is left to the call customizer. A legacy request
-     * gets what the legacy call in progress carries ({@link #legacy}), or, outside a call (the
+     * gets what its own legacy call carries ({@link #legacy}), or, outside a call (the
      * {@code initialize} handshake of the start, the deletion of the session at stop), the
-     * credential the bindings alone render.
+     * credential the bindings alone render. What follows from a call may be sent after it ended,
+     * and still gets its state: a reply to the server, or the handshake after an expired session.
+     * Any other request whose thread belongs to no call in progress is not sent: its caller has
+     * stopped waiting for it, or it is the next call's, which {@link #legacy} then runs once more
+     * from its own thread.
      */
     void customizeLegacy(org.restlet.Request request) {
-        if (isModern(request)) {
+        JsonNode message = message(request);
+        if (message.path("params").path("_meta").has(META_PROTOCOL_VERSION)) {
             return;
         }
-        CallState state = legacyCall;
-        if (state == null) {
+        LegacyCall call = legacyCall.get();
+        if ((call == null || call.ended) && message.has("id") && message.has("method")
+                && !"initialize".equals(message.path("method").asString(""))) {
+            throw new NoCallException();
+        }
+        if (call == null) {
             applyStartCredential(request);
         } else {
-            apply(request, state);
+            apply(request, call.state);
         }
     }
 
-    /** Whether {@code request} is a {@code 2026-07-28} one: its {@code _meta} names the revision. */
-    static boolean isModern(org.restlet.Request request) {
-        if (request.getEntity() == null) {
-            return false;
-        }
-        String text = request.getEntityAsText();
+    /** The JSON-RPC message of {@code request}, or a missing node when it has none. */
+    private static JsonNode message(org.restlet.Request request) {
+        String text = request.getEntity() == null ? null : request.getEntityAsText();
         if (text == null || text.isBlank()) {
-            return false;
+            return JSON.missingNode();
         }
         try {
-            return JSON.readTree(text).path("params").path("_meta").has(META_PROTOCOL_VERSION);
+            return JSON.readTree(text);
         } catch (RuntimeException notJson) {
-            return false;
+            return JSON.missingNode();
         }
     }
 
     /**
      * Runs a legacy call with {@code state} where the request customizer reads it. The legacy
-     * calls of a transport take turns, so each request carries its own call's credential and trace
-     * context, and so does the handshake Restlet sends again when the session expired.
+     * calls of a transport take turns, and each request keeps the credential and the trace context
+     * of its own call, and so does the handshake Restlet sends again when the session expired.
+     *
+     * <p>A call that comes during that handshake waits for it, and Restlet then sends it from the
+     * thread of the handshake, which belongs to the call before, or to none. The customizer refuses
+     * it, so it runs once more, from its own thread now that the handshake is done.</p>
      */
     <T> T legacy(CallState state, Supplier<T> call) {
         legacyLock.lock();
         try {
-            legacyCall = state;
-            return call.get();
+            try {
+                return bound(state, call);
+            } catch (RuntimeException e) {
+                if (!isNotSent(e)) {
+                    throw e;
+                }
+                return bound(state, call);
+            }
         } finally {
-            legacyCall = null;
             legacyLock.unlock();
         }
+    }
+
+    /** Runs {@code call} with its state bound to this thread and to those started for it. */
+    private <T> T bound(CallState state, Supplier<T> call) {
+        LegacyCall current = new LegacyCall(state);
+        legacyCall.set(current);
+        try {
+            return call.get();
+        } finally {
+            legacyCall.remove();
+            current.ended = true;
+        }
+    }
+
+    /** Whether {@code error} is, or comes from, a {@link NoCallException}. */
+    private static boolean isNotSent(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof NoCallException) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
     }
 
     /**
