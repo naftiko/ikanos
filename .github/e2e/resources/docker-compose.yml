@@ -35,8 +35,10 @@ services:
     networks:
       - e2e
 
+  # 26.2 is the first version with supported token exchange (RFC 8693), which the
+  # sub-agent-delegation feature needs.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8
     container_name: e2e-keycloak
     ports:
       - "8180:8080"
