@@ -58,4 +58,33 @@ final class McpProgress {
         }
         return notification;
     }
+
+    /**
+     * The notification of a progress relayed from an upstream: {@code progress}, of {@code total}
+     * when it is known, which MCP lets be fractional. A whole value is written as an integer.
+     */
+    static ObjectNode relayed(ObjectMapper mapper, JsonNode token, double progress, Double total,
+            String message) {
+        ObjectNode notification = mapper.createObjectNode();
+        notification.put("jsonrpc", "2.0");
+        notification.put("method", METHOD);
+        ObjectNode params = notification.putObject("params");
+        params.set("progressToken", token);
+        putNumber(params, "progress", progress);
+        if (total != null) {
+            putNumber(params, "total", total);
+        }
+        if (message != null) {
+            params.put("message", message);
+        }
+        return notification;
+    }
+
+    private static void putNumber(ObjectNode node, String field, double value) {
+        if (value == Math.rint(value) && Math.abs(value) < 1e15) {
+            node.put(field, (long) value);
+        } else {
+            node.put(field, value);
+        }
+    }
 }

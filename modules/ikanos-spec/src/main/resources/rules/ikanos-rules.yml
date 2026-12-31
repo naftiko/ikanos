@@ -428,8 +428,9 @@ rules:
     description: >
       A flow that declares `safe: true` or `idempotent: true` must only call
       targets that are too: other flows (by their effective semantics),
-      consumed MCP tools (by their local `hints`), or consumed HTTP operations
-      (by their method, per RFC 9110). Otherwise the flow would publish
+      consumed MCP tools (by their local `hints`), consumed MCP resources and
+      prompts (always: reading one changes nothing), or consumed HTTP
+      operations (by their method, per RFC 9110). Otherwise the flow would publish
       read-only or idempotent MCP hints that do not hold. Calls into an
       imported consumes namespace are not checked: the imported document is
       out of reach of a single-document lint. The same holds for an exposed
@@ -1211,7 +1212,9 @@ rules:
       Consumed MCP servers receive tool arguments and an upstream credential on every
       call. Plain HTTP is only acceptable for a local upstream (development, sidecar).
       An endpoint taken whole from a binding (`{{MCP_URL}}`) is checked by the engine
-      when the capability loads, since its value is not known at lint time.
+      when the capability loads, since its value is not known at lint time. The server
+      card `discovery.card` names is held to the same rule: it gives the endpoint when
+      none is declared.
     severity: error
     recommended: true
     given: "$"
@@ -2681,9 +2684,9 @@ rules:
     message: "{{error}}"
     description: >
       `ttlFromUpstream` reads the TTL from the caching headers of a single HTTP
-      upstream answer. It has no effect on a static resource (`location`), a
-      resource with `steps`, or a resource that calls an MCP consumed adapter, which
-      sends no HTTP caching headers. Set `ttlMs` instead.
+      upstream answer, or the `ttlMs` of a consumed MCP resource. It has no effect on
+      a static resource (`location`), a resource with `steps`, or a resource that
+      calls a consumed MCP tool, which gives no caching hints. Set `ttlMs` instead.
     severity: warn
     recommended: true
     given: "$"

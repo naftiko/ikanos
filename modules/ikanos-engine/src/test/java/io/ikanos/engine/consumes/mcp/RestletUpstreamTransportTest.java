@@ -163,8 +163,15 @@ class RestletUpstreamTransportTest {
                     String message = "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ","
                             + body + "}";
                     if (eventStream && "tools/call".equals(method)) {
-                        response.setEntity(new StringRepresentation("event: message\ndata: "
-                                + message + "\n\n", MediaType.TEXT_EVENT_STREAM));
+                        // A progress notification first, when the call asked for progress
+                        JsonNode token = rpc.path("params").path("_meta").path("progressToken");
+                        String progress = token.isMissingNode() ? "" : "event: message\ndata: "
+                                + "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\","
+                                + "\"params\":{\"progressToken\":" + token + ",\"progress\":1,"
+                                + "\"total\":4,\"message\":\"quarter\"}}\n\n";
+                        response.setEntity(new StringRepresentation(progress
+                                + "event: message\ndata: " + message + "\n\n",
+                                MediaType.TEXT_EVENT_STREAM));
                     } else {
                         response.setEntity(new StringRepresentation(message,
                                 MediaType.APPLICATION_JSON));
@@ -287,7 +294,7 @@ class RestletUpstreamTransportTest {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
 
         McpClientException error = assertThrows(McpClientException.class,
-                () -> transport.call("resources/read", "r1", IkanosMappers.json().createObjectNode(),
+                () -> transport.call("completion/complete", "r1", IkanosMappers.json().createObjectNode(),
                         Map.of()));
 
         assertTrue(error.getMessage().contains("not supported by the Restlet MCP client"),
@@ -391,6 +398,11 @@ class RestletUpstreamTransportTest {
     @Test
     void callShouldListAgainAndRetryWhenAJournaledCallGetsHeaderMismatch() {
         callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        // A listing kept for a minute: the second call reads the definition kept
+        listAnswer = """
+                "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object",\
+                "properties":{"invoice-id":{"type":"string"}},"required":["invoice-id"]}}],\
+                "resultType":"complete","ttlMs":60000,"cacheScope":"private"}""";
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
@@ -412,6 +424,48 @@ class RestletUpstreamTransportTest {
         assertEquals(2, seen.stream().filter(line -> line.startsWith("tools/list")).count(),
                 "the tools were listed again after the refusal: " + seen);
         assertEquals(3, calls().size(), "the refused call was sent once more: " + seen);
+    }
+
+    private JsonNode taskCall(RestletUpstreamTransport transport) {
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("name", "get-invoice");
+        params.putObject("arguments").put("invoice-id", "inv-7");
+        params.putObject("_meta").putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES)
+                .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        return transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
+    }
+
+    private long listings() {
+        return seen.stream().filter(line -> line.startsWith("tools/list")).count();
+    }
+
+    /** A listing whose {@code ttlMs} is {@code 0} is not kept: each task call lists again. */
+    @Test
+    void callShouldListAgainWhenTheListingTtlIsZero() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+
+        taskCall(transport);
+        taskCall(transport);
+
+        assertEquals(2, listings(), seen.toString());
+        assertFalse(transport.methods().keeps("get-invoice"));
+    }
+
+    /** A listing with a {@code ttlMs} is kept that long: the next task call reads it. */
+    @Test
+    void callShouldReadTheKeptDefinitionWithinTheListingTtl() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        listAnswer = """
+                "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object"}}],\
+                "resultType":"complete","ttlMs":60000,"cacheScope":"private"}""";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+
+        taskCall(transport);
+        taskCall(transport);
+
+        assertEquals(1, listings(), seen.toString());
+        assertTrue(transport.methods().keeps("get-invoice"));
     }
 
     /** A journaled call still refused after the tools are listed again fails, with no loop. */
@@ -599,6 +653,49 @@ class RestletUpstreamTransportTest {
         } finally {
             early.stop();
         }
+    }
+
+    /**
+     * A call made while its caller listens for progress asks the upstream for it, and the
+     * upstream's notification reaches the caller unscaled, its message prefixed with the
+     * namespace.
+     */
+    @Test
+    void callShouldRelayUpstreamProgressToTheCallersListener() throws Exception {
+        eventStream = true;
+        List<String> relayed = new CopyOnWriteArrayList<>();
+        io.ikanos.engine.execution.Progress.Listener listener =
+                new io.ikanos.engine.execution.Progress.Listener() {
+                    @Override
+                    public void progress(long progress, long total, String message) {
+                        relayed.add("steps " + progress);
+                    }
+
+                    @Override
+                    public void relayed(double progress, Double total, String message) {
+                        relayed.add(progress + "/" + total + " " + message);
+                    }
+                };
+
+        io.ikanos.engine.execution.Progress.reportingTo(listener, () -> {
+            try {
+                return adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t"))
+                        .invoke();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(List.of("1.0/4.0 billing: quarter"), relayed);
+    }
+
+    /** Without a listener, a call asks for no progress. */
+    @Test
+    void callShouldAskForNoProgressWithoutAListener() throws Exception {
+        adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
+
+        assertTrue(lastCall.path("_meta").path("progressToken").isMissingNode(),
+                lastCall.toString());
     }
 
     /** A result up to the engine's 10 MiB cap passes, as JSON or as an event stream. */

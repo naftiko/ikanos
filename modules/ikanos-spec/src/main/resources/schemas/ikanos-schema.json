@@ -3009,7 +3009,7 @@
         },
         "call": {
           "type": "string",
-          "description": "For dynamic resources: reference to the consumed operation. Format: {namespace}.{operationId}.",
+          "description": "For dynamic resources: reference to the consumed operation. Format: {namespace}.{operationId}. It may name a resource of a consumed MCP server (`{namespace}.{resource}`): the read then returns the upstream's contents under this resource's `uri`, text or blob with the upstream's `mimeType` (unless this resource declares one), and each `{variable}` of this resource's URI, or a `with` value, fills the variable of the same name in the consumed resource's URI template. With `outputParameters`, the response document is mapped instead.",
           "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
         },
         "ref": {
@@ -3068,7 +3068,7 @@
         "ttlFromUpstream": {
           "type": "boolean",
           "default": false,
-          "description": "For a resource with a single `call` to an HTTP operation: take `ttlMs` on `resources/read` from the upstream's caching headers. `Cache-Control: max-age` wins over `Expires`; `no-store` or `no-cache`, an invalid `max-age` and a non-2xx answer give 0; `Cache-Control: private` also makes `cacheScope` private. When the upstream gives no freshness, the resource's `ttlMs` (or the adapter's) applies. No effect on static resources, resources with `steps` or `ref` (an aggregate flow may call several upstreams), or MCP upstreams, which carry no caching headers."
+          "description": "For a resource with a single `call` to an HTTP operation: take `ttlMs` on `resources/read` from the upstream's caching headers. `Cache-Control: max-age` wins over `Expires`; `no-store` or `no-cache`, an invalid `max-age` and a non-2xx answer give 0; `Cache-Control: private` also makes `cacheScope` private. When the upstream gives no freshness, the resource's `ttlMs` (or the adapter's) applies. With a single `call` to a resource of a consumed MCP server, `ttlMs` is the upstream's `ttlMs`, capped by this resource's own `ttlMs` when it declares one, and an upstream `cacheScope: private` makes `cacheScope` private. No effect on static resources, or resources with `steps` or `ref` (an aggregate flow may call several upstreams)."
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
@@ -3297,6 +3297,11 @@
           },
           "minItems": 1
         },
+        "call": {
+          "type": "string",
+          "description": "Re-exposes a prompt of a consumed MCP server: `{namespace}.{prompt}`, a prompt the namespace declares under `prompts`. The messages are the upstream's, got with the caller's arguments that this prompt declares (or, when it declares none, that the consumed prompt declares). When it declares arguments, each argument the consumed prompt requires must be among them, required too, or the capability fails to load. Exclusive with `template`, `location` and `steps`.",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
+        },
         "location": {
           "type": "string",
           "format": "uri",
@@ -3326,8 +3331,9 @@
             "template"
           ],
           "not": {
-            "required": [
-              "location"
+            "anyOf": [
+              { "required": ["location"] },
+              { "required": ["call"] }
             ]
           }
         },
@@ -3336,8 +3342,21 @@
             "location"
           ],
           "not": {
-            "required": [
-              "template"
+            "anyOf": [
+              { "required": ["template"] },
+              { "required": ["call"] }
+            ]
+          }
+        },
+        {
+          "required": [
+            "call"
+          ],
+          "not": {
+            "anyOf": [
+              { "required": ["template"] },
+              { "required": ["location"] },
+              { "required": ["steps"] }
             ]
           }
         }
@@ -4222,7 +4241,7 @@
     },
     "ConsumesMcp": {
       "type": "object",
-      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.tool`).\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract.\n**Execution model** \u2014 Stateless Streamable HTTP, MCP `2026-07-28`: one `tools/call` JSON-RPC POST per invocation, no `initialize` handshake and no session. The client calls `server/discover` once, on the first call (at start-up with `discovery: verify`), so the upstream must implement it and list `2026-07-28`. That probe belongs to no call: it carries the credential only when the bindings alone render it, so an upstream that requires on every request a credential rendered from a call's parameters fails discovery, and the call with it. A call that may run as a task also reads the tool's definition with `tools/list` first. Redirects are not followed, a message is capped at 10 MiB and a call at 30 s. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
+      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, resources and prompts, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.name`). A name is unique across `tools`, `resources` and `prompts`: a step's call reads a resource or gets a prompt as it calls a tool.\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract, and re-expose its resources and prompts (`McpResource.call`, `McpPrompt.call`).\n**Execution model** \u2014 Streamable HTTP, in the revision `protocolVersion` names. With MCP `2026-07-28` (stateless): one JSON-RPC POST per invocation, no `initialize` handshake and no session. The client calls `server/discover` once, on the first call (at start-up with `discovery: verify`), so the upstream must implement it and list `2026-07-28`; with `protocolVersion: auto` (default), an upstream that does not falls back to the legacy revisions (`2025-11-25` and earlier), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance. That probe belongs to no call: it carries the credential only when the bindings alone render it, so an upstream that requires on every request a credential rendered from a call's parameters fails discovery, and the call with it. A call that may run as a task also reads the tool's definition with `tools/list` first. Redirects are not followed, a message is capped at 10 MiB and a call at 30 s. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -4238,7 +4257,7 @@
         },
         "endpoint": {
           "type": "string",
-          "description": "Streamable HTTP endpoint of the upstream MCP server. No path composition is applied. Example: `https://billing.example.com/mcp`. Placeholders (`https://{{HOST}}/mcp`, or a whole value such as `{{MCP_URL}}`) are resolved once at load time from `binds`, never from call parameters; an unbound placeholder, or a resolved value that is not `https://` outside localhost, fails the capability at startup.",
+          "description": "Streamable HTTP endpoint of the upstream MCP server. May be left out when `discovery.card` names a server card, whose first `streamable-http` remote gives it. No path composition is applied. Example: `https://billing.example.com/mcp`. Placeholders (`https://{{HOST}}/mcp`, or a whole value such as `{{MCP_URL}}`) are resolved once at load time from `binds`, never from call parameters; an unbound placeholder, or a resolved value that is not `https://` outside localhost, fails the capability at startup.",
           "pattern": "^(https?://[^/]+(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$"
         },
         "authentication": {
@@ -4246,17 +4265,47 @@
           "description": "Credential sent to the upstream MCP server with each call. `server/discover` and the `tools/list` of discovery belong to no call: they carry it only when the bindings alone render it, never from a call's parameters. The exposed-side caller token is never forwarded. With `oauth2`, `tokenEndpoint` may be left out (it is then found through the server's Protected Resource Metadata), and `resource` is sent in every token request."
         },
         "discovery": {
-          "type": [
-            "string",
-            "boolean"
-          ],
-          "enum": [
-            "verify",
-            "off",
-            false
+          "oneOf": [
+            {
+              "type": [
+                "string",
+                "boolean"
+              ],
+              "enum": [
+                "verify",
+                "off",
+                false
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": [
+                    "string",
+                    "boolean"
+                  ],
+                  "enum": [
+                    "verify",
+                    "off",
+                    false
+                  ],
+                  "default": "verify"
+                },
+                "card": {
+                  "type": "string",
+                  "description": "URL of the upstream's MCP Server Card. `https://` unless it targets localhost; a placeholder is resolved from `binds` at load time. When `endpoint` is left out, the card's first `streamable-http` remote gives it; with `authentication` declared, that remote must be of the card's own origin.",
+                  "pattern": "^(https?://[^/]+(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$"
+                }
+              },
+              "required": [
+                "card"
+              ],
+              "additionalProperties": false
+            }
           ],
           "default": "verify",
-          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing; cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`."
+          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing, list the upstream resources (and resource templates, for a declared `uri` that is a template) and prompts and fail if a declared one is missing or a prompt does not declare a required upstream argument (a legacy upstream is checked for its tools only); cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream; a `card` is still read when the capability loads), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`. An object gives the mode as `mode` and names the upstream's MCP Server Card (SEP-2127) as `card`: `discovery: { card: https://billing.example.com/mcp/server-card }`. The card is read when the capability loads: its first `streamable-http` remote gives `endpoint` when it is left out, and its `supportedProtocolVersions` the revision `protocolVersion: auto` speaks. A card gives no credential: a remote that asks for one needs `authentication`."
         },
         "tools": {
           "type": "object",
@@ -4268,13 +4317,188 @@
           },
           "minProperties": 1,
           "description": "Callable upstream tools, keyed by the upstream tool name."
+        },
+        "resources": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_.]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedMcpResource"
+          },
+          "minProperties": 1,
+          "description": "Readable upstream resources, keyed by a local name, each with the upstream `uri` (or URI template) it reads. A step's call reads one with `what: namespace.name`, and an `McpResource` re-exposes one with `call: namespace.name` under a URI of its own."
+        },
+        "prompts": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_.]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedMcpPrompt"
+          },
+          "minProperties": 1,
+          "description": "Upstream prompts, keyed by the upstream prompt name. A step's call gets one with `what: namespace.name`, and an `McpPrompt` re-exposes one with `call: namespace.name`."
+        },
+        "protocolVersion": {
+          "type": "string",
+          "enum": [
+            "modern",
+            "legacy",
+            "auto"
+          ],
+          "default": "auto",
+          "description": "MCP revision spoken with the upstream. `modern`: `2026-07-28` only, stateless. `legacy`: `2025-11-25`, with no `server/discover` probe (reach an earlier revision with `auto`), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance (another replica opens its own). `auto` (default): whichever the server speaks, `2024-11-05` to `2026-07-28`, found with a `server/discover` probe and remembered for the endpoint until the process ends. A legacy upstream serves tools, resources and prompts only: it runs no upstream task (a call waits for the tool's result), an upstream question (`mayElicit`) fails the call, and its progress is not passed on. Legacy calls of one adapter are sent one at a time, each with its own credential and trace context."
+        },
+        "logging": {
+          "$ref": "#/$defs/ConsumedMcpLogging"
         }
       },
       "required": [
         "namespace",
-        "type",
-        "endpoint",
-        "tools"
+        "type"
+      ],
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "tools"
+              ]
+            },
+            {
+              "required": [
+                "resources"
+              ]
+            },
+            {
+              "required": [
+                "prompts"
+              ]
+            }
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "endpoint"
+              ]
+            },
+            {
+              "required": [
+                "discovery"
+              ],
+              "properties": {
+                "discovery": {
+                  "type": "object"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedMcpResource": {
+      "type": "object",
+      "description": "One consumed MCP resource. The response document of a read is its single content, parsed as JSON when its `mimeType` is JSON (`application/json` or `+json`), else the `contents` array. An upstream that answers that the resource does not exist gives the `not-found` outcome, so `successCriteria` and `onlyIf` handle it as an HTTP 404.",
+      "properties": {
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "description": "URI of the upstream resource, or a URI template (`invoice://{id}`) whose `{variable}`s are the inputs of a read, taken from the calling step's `with` or the exposed resource's URI variables. A value is percent-decoded once, then percent-encoded as a simple expansion does; a value that is or holds a dot segment (`.` or `..`) is refused. With `discovery: verify`, a fixed URI must be listed by `resources/list` and a template by `resources/templates/list`."
+        },
+        "description": {
+          "type": "string",
+          "description": "Local description of the resource. Never copied from the upstream."
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Media type the capability expects. Informative: the content keeps the upstream's `mimeType`."
+        },
+        "outputParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOutputParameter"
+          },
+          "description": "Values extracted from the response document with JsonPath, as for a consumed tool."
+        }
+      },
+      "required": [
+        "uri",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedMcpPrompt": {
+      "type": "object",
+      "description": "One consumed MCP prompt. The response document of a get is its `messages` array, as the upstream sent it.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "Local description of the prompt. Never copied from the upstream."
+        },
+        "arguments": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedMcpPromptArgument"
+          },
+          "description": "Upstream prompt arguments, keyed by argument name: only these are sent, as strings. Values come from the calling step's `with`, or the caller's arguments of an `McpPrompt` that `call`s this prompt. With `discovery: verify`, every argument the upstream requires must be declared."
+        },
+        "outputParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOutputParameter"
+          },
+          "description": "Values extracted from the response document (the `messages` array) with JsonPath."
+        }
+      },
+      "required": [
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedMcpPromptArgument": {
+      "type": "object",
+      "description": "One argument of a consumed MCP prompt.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "Local description of the argument, advertised by an `McpPrompt` that re-exposes the prompt without arguments of its own."
+        },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether a get without this argument fails before it is sent. Defaults to true, as for an exposed prompt's argument: declare `required: false` for an argument the upstream leaves optional."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConsumedMcpLogging": {
+      "type": "object",
+      "description": "Log messages of the upstream (`notifications/message`). Declared only for now: the relay of the messages comes with a later release.",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "notice",
+            "warning",
+            "error",
+            "critical",
+            "alert",
+            "emergency"
+          ],
+          "description": "The lowest level of the upstream's messages to ask for and pass on."
+        }
+      },
+      "required": [
+        "level"
       ],
       "additionalProperties": false
     },

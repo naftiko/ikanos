@@ -1,6 +1,7 @@
 # Polychro fixture — consumed MCP rules MUST FIRE:
-#   - ikanos-mcp-consumes-endpoint-https, three times:
-#       plain HTTP to a remote host, and two userinfo bypasses whose real host is evil.com
+#   - ikanos-mcp-consumes-endpoint-https, four times:
+#       plain HTTP to a remote host, two userinfo bypasses whose real host is evil.com, and a
+#       server card read over plain HTTP from a remote host
 #   - ikanos-mcp-consumed-tool-hints (tool without hints)
 ikanos: "1.0.0-beta12"
 info:
@@ -31,6 +32,16 @@ capability:
         get-invoice:
           description: Retrieve one invoice
           hints: { readOnly: true }
+    - type: mcp
+      namespace: card-plain
+      description: "Server card over plain HTTP, which gives the endpoint."
+      discovery:
+        mode: verify
+        card: http://example.com/.well-known/mcp/server-card.json
+      resources:
+        invoice:
+          uri: invoices://{id}
+          description: One invoice
   exposes:
     - type: mcp
       namespace: billing-mcp
