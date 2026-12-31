@@ -25,7 +25,8 @@
  *                       `sealingKey`, so each replica would draw its own key and
  *                       could not open the state another replica sealed;
  *   - "local-sealing-key": the `local` mode declares no `sealingKey` while a
- *                       consumed MCP adapter, an `oauth2` authentication or an
+ *                       consumed MCP adapter or an `oauth2` authentication
+ *                       (except with `propagation: exchange`) or an
  *                       exposed MCP tool or resource with `cache` keeps state
  *                       in the store, which a random key would
  *                       leave unreadable after a restart;
