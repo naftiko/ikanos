@@ -469,7 +469,7 @@ class RestletUpstreamTransportTest {
     }
 
     /**
-     * Under a durability mode, the definitions are kept in the store (#1506): another replica, or
+     * Under durability {@code local} or {@code distributed}, the definitions are kept in the store (#1506): another replica, or
      * the next start, reads them there instead of listing the tools again.
      */
     @Test
@@ -493,12 +493,55 @@ class RestletUpstreamTransportTest {
                             "billing", key, "pod-b"));
 
             taskCall(podA);
+            // The listing is written off the call path (#1512), as one entry
+            awaitStored(stores, "billing", UpstreamMethods.LISTING_KEY);
             taskCall(podB);
 
             assertEquals(1, listings(), seen.toString());
             assertTrue(podB.methods().keeps("get-invoice"));
         } finally {
             other.stop();
+        }
+    }
+
+    /** Waits, up to 5 s, until the store holds the entry {@code key} of {@code namespace}. */
+    @org.junit.jupiter.api.Test
+    void upstreamStateShouldBeBoundToTheEndpoint() throws Exception {
+        // Moved to another upstream under the same namespace: none of the old one's state applies
+        String first = new McpClientAdapter(null, spec(18081)).upstreamNamespace();
+        String second = new McpClientAdapter(null, spec(18082)).upstreamNamespace();
+
+        assertTrue(first.startsWith("billing/upstream/"), first);
+        assertFalse(first.equals(second));
+        assertEquals(first, new McpClientAdapter(null, spec(18081)).upstreamNamespace());
+        // A query, or a host java.net.URI cannot parse (an underscore), tells them apart too
+        assertFalse(upstream("http://localhost:18081/mcp?tenant=a")
+                .equals(upstream("http://localhost:18081/mcp?tenant=b")));
+        assertFalse(upstream("http://svc_a:8080/mcp").equals(upstream("http://svc_b:9090/mcp")));
+        // Another credential at the same endpoint: a rotated one, or another capability's
+        assertFalse(new McpClientAdapter(null, spec(18081, "token-a")).upstreamNamespace()
+                .equals(new McpClientAdapter(null, spec(18081, "token-b")).upstreamNamespace()));
+        // A credential read from a bind namespace: its value counts, not only its name
+        McpClientSpec vault = spec(18081, "{{vault.TOKEN}}");
+        assertFalse(McpClientAdapter.credentialOf(vault, java.util.Map.of("vault",
+                java.util.Map.of("TOKEN", "a"))).equals(McpClientAdapter.credentialOf(vault,
+                        java.util.Map.of("vault", java.util.Map.of("TOKEN", "b")))));
+    }
+
+    private static String upstream(String endpoint) throws Exception {
+        McpClientSpec spec = spec(18081);
+        spec.setEndpoint(endpoint);
+        return new McpClientAdapter(null, spec).upstreamNamespace();
+    }
+
+    static void awaitStored(io.ikanos.durable.store.Stores stores, String namespace, String key)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (stores.clients().get(namespace, key).isEmpty()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("no entry " + key + " stored");
+            }
+            Thread.sleep(10);
         }
     }
 

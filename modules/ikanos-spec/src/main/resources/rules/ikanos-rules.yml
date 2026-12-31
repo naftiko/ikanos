@@ -729,7 +729,9 @@ rules:
     description: >
       Under the `local` durability mode, a consumed MCP adapter or an `oauth2`
       authentication keeps its state (tokens, rotated refresh tokens, upstream
-      tool definitions) in the store, sealed with `durability.sealingKey`.
+      listings, reads and sessions) in the store, sealed with
+      `durability.sealingKey`, and so does an exposed MCP tool or resource that
+      declares `cache` (its answers).
       Without one, the engine draws a random key at each start and cannot open
       that state after a restart. Declare a key referenced from
       `capability.binds`.

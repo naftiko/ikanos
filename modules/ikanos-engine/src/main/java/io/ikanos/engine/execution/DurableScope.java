@@ -13,10 +13,7 @@
  */
 package io.ikanos.engine.execution;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
+import io.ikanos.engine.util.Digests;
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.function.BooleanSupplier;
@@ -273,18 +270,10 @@ public final class DurableScope {
         if (id.length() <= MAX_ID_LENGTH) {
             return new ExecutionId(id);
         }
-        String digest = sha256(id);
+        String digest = Digests.sha256Hex(id);
         String prefix = root.value() + "/~";
         return new ExecutionId(prefix.length() + digest.length() <= MAX_ID_LENGTH
                 ? prefix + digest : "~" + digest);
     }
 
-    private static String sha256(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is required of every Java platform", e);
-        }
-    }
 }

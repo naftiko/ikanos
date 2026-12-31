@@ -394,6 +394,45 @@ class McpClientResourcesPromptsIntegrationTest {
         assertEquals(1, erpCalls.get(), "the second read is answered from what was kept");
     }
 
+    /**
+     * Under {@code local}, the public read is kept in the H2 store, so the next start answers
+     * from it instead of reading the upstream again.
+     */
+    @Test
+    void readShouldBeAnsweredFromTheStoreAfterARestart(@org.junit.jupiter.api.io.TempDir
+            java.nio.file.Path store) throws Exception {
+        String yaml = consumerYaml("off") + """
+                    - type: control
+                      address: localhost
+                      port: 0
+                      durability:
+                        mode: local
+                        store:
+                          path: "%s"
+                        sealingKey: "%s"
+                """.formatted(store.resolve("durable").toString().replace('\\', '/'),
+                java.util.Base64.getEncoder().encodeToString(new byte[16]));
+        startConsumer(yaml);
+        read("mine://INV-8");
+        // Written off the call path: wait until the store has it before the restart
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        String upstream = ((McpClientAdapter) consumer.getClientAdapters().get(0))
+                .upstreamNamespace();
+        while (consumer.getDurability().clients()
+                .get(upstream, McpClientAdapter.readKey(io.ikanos.engine.execution.ClientState
+                        .of(consumer, upstream), "invoices://INV-8")).isEmpty()) {
+            assertTrue(System.nanoTime() < deadline, "the read is never stored");
+            Thread.sleep(10);
+        }
+        consumer.stop();
+
+        startConsumer(yaml);
+        JsonNode again = read("mine://INV-8");
+
+        assertTrue(again.has("result"), again.toString());
+        assertEquals(1, erpCalls.get(), "the read after the restart is answered from the store");
+    }
+
     @Test
     void readShouldBeNotFoundWhenTheUpstreamHasNoSuchResource() throws Exception {
         startConsumer(consumerYaml("off", GHOST, "")

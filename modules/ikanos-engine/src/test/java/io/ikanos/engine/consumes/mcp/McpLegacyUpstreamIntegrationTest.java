@@ -67,6 +67,13 @@ class McpLegacyUpstreamIntegrationTest {
     /** Each {@code tools/call}: its {@code invoice-id} and its {@code Authorization}. */
     private final List<String> callCredentials = new CopyOnWriteArrayList<>();
 
+    /** The sessions the server says expired: a request that carries one gets 404. */
+    private static final java.util.Set<String> EXPIRED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Whether the server refuses an {@code initialize} that carries a session, with 400. */
+    private static volatile boolean refuseInitializeOnSession;
+
     /** The revision the server answers {@code initialize} with. */
     private static volatile String revision = "2025-11-25";
 
@@ -90,9 +97,18 @@ class McpLegacyUpstreamIntegrationTest {
                     }
                     JsonNode rpc = JSON.readTree(request.getEntity().getText());
                     String method = rpc.path("method").asString();
-                    seen.add(method + " "
-                            + request.getHeaders().getFirstValue("Mcp-Session-Id", true) + " "
+                    String session = request.getHeaders().getFirstValue("Mcp-Session-Id", true);
+                    seen.add(method + " " + session + " "
                             + request.getHeaders().getFirstValue("Authorization", true));
+                    if (session != null && EXPIRED.contains(session)) {
+                        response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+                        return;
+                    }
+                    if (session != null && refuseInitializeOnSession
+                            && "initialize".equals(method)) {
+                        response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                        return;
+                    }
                     if ("tools/call".equals(method)) {
                         callCredentials.add(rpc.path("params").path("arguments")
                                 .path("invoice-id").asString() + " "
@@ -153,6 +169,8 @@ class McpLegacyUpstreamIntegrationTest {
     @AfterEach
     void stopUpstream() throws Exception {
         revision = "2025-11-25";
+        EXPIRED.clear();
+        refuseInitializeOnSession = false;
         if (adapter != null) {
             adapter.stop();
         }
@@ -164,6 +182,12 @@ class McpLegacyUpstreamIntegrationTest {
     }
 
     private McpClientAdapter start(String protocolVersion, String token) throws Exception {
+        return start(protocolVersion, token, null);
+    }
+
+    /** Starts the adapter, keeping its state in {@code state} first when not {@code null}. */
+    private McpClientAdapter start(String protocolVersion, String token,
+            io.ikanos.engine.execution.ClientState state) throws Exception {
         adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
                 type: mcp
                 namespace: old
@@ -190,8 +214,103 @@ class McpLegacyUpstreamIntegrationTest {
                     arguments:
                       name: { description: Who, required: true }
                 """.formatted(port, protocolVersion, token), ClientSpec.class));
+        if (state != null) {
+            adapter.keepIn(state);
+        }
         adapter.start();
         return adapter;
+    }
+
+    /** A client state store of the adapter {@code old}, in memory, sealed. */
+    private static io.ikanos.engine.execution.ClientState memoryState() {
+        return io.ikanos.engine.execution.ClientState.over(
+                MemoryStoreProvider.openStores(Clock.systemUTC()).clients(), "old",
+                io.ikanos.engine.exposes.mcp.McpRequestState.randomKey(), "pod-a");
+    }
+
+    /** The legacy session id kept in {@code state}, or {@code null}. */
+    private static String keptSession(io.ikanos.engine.execution.ClientState state) {
+        return state.readFresh(RestletUpstreamTransport.SESSION_KEY)
+                .map(entry -> entry.value().path("id").asString(null)).orElse(null);
+    }
+
+    private static void keepSession(io.ikanos.engine.execution.ClientState state, String id) {
+        state.write(RestletUpstreamTransport.SESSION_KEY,
+                JSON.createObjectNode().put("id", id), java.time.Duration.ofHours(1));
+    }
+
+    @Test
+    void startShouldKeepTheSessionTheUpstreamOpenedInTheStore() throws Exception {
+        io.ikanos.engine.execution.ClientState state = memoryState();
+
+        start("legacy", "old-token", state);
+
+        assertEquals(SESSION, keptSession(state));
+    }
+
+    @Test
+    void startShouldOfferTheSessionKeptInTheStore() throws Exception {
+        io.ikanos.engine.execution.ClientState state = memoryState();
+        keepSession(state, "kept-7");
+
+        start("legacy", "old-token", state);
+        adapter.prepare("get-invoice", Map.of("invoice-id", "1")).invoke();
+
+        assertEquals(List.of("initialize kept-7 Bearer old-token"), requests("initialize"));
+        assertEquals(List.of("tools/call kept-7 Bearer old-token"), requests("tools/call"));
+        assertEquals("kept-7", keptSession(state));
+    }
+
+    @Test
+    void startShouldOpenANewSessionWhenTheUpstreamRefusesTheKeptOne() throws Exception {
+        io.ikanos.engine.execution.ClientState state = memoryState();
+        keepSession(state, "kept-7");
+        refuseInitializeOnSession = true;
+
+        start("legacy", "old-token", state);
+
+        assertEquals(List.of("initialize kept-7 Bearer old-token",
+                "initialize null Bearer old-token"), requests("initialize"));
+        assertEquals(SESSION, keptSession(state));
+    }
+
+    @Test
+    void callShouldBeSentOnANewSessionWhenTheKeptOneExpired() throws Exception {
+        io.ikanos.engine.execution.ClientState state = memoryState();
+        keepSession(state, "kept-7");
+        start("legacy", "old-token", state);
+        EXPIRED.add("kept-7");
+
+        ConsumedResult result = adapter.prepare("get-invoice", Map.of("invoice-id", "1"))
+                .invoke();
+
+        assertEquals(42, result.document().path("total").asInt());
+        assertEquals(List.of("tools/call kept-7 Bearer old-token",
+                "tools/call " + SESSION + " Bearer old-token"), requests("tools/call"));
+        assertEquals(SESSION, keptSession(state));
+    }
+
+    @Test
+    void stopShouldDropTheSessionItOpenedFromTheStore() throws Exception {
+        io.ikanos.engine.execution.ClientState state = memoryState();
+        start("legacy", "old-token", state);
+
+        adapter.stop();
+        adapter = null;
+
+        assertEquals(null, keptSession(state));
+    }
+
+    @Test
+    void stopShouldKeepTheSessionItWasOfferedInTheStore() throws Exception {
+        io.ikanos.engine.execution.ClientState state = memoryState();
+        keepSession(state, "kept-7");
+        start("legacy", "old-token", state);
+
+        adapter.stop();
+        adapter = null;
+
+        assertEquals("kept-7", keptSession(state));
     }
 
     private RestletUpstreamTransport transport() {

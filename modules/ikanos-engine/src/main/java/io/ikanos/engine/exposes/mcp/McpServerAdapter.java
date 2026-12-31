@@ -133,6 +133,8 @@ public class McpServerAdapter extends ServerAdapter {
     private final McpTaskService taskService;
     private final McpRequestState requestState;
     private final McpFileDownloads fileDownloads;
+    /** The answers of the tools and resources that declare {@code cache}, or {@code null}. */
+    private final McpResponseCache responseCache;
 
     /** Out-of-band uploads through presigned URLs, or {@code null} when no tool takes them. */
     private final McpFileUploads fileUploads;
@@ -162,6 +164,7 @@ public class McpServerAdapter extends ServerAdapter {
 
         // Files extension (experimental): only when the exposes block declares files
         this.fileDownloads = McpFileDownloads.of(serverSpec, Clock.systemUTC());
+        this.responseCache = McpResponseCache.of(capability, serverSpec);
         this.maxInlineBytes = serverSpec.getFiles() != null
                 ? BinarySize.parse(serverSpec.getFiles().uploadsOrDefault()
                         .maxInlineBytesOrDefault())
@@ -241,6 +244,9 @@ public class McpServerAdapter extends ServerAdapter {
                 tool -> fileUploads != null && fileUploads.takesHostedUploads(tool.getName()));
         if (guestWarning != null) {
             LOGGER.log(Level.WARNING, guestWarning);
+        }
+        if (responseCache != null) {
+            warnAboutCaches(serverSpec);
         }
 
         // A prompt's step values must not share a name with what its caller sends (#1307)
@@ -796,6 +802,80 @@ public class McpServerAdapter extends ServerAdapter {
     public AuthorizationSpec promptRequirementFor(String name) {
         return AccessControl.effectiveForPrompt(getMcpServerSpec(),
                 promptHandler != null ? promptHandler.find(name) : null);
+    }
+
+    /**
+     * Warns, once at load, about a {@code cache} that will skip a write (a tool whose resolved
+     * hints are neither {@code readOnly} nor {@code idempotent}: a second call within the ttl
+     * does not run it) or that never applies (an entry that may ask its caller, a tool that takes
+     * a file or declares {@code download}).
+     */
+    private void warnAboutCaches(McpServerSpec serverSpec) {
+        for (McpServerToolSpec tool : serverSpec.getTools().values()) {
+            if (tool.getCache() == null) {
+                continue;
+            }
+            String name = tool.getName();
+            if (mayElicit(name) || !elicitationModes(name).isEmpty() || takesFiles(name)
+                    || declaresDownload(name)) {
+                LOGGER.log(Level.WARNING, () -> "MCP adapter '" + serverSpec.getNamespace()
+                        + "': tool '" + name + "' declares cache, but is never cached: it may"
+                        + " ask its caller, takes a file or declares download");
+                continue;
+            }
+            McpToolHintsSpec hints = serverSpec.resolveToolHints(tool);
+            if (hints == null || !(Boolean.TRUE.equals(hints.getReadOnly())
+                    || Boolean.TRUE.equals(hints.getIdempotent()))) {
+                LOGGER.log(Level.WARNING, () -> "MCP adapter '" + serverSpec.getNamespace()
+                        + "': tool '" + name + "' declares cache but is neither readOnly nor"
+                        + " idempotent: a repeated call within cache.ttl is answered without"
+                        + " running it");
+            }
+        }
+        for (Map.Entry<String, McpServerResourceSpec> resource : serverSpec.getResources()
+                .entrySet()) {
+            String uri = resource.getValue().getUri();
+            if (resource.getValue().getCache() != null && uri != null
+                    && (servesSkill(uri) || resourceMayElicit(uri)
+                            || !resourceElicitationModes(uri).isEmpty())) {
+                LOGGER.log(Level.WARNING, () -> "MCP adapter '" + serverSpec.getNamespace()
+                        + "': resource '" + resource.getKey() + "' declares cache, but is never"
+                        + " cached: it serves a skill or may ask its caller");
+            }
+        }
+    }
+
+    /** Whether the tool {@code toolName} declares {@code download} (files extension). */
+    public boolean declaresDownload(String toolName) {
+        McpServerToolSpec tool = toolName == null ? null
+                : getMcpServerSpec().getTools().get(toolName);
+        return tool != null && tool.getDownload() != null;
+    }
+
+    /** @return the response cache of the adapter, or {@code null} when nothing declares one */
+    public McpResponseCache getResponseCache() {
+        return responseCache;
+    }
+
+    /**
+     * How long the answers of the tool {@code toolName} are kept ({@code cache.ttl}), or
+     * {@code null} when it declares no {@code cache}, or there is no such tool.
+     */
+    public java.time.Duration toolCacheTtl(String toolName) {
+        McpServerToolSpec tool = toolName == null ? null
+                : getMcpServerSpec().getTools().get(toolName);
+        return tool == null ? null
+                : McpResponseCache.ttlOf(tool.getCache(), "tool '" + toolName + "'");
+    }
+
+    /**
+     * How long the reads of the resource {@code uri} names are kept ({@code cache.ttl}), or
+     * {@code null} when it declares no {@code cache}, or no resource serves {@code uri}.
+     */
+    public java.time.Duration resourceCacheTtl(String uri) {
+        McpServerResourceSpec resource = resourceHandler.find(uri);
+        return resource == null ? null
+                : McpResponseCache.ttlOf(resource.getCache(), "resource '" + uri + "'");
     }
 
     public ResourceHandler getResourceHandler() {
