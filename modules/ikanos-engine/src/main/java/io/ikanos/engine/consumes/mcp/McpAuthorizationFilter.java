@@ -13,27 +13,20 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
-import java.util.List;
-import java.util.Map;
-import java.util.logging.Level;
-import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
-import org.restlet.data.Status;
 import io.ikanos.engine.consumes.oauth2.BearerChallenge;
 import io.ikanos.engine.consumes.oauth2.OAuth2RetryFilter;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 
 /**
  * The client-side filter in front of the connector of a consumed {@code oauth2} MCP adapter
- * (#1218, #1220). It renews a refused token and sends the request once more
- * ({@link OAuth2RetryFilter}), and turns a {@code 403} with {@code error="insufficient_scope"}
- * (RFC 6750 §3.1) into an {@link InsufficientScopeException}.
- *
- * <p>That refusal is not retried: the token is valid, and a new one of the same client carries the
- * same scopes. A client-credentials client may step up or abort; this one aborts, naming the scopes
- * the server asked for, so an operator can grant them or declare them in {@code scopes}.</p>
+ * (#1218, #1220). It gets another token and sends the request once more when the server refuses
+ * the one sent, or asks for more scopes ({@link OAuth2RetryFilter}). When the server still answers
+ * {@code 403} with {@code error="insufficient_scope"} (RFC 6750 §3.1), it throws an
+ * {@link InsufficientScopeException} that names the scopes, so the call says so rather than report
+ * an upstream failure.
  *
  * <p>Both behaviours sit here, not in the transport, so they survive a change of what sends the
  * request: the filter only needs a Restlet that handles a request and fills a response.</p>
@@ -59,20 +52,14 @@ final class McpAuthorizationFilter extends Restlet {
     }
 
     private void refuseInsufficientScope(Response response) {
-        if (!Status.CLIENT_ERROR_FORBIDDEN.equals(response.getStatus())) {
-            return;
-        }
-        Map<String, String> challenge = BearerChallenge.parameters(response);
-        if (!"insufficient_scope".equals(challenge.get("error"))) {
+        if (!BearerChallenge.isInsufficientScope(response)) {
             return;
         }
         if (response.getEntity() != null) {
             response.getEntity().release();
         }
-        List<String> asked = BearerChallenge.scopes(challenge.get("scope"));
-        Context.getCurrentLogger().log(Level.WARNING, "consumes '" + tokens.getNamespace()
-                + "': the MCP server refused the access token with insufficient_scope; it asks"
-                + " for scopes " + asked + ", the adapter requests " + tokens.requestedScopes());
-        throw new InsufficientScopeException(tokens.getNamespace(), asked);
+        // Logged with what the operator can do by OAuth2Retry
+        throw new InsufficientScopeException(tokens.getNamespace(), BearerChallenge.scopes(
+                BearerChallenge.parameters(response).get("scope")));
     }
 }

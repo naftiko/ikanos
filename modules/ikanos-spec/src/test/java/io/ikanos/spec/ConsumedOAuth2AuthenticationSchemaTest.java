@@ -215,6 +215,61 @@ class ConsumedOAuth2AuthenticationSchemaTest {
     }
 
     @Test
+    void schemaShouldAcceptScopeTokensOnAConsumedMcpTool() throws Exception {
+        String capability = mcp(MCP_DISCOVERED);
+        assertValid(withToolScopes(capability, "[crm.read, 'https://crm.example/write', '~[]!']"));
+        for (String scopes : List.of("[]", "[a, a]", "['two scopes']", "['a\"b']", "['a\\b']",
+                "crm.read")) {
+            assertInvalid(withToolScopes(capability, scopes));
+        }
+    }
+
+    /** The first tool description is the consumed tool's. */
+    private static String withToolScopes(String capability, String scopes) {
+        return capability.replaceFirst("(?m)^( *)description: Retrieve one account$",
+                "$1description: Retrieve one account\n$1scopes: "
+                        + java.util.regex.Matcher.quoteReplacement(scopes));
+    }
+
+    /** Enterprise-managed authorization (#1611): another client at another server. */
+    private static final String JWT_BEARER = """
+            type: oauth2
+            grant: jwtBearer
+            lazy: true
+            issuer: "https://auth.crm.example"
+            clientId: "ikanos"
+            clientSecret: "{{secrets.CRM_CLIENT_SECRET}}"
+            login: "{{secrets.ACME_LOGIN}}"
+            identityProvider:
+              issuer: "https://acme.idp.example"
+              clientId: "ikanos-at-acme"
+              clientSecret: "{{secrets.ACME_CLIENT_SECRET}}"
+              scopes: [ offline_access ]
+            """;
+
+    @Test
+    void schemaShouldAcceptAnIdentityProviderAndReadIt() throws Exception {
+        assertValid(mcp(JWT_BEARER));
+        assertInvalid(mcp(JWT_BEARER.replace("  clientId: \"ikanos-at-acme\"\n", "")));
+        assertInvalid(mcp(JWT_BEARER.replace("  scopes:", "  tokenEndpoint: \"https://a.b/t\"\n"
+                + "  scopes:")));
+        assertInvalid(mcp(JWT_BEARER.replace("{{secrets.ACME_CLIENT_SECRET}}", "s3cr3t")));
+
+        ConsumedOAuth2AuthenticationSpec auth = (ConsumedOAuth2AuthenticationSpec) IkanosMappers
+                .yaml().readValue(mcp(JWT_BEARER), io.ikanos.spec.IkanosSpec.class).getCapability()
+                .getConsumes().stream()
+                .map(io.ikanos.spec.consumes.mcp.McpClientSpec.class::cast).findFirst()
+                .orElseThrow().getAuthentication();
+        assertTrue(auth.exchangesIdentity() && auth.waitsForChallenge() && !auth.usesLogin());
+        ConsumedOAuth2AuthenticationSpec signIn = auth.signInSpec();
+        assertEquals("https://acme.idp.example", signIn.getIssuer());
+        assertEquals("{{secrets.ACME_CLIENT_SECRET}}", signIn.getClientSecret());
+        assertEquals("{{secrets.ACME_LOGIN}}", signIn.getLogin());
+        assertEquals(List.of("openid", "offline_access"), signIn.getScopes());
+        assertFalse(auth.toString().contains("SECRET"));
+    }
+
+    @Test
     void schemaShouldAcceptOnlyServicePropagationForNow() throws Exception {
         assertValid(http(SECRET_POST + "propagation: service\n"));
         assertInvalid(http(SECRET_POST + "propagation: exchange\n"));
@@ -348,11 +403,14 @@ class ConsumedOAuth2AuthenticationSchemaTest {
     }
 
     @Test
-    void referenceExampleShouldValidateAgainstSchema() throws Exception {
-        String resource = "schemas/examples/capability-oauth2-login.yml";
-        try (InputStream in = ConsumedOAuth2AuthenticationSchemaTest.class.getClassLoader()
-                .getResourceAsStream(resource)) {
-            assertValid(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+    void referenceExamplesShouldValidateAgainstSchema() throws Exception {
+        for (String resource : List.of("schemas/examples/capability-oauth2-login.yml",
+                "schemas/examples/capability-enterprise-authorization.yml")) {
+            try (InputStream in = ConsumedOAuth2AuthenticationSchemaTest.class.getClassLoader()
+                    .getResourceAsStream(resource)) {
+                assertValid(new String(in.readAllBytes(),
+                        java.nio.charset.StandardCharsets.UTF_8));
+            }
         }
     }
 

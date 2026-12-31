@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.mcp;
 
 import java.lang.ref.WeakReference;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -26,12 +27,14 @@ import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.CallerKey;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import io.modelcontextprotocol.modern.client.McpAsyncClient;
@@ -109,6 +112,10 @@ public final class RestletUpstreamTransport {
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final java.util.logging.Logger LOGGER =
             java.util.logging.Logger.getLogger(RestletUpstreamTransport.class.getName());
+
+    /** The MCP Enterprise-Managed Authorization extension ({@code grant: jwtBearer}, #1611). */
+    static final String ENTERPRISE_EXTENSION =
+            "io.modelcontextprotocol/enterprise-managed-authorization";
 
     /** The largest message either way: the engine's 10 MiB cap, as the default transport's. */
     static final int MAX_MESSAGE_BYTES =
@@ -790,8 +797,8 @@ public final class RestletUpstreamTransport {
 
     /**
      * What the Restlet client sends through: the adapter's connector, behind the client-side
-     * filter of an {@code oauth2} adapter (#1218, #1220), which renews a refused token and sends
-     * the request once more, and ends the call on {@code insufficient_scope}. Restlet's MCP client
+     * filter of an {@code oauth2} adapter (#1218, #1220, #1611), which gets another token when the
+     * upstream refuses the one sent, and sends the request once more. Restlet's MCP client
      * takes a {@code Client}, not a {@code Restlet}, so the filter sits in a {@code Client} with
      * no connector of its own; each Restlet client of the transport gets one, over the same
      * connector and token manager.
@@ -857,7 +864,8 @@ public final class RestletUpstreamTransport {
      * no setting for either: the client information ({@value #META_CLIENT_INFO}, {@code ikanos}
      * and the engine version) on every request, and, on a request that carries a credential
      * obtained with the {@code client_credentials} grant, the OAuth Client Credentials extension
-     * (#1294) in {@code _meta["io.modelcontextprotocol/clientCapabilities"]}. A request without a
+     * (#1294), or with {@code jwtBearer} the Enterprise-Managed Authorization one (#1611), in
+     * {@code _meta["io.modelcontextprotocol/clientCapabilities"]}. A request without a
      * JSON-RPC {@code _meta}, such as a token request or a legacy request, is left as it is.
      *
      * @param request the request about to be sent
@@ -875,9 +883,14 @@ public final class RestletUpstreamTransport {
                 meta.putObject(META_CLIENT_INFO).put("name", CLIENT_NAME)
                         .put("version", VersionHelper.getEngineVersion());
             }
-            if (withCredential && McpClientCredentialsExtension.declaredBy(authentication)) {
+            String extension = !withCredential ? null
+                    : McpClientCredentialsExtension.declaredBy(authentication)
+                            ? McpClientCredentialsExtension.EXTENSION_ID
+                            : authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                                    && oauth2.exchangesIdentity() ? ENTERPRISE_EXTENSION : null;
+            if (extension != null) {
                 meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
-                        .putObject(McpClientCredentialsExtension.EXTENSION_ID);
+                        .putObject(extension);
             }
             request.setEntity(new org.restlet.representation.StringRepresentation(
                     JSON.writeValueAsString(message), request.getEntity().getMediaType()));
@@ -933,6 +946,13 @@ public final class RestletUpstreamTransport {
         return "Upstream MCP server at " + endpoint + " speaks the legacy revision "
                 + negotiatedVersion() + ", which " + what + " (MCP " + McpProtocol.MODERN_VERSION
                 + " only)";
+    }
+
+    /** Has the token of an {@code oauth2} adapter carry the scopes a tool declares (#1611). */
+    void requireScopes(List<String> scopes) {
+        if (tokens != null) {
+            tokens.require(CallerKey.SERVICE, scopes);
+        }
     }
 
     /** {@link #call(String, String, ObjectNode, Map, boolean)} with the credential. */

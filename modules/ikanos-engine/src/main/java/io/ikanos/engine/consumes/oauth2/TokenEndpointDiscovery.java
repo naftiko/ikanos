@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.oauth2;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Finds the authorization server of a consumed adapter that declares no {@code tokenEndpoint}
@@ -30,6 +31,16 @@ public interface TokenEndpointDiscovery {
     Discovered discover();
 
     /**
+     * {@link #discover()} from the {@code Bearer} challenge the API already answered a call with,
+     * so it need not be asked for one.
+     *
+     * @param challenge its parameters, or empty when there was none
+     */
+    default Discovered discover(Map<String, String> challenge) {
+        return discover();
+    }
+
+    /**
      * What discovery found.
      *
      * @param issuer         the authorization server's issuer, checked against its metadata
@@ -42,9 +53,17 @@ public interface TokenEndpointDiscovery {
      *                       when the metadata leaves it out
      * @param resource       the {@code resource} the server's metadata names (RFC 9728) when it
      *                       is not the endpoint but its origin, or {@code null}
+     * @param published      the {@code resource} exactly as that metadata writes it, or
+     *                       {@code null}: what an identity provider must be given (#1611)
      */
     record Discovered(String issuer, String tokenEndpoint, List<String> scopes,
-            List<String> authMethods, List<String> signingAlgorithms, String resource) {
+            List<String> authMethods, List<String> signingAlgorithms, String resource,
+            String published) {
+
+        public Discovered(String issuer, String tokenEndpoint, List<String> scopes,
+                List<String> authMethods, List<String> signingAlgorithms, String resource) {
+            this(issuer, tokenEndpoint, scopes, authMethods, signingAlgorithms, resource, resource);
+        }
 
         public Discovered(String issuer, String tokenEndpoint, List<String> scopes,
                 List<String> authMethods, List<String> signingAlgorithms) {

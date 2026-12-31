@@ -109,13 +109,31 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
     @Override
     public Discovered discover() {
-        SignInTarget target = target(false);
+        return discover(Map.of());
+    }
+
+    @Override
+    public Discovered discover(Map<String, String> challenge) {
+        SignInTarget target = target(false, challenge.isEmpty() ? probe() : challenge);
         AuthorizationServer server = target.server();
         // The endpoint's canonical URI is what the adapter sends already
         String resource = McpClientAdapter.canonicalResource(target.resource())
                 .equals(McpClientAdapter.canonicalResource(endpoint)) ? null : target.resource();
         return new Discovered(server.issuer(), server.tokenEndpoint(), target.scopes(),
-                server.authMethods(), server.signingAlgorithms(), resource);
+                server.authMethods(), server.signingAlgorithms(), resource, target.resource());
+    }
+
+    /**
+     * The identity provider {@code issuer} (#1611), from its own metadata: the operator names it,
+     * so nothing an MCP server says is read. {@code http://} is followed only when the issuer is
+     * itself on the loopback interface.
+     *
+     * @param signIn whether a user is to sign in there, which needs an authorization endpoint
+     */
+    static AuthorizationServer identityProvider(Restlet client, String issuer, boolean signIn) {
+        McpAuthorizationDiscovery discovery =
+                new McpAuthorizationDiscovery(client, issuer, issuer, true);
+        return discovery.server(issuer, discovery.authorizationServerMetadata(issuer), signIn);
     }
 
     /**
@@ -124,11 +142,10 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
      * user sees where they sign in, and the login is then bound to it.
      */
     SignInTarget signInTarget() {
-        return target(true);
+        return target(true, probe());
     }
 
-    private SignInTarget target(boolean signIn) {
-        Map<String, String> challenge = probe();
+    private SignInTarget target(boolean signIn, Map<String, String> challenge) {
         JsonNode resourceMetadata = protectedResourceMetadata(challenge.get("resource_metadata"));
         if (signIn && resourceMetadata.path("resource").asString().contains("#")) {
             throw new DiscoveryException("the protected resource metadata of " + endpoint
@@ -136,8 +153,19 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
                     + " (RFC 8707)");
         }
         String issuer = authorizationServer(resourceMetadata, signIn);
-        JsonNode serverMetadata = authorizationServerMetadata(issuer);
+        AuthorizationServer server =
+                server(issuer, authorizationServerMetadata(issuer), signIn);
 
+        List<String> scopes = BearerChallenge.scopes(challenge.get("scope"));
+        if (scopes.isEmpty()) {
+            scopes = BearerChallenge.scopes(
+                    String.join(" ", strings(resourceMetadata.get("scopes_supported"))));
+        }
+        return new SignInTarget(server, resourceMetadata.path("resource").asString(), scopes);
+    }
+
+    /** What the metadata of {@code issuer} says, its endpoints checked. */
+    private AuthorizationServer server(String issuer, JsonNode serverMetadata, boolean signIn) {
         String tokenEndpoint = serverMetadata.path("token_endpoint").asString(null);
         if (tokenEndpoint == null || tokenEndpoint.isBlank()) {
             throw new DiscoveryException("the metadata of authorization server " + issuer
@@ -154,13 +182,7 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
                         + " has no authorization_endpoint: no user can sign in there");
             }
         }
-
-        List<String> scopes = BearerChallenge.scopes(challenge.get("scope"));
-        if (scopes.isEmpty()) {
-            scopes = BearerChallenge.scopes(
-                    String.join(" ", strings(resourceMetadata.get("scopes_supported"))));
-        }
-        return new SignInTarget(new AuthorizationServer(issuer, authorizationEndpoint,
+        return new AuthorizationServer(issuer, authorizationEndpoint,
                 tokenEndpoint, registrationEndpoint,
                 strings(serverMetadata.get("scopes_supported")),
                 strings(serverMetadata.get("token_endpoint_auth_methods_supported")),
@@ -168,8 +190,7 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
                 strings(serverMetadata.get("code_challenge_methods_supported")),
                 serverMetadata.path("client_id_metadata_document_supported").asBoolean(false),
                 serverMetadata.path("authorization_response_iss_parameter_supported")
-                        .asBoolean(false), true),
-                resourceMetadata.path("resource").asString(), scopes);
+                        .asBoolean(false), true);
     }
 
     private String optional(JsonNode serverMetadata, String name, String issuer) {

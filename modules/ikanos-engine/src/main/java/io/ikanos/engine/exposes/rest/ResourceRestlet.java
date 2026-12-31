@@ -1017,8 +1017,8 @@ public class ResourceRestlet extends Restlet {
                         setIdentityHeaders(clientRequest, forwardSpec, caller);
 
                         // Send the request to the target endpoint
-                        // With oauth2, a 401 renews the token and sends the request once
-                        // more, unless its body is streamed from the caller (#1218)
+                        // With oauth2, a 401 renews the token, a 403 for want of a scope steps
+                        // it up, and the request is sent once more, unless its body is streamed from the caller (#1218)
                         Response clientResponse = OAuth2Retry.handle(
                                 httpAdapter.getHttpClient(), clientRequest, firstResponse,
                                 httpAdapter.getTokenManager());

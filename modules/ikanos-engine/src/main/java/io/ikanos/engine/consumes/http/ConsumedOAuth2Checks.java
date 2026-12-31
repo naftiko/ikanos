@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import io.ikanos.engine.consumes.oauth2.BearerChallenge;
 import io.ikanos.engine.consumes.oauth2.ClientAssertionKeys;
 import io.ikanos.engine.consumes.oauth2.OAuth2Login;
 import io.ikanos.engine.util.Resolver;
@@ -31,6 +32,8 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
+import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.exposes.control.DurabilitySpec;
 
 /**
@@ -48,6 +51,9 @@ public final class ConsumedOAuth2Checks {
     /** Fields of an authorization code exchange, never taken from a parameter either. */
     static final Set<String> RESERVED_CODE_PARAMETERS =
             Set.of("code", "code_verifier", "redirect_uri");
+
+    /** The field of a JWT bearer token request, never taken from a parameter either. */
+    static final String RESERVED_JWT_BEARER_PARAMETER = "assertion";
 
     /** Authorization request parameters {@code ikanos auth login} sends itself, or never sends. */
     static final Set<String> RESERVED_AUTHORIZATION_PARAMETERS = Set.of("response_type",
@@ -80,10 +86,16 @@ public final class ConsumedOAuth2Checks {
                     + " tokens; a consumed adapter needs grant, tokenEndpoint and clientId";
         }
         boolean login = oauth2.usesLogin();
+        boolean identity = oauth2.exchangesIdentity();
         if (isBlank(oauth2.getGrant()) || (!login && isBlank(oauth2.getClientId()))) {
             return "an oauth2 credential needs a grant and a clientId";
         }
         String loginProblem = login ? unsupportedLogin(oauth2, mcp) : onlyForLogin(oauth2);
+        if (loginProblem == null) {
+            loginProblem = identity ? unsupportedIdentity(client, oauth2)
+                    : oauth2.getIdentityProvider() != null
+                            ? "identityProvider is only for the jwtBearer grant" : null;
+        }
         if (loginProblem != null) {
             return loginProblem;
         }
@@ -100,10 +112,10 @@ public final class ConsumedOAuth2Checks {
         if (!refresh && !isBlank(oauth2.getRefreshToken())) {
             return "a refreshToken is only for the refreshToken grant";
         }
-        if (!refresh && !login
+        if (!refresh && !login && !identity
                 && !ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(oauth2.getGrant())) {
             return "unknown oauth2 grant '" + oauth2.getGrant()
-                    + "': use clientCredentials, refreshToken or authorizationCode";
+                    + "': use clientCredentials, refreshToken, authorizationCode or jwtBearer";
         }
         String method = oauth2.effectiveClientAuthentication();
         if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)) {
@@ -115,9 +127,9 @@ public final class ConsumedOAuth2Checks {
                         + " RS384, ES256 or ES384";
             }
         } else if (ConsumedOAuth2AuthenticationSpec.NONE.equals(method)) {
-            if (!refresh && !login) {
-                return "clientAuthentication none is only for the refreshToken and"
-                        + " authorizationCode grants";
+            if (!refresh && !login && !identity) {
+                return "clientAuthentication none is only for the refreshToken,"
+                        + " authorizationCode and jwtBearer grants";
             }
             if (!isBlank(oauth2.getClientSecret()) || !isBlank(oauth2.getPrivateKey())) {
                 return "clientAuthentication none sends no clientSecret or privateKey";
@@ -151,6 +163,11 @@ public final class ConsumedOAuth2Checks {
         if (!mcp && oauth2.getResource() != null) {
             return "resource is for consumes type mcp; send it through tokenRequestParameters";
         }
+        if (oauth2.waitsForChallenge() && client instanceof ContractClientSpec
+                && !(client instanceof SmithyClientSpec)) {
+            return "lazy is for consumes type http, mcp and smithy, whose API answers 401 to a"
+                    + " call without a credential";
+        }
         if (oauth2.getPropagation() != null && !ConsumedOAuth2AuthenticationSpec
                 .PROPAGATION_SERVICE.equals(oauth2.getPropagation())) {
             return "propagation '" + oauth2.getPropagation()
@@ -159,10 +176,41 @@ public final class ConsumedOAuth2Checks {
         if (oauth2.getTokenRequestParameters() != null) {
             for (String name : oauth2.getTokenRequestParameters().keySet()) {
                 if (RESERVED_PARAMETERS.contains(name) || (mcp && "resource".equals(name))
-                        || (login && RESERVED_CODE_PARAMETERS.contains(name))) {
+                        || (login && RESERVED_CODE_PARAMETERS.contains(name))
+                        || (identity && RESERVED_JWT_BEARER_PARAMETER.equals(name))) {
                     return "tokenRequestParameters cannot set '" + name
                             + "', which the engine sends itself";
                 }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Why the {@code scopes} of a consumed MCP tool (#1611) cannot be requested, or {@code null}:
+     * they are for the token of an {@code oauth2} authentication that can ask for more.
+     */
+    static String unsupportedToolScopes(ClientSpec client) {
+        if (!(client instanceof McpClientSpec mcp)) {
+            return null;
+        }
+        for (Map.Entry<String, McpClientToolSpec> tool : mcp.getTools().entrySet()) {
+            List<String> scopes = tool.getValue() == null ? null : tool.getValue().getScopes();
+            if (scopes == null) {
+                continue;
+            }
+            if (!(mcp.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
+                return "the scopes of tool '" + tool.getKey()
+                        + "' need an oauth2 authentication to request them";
+            }
+            if (ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(oauth2.getGrant())) {
+                return "the scopes of tool '" + tool.getKey() + "' cannot be requested with the"
+                        + " refreshToken grant, whose token carries only the scopes the user"
+                        + " granted: list them in the scopes of authentication";
+            }
+            if (scopes.stream().anyMatch(scope -> !BearerChallenge.isScope(scope))) {
+                return "the scopes of tool '" + tool.getKey() + "' must be scope tokens: printable"
+                        + " ASCII without spaces, double quotes or backslashes";
             }
         }
         return null;
@@ -217,9 +265,36 @@ public final class ConsumedOAuth2Checks {
         return null;
     }
 
+    /** What a {@code jwtBearer} credential (#1611) lacks or cannot take, or {@code null}. */
+    private static String unsupportedIdentity(ClientSpec client,
+            ConsumedOAuth2AuthenticationSpec oauth2) {
+        if (!(client instanceof McpClientSpec)) {
+            return "the jwtBearer grant is for consumes type mcp";
+        }
+        if (isBlank(oauth2.getIssuer())) {
+            return "the jwtBearer grant needs an issuer: the MCP authorization server the identity"
+                    + " provider issues the grant for";
+        }
+        ConsumedOAuth2AuthenticationSpec signIn = oauth2.signInSpec();
+        if (signIn == null || isBlank(signIn.getIssuer()) || isBlank(signIn.getClientId())) {
+            return "the jwtBearer grant needs an identityProvider with an issuer and a clientId:"
+                    + " where ikanos auth login signs a user in";
+        }
+        if (signIn.getIssuer().equals(oauth2.getIssuer())) {
+            return "the issuer of identityProvider is the MCP authorization server's: with one"
+                    + " server for both, use the authorizationCode grant";
+        }
+        String problem = unsupported(client, signIn);
+        // Its login is the credential's own
+        return problem == null ? null : isBindsReference(oauth2.getLogin())
+                ? "identityProvider: " + problem
+                : "the jwtBearer grant needs a login: exactly one binds reference, such as"
+                        + " {{secrets.CRM_LOGIN}}, where ikanos auth login keeps what it obtained";
+    }
+
     /** The first field of the {@code authorizationCode} grant another grant declares. */
     private static String onlyForLogin(ConsumedOAuth2AuthenticationSpec oauth2) {
-        String field = oauth2.getLogin() != null ? "login"
+        String field = oauth2.getLogin() != null && !oauth2.exchangesIdentity() ? "login"
                 : oauth2.getAuthorizationEndpoint() != null ? "authorizationEndpoint"
                 : oauth2.getClientMetadataUrl() != null ? "clientMetadataUrl"
                 : oauth2.getRegistration() != null ? "registration"
@@ -278,7 +353,7 @@ public final class ConsumedOAuth2Checks {
      * What keeps {@code ikanos auth login} from signing a user in for {@code client}: the load-time
      * checks of its {@code oauth2} credential, without the one of the {@code login} it obtains.
      *
-     * @param client   a consumed adapter with {@code grant: authorizationCode}
+     * @param client   a consumed adapter with {@code grant: authorizationCode} or {@code jwtBearer}
      * @param bindings the bindings that have a value
      * @return one message per problem, never a value
      */
@@ -299,12 +374,13 @@ public final class ConsumedOAuth2Checks {
             ConsumedOAuth2AuthenticationSpec oauth2, Map<String, Object> bindings,
             boolean signingIn, List<String> errors) {
         String where = client.getNamespace() + " authentication";
-        String loginTemplate = oauth2.usesLogin() ? oauth2.getLogin() : null;
+        ConsumedOAuth2AuthenticationSpec signIn = oauth2.signInSpec();
+        String loginTemplate = signIn != null ? oauth2.getLogin() : null;
         ConsumedAuthentication.credentials(oauth2, where).forEach((field, template) -> {
             List<String> unbound = Resolver.emptyVariables(template, bindings);
             if (!unbound.isEmpty() && template.equals(loginTemplate)) {
                 if (!signingIn) {
-                    errors.add(OAuth2Login.missing(client.getNamespace(), oauth2.getIssuer()));
+                    errors.add(OAuth2Login.missing(client.getNamespace(), signIn.getIssuer()));
                 }
             } else if (!unbound.isEmpty()) {
                 errors.add(field + " uses " + String.join(", ", unbound)
@@ -312,6 +388,28 @@ public final class ConsumedOAuth2Checks {
                         + " from bindings only");
             }
         });
+        if (!signingIn && loginTemplate != null && resolvable(loginTemplate, bindings)) {
+            String invalid = OAuth2Login.unusable(client.getNamespace(), signIn, bindings);
+            if (invalid != null) {
+                errors.add(invalid);
+            }
+        }
+        if (oauth2.exchangesIdentity()) {
+            addServerErrors(client, where + " identity provider", signIn, bindings, true, errors);
+        }
+        addServerErrors(client, where, oauth2, bindings, (oauth2.usesLogin()
+                || oauth2.exchangesIdentity()) && oauth2.getTokenEndpoint() != null, errors);
+    }
+
+    /**
+     * The problems of the key and the addresses of one authorization server.
+     *
+     * @param operatorIssuer whether no upstream has a say in what its issuer leads to, so it may
+     *                       be on the loopback interface
+     */
+    private static void addServerErrors(ClientSpec client, String where,
+            ConsumedOAuth2AuthenticationSpec oauth2, Map<String, Object> bindings,
+            boolean operatorIssuer, List<String> errors) {
         String key = oauth2.getPrivateKey();
         if (key != null && SIGNING_ALGORITHMS.contains(oauth2.getSigningAlgorithm())
                 && Resolver.emptyVariables(key, bindings).isEmpty()
@@ -343,15 +441,8 @@ public final class ConsumedOAuth2Checks {
                 errors.add(where + " " + invalid);
             }
         }
-        if (!signingIn && loginTemplate != null && resolvable(loginTemplate, bindings)) {
-            String invalid = OAuth2Login.unusable(client.getNamespace(), oauth2, bindings);
-            if (invalid != null) {
-                errors.add(invalid);
-            }
-        }
         // An issuer declared with its endpoints is the operator's, like them
-        boolean loopbackHttp = oauth2.allowsLoopbackHttpDiscovery()
-                || (oauth2.usesLogin() && oauth2.getTokenEndpoint() != null);
+        boolean loopbackHttp = oauth2.allowsLoopbackHttpDiscovery() || operatorIssuer;
         String mcpEndpoint = client instanceof McpClientSpec mcp ? mcp.getEndpoint() : null;
         if (oauth2.allowsLoopbackHttpDiscovery() && mcpEndpoint != null
                 && resolvable(mcpEndpoint, bindings)
@@ -365,8 +456,7 @@ public final class ConsumedOAuth2Checks {
         String issuer = oauth2.getIssuer();
         if (issuer != null && resolvable(issuer, bindings)) {
             String resolved = Resolver.resolveMustacheTemplate(issuer, bindings);
-            if (oauth2.getTokenEndpoint() != null && oauth2.usesLogin()
-                    && !SecureUris.isHttpsOrLoopback(resolved)) {
+            if (operatorIssuer && !SecureUris.isHttpsOrLoopback(resolved)) {
                 errors.add(where + " issuer must resolve to an https:// URI unless it targets"
                         + " localhost");
             } else if (loopbackHttp && !SecureUris.isHttpsOrLoopback(resolved)) {
@@ -390,7 +480,7 @@ public final class ConsumedOAuth2Checks {
         List<String> missing = new ArrayList<>();
         forEachLogin(spec, (namespace, oauth2) -> {
             if (!Resolver.emptyVariables(oauth2.getLogin(), bindings).isEmpty()) {
-                missing.add(OAuth2Login.missing(namespace, oauth2.getIssuer()));
+                missing.add(OAuth2Login.missing(namespace, oauth2.signInSpec().getIssuer()));
             }
         });
         return missing;
@@ -431,7 +521,8 @@ public final class ConsumedOAuth2Checks {
             BiConsumer<String, ConsumedOAuth2AuthenticationSpec> action) {
         for (ClientSpec client : ConsumedAuthentication.consumedClients(spec)) {
             if (ConsumedAuthentication.authenticationOf(client)
-                    instanceof ConsumedOAuth2AuthenticationSpec oauth2 && oauth2.usesLogin()
+                    instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                    && oauth2.signInSpec() != null
                     && oauth2.getLogin() != null) {
                 action.accept(client.getNamespace(), oauth2);
             }

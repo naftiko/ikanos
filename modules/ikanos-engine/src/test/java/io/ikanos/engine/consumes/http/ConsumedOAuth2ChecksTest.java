@@ -26,10 +26,12 @@ import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
+import io.ikanos.spec.consumes.http.ConsumedIdentityProviderSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -548,7 +550,7 @@ class ConsumedOAuth2ChecksTest {
         clientCredentials.setClientSecret(null);
         clientCredentials.setClientAuthentication("none");
         assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, clientCredentials)
-                .contains("only for the refreshToken and authorizationCode grants"));
+                .contains("only for the refreshToken, authorizationCode and jwtBearer grants"));
 
         ConsumedOAuth2AuthenticationSpec withSecret = refresh("none");
         withSecret.setClientSecret("{{SECRET}}");
@@ -659,5 +661,92 @@ class ConsumedOAuth2ChecksTest {
                 "https://a.example.com/c.json#x", "not a url")) {
             assertTrue(ConsumedOAuth2Checks.invalidClientMetadataUrl(url) != null, url);
         }
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec jwtBearer() {
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        spec.setGrant("jwtBearer");
+        spec.setTokenEndpoint(null);
+        spec.setIssuer("https://auth.crm.example.com");
+        spec.setLogin("{{LOGIN}}");
+        ConsumedIdentityProviderSpec provider = new ConsumedIdentityProviderSpec();
+        provider.setIssuer("https://acme.idp.example.com");
+        provider.setClientId("acme");
+        spec.setIdentityProvider(provider);
+        return spec;
+    }
+
+    private static void assertIdentityProblem(String expected,
+            java.util.function.Consumer<ConsumedOAuth2AuthenticationSpec> change) {
+        ConsumedOAuth2AuthenticationSpec spec = jwtBearer();
+        change.accept(spec);
+        String problem = ConsumedOAuth2Checks.unsupported(mcp(), spec);
+        assertTrue(problem != null && problem.contains(expected), expected + ": " + problem);
+    }
+
+    @Test
+    void jwtBearerShouldNeedAnotherServerAndItsLoginOnAnMcpAdapter() {
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), jwtBearer()));
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, jwtBearer()).contains("type mcp"));
+        assertIdentityProblem("needs an issuer", spec -> spec.setIssuer(null));
+        assertIdentityProblem("needs an identityProvider", spec -> spec.setIdentityProvider(null));
+        assertIdentityProblem("needs a login", spec -> spec.setLogin("eyJ"));
+        assertIdentityProblem("use the authorizationCode grant",
+                spec -> spec.getIdentityProvider().setIssuer(spec.getIssuer()));
+        assertIdentityProblem("identityProvider: clientAuthentication clientSecretPost needs",
+                spec -> spec.getIdentityProvider().setClientAuthentication("clientSecretPost"));
+        assertIdentityProblem("cannot set 'assertion'",
+                spec -> spec.setTokenRequestParameters(Map.of("assertion", "x")));
+        assertIdentityProblem("only for the jwtBearer grant", spec -> {
+            spec.setGrant("clientCredentials");
+            spec.setLogin(null);
+        });
+    }
+
+    @Test
+    void bindingErrorsShouldCoverTheIdentityProvider() {
+        McpClientSpec client = mcp();
+        ConsumedOAuth2AuthenticationSpec spec = jwtBearer();
+        client.setAuthentication(spec);
+        Map<String, Object> bindings = Map.of("CLIENT_ID", "c", "CLIENT_SECRET", "s");
+        assertEquals(List.of(), ConsumedOAuth2Checks.findSignInErrors(client, bindings));
+        // The operator's own server, so a loopback one is fine; plain HTTP elsewhere is not
+        spec.getIdentityProvider().setIssuer("http://localhost:9000");
+        assertEquals(List.of(), ConsumedOAuth2Checks.findSignInErrors(client, bindings));
+        spec.getIdentityProvider().setIssuer("http://acme.idp.example.com");
+        spec.getIdentityProvider().setClientSecret("{{NOWHERE}}");
+        assertEquals(2, ConsumedOAuth2Checks.findSignInErrors(client, bindings).size());
+    }
+
+    @Test
+    void lazyShouldBeForTheAdaptersWhoseApiAnswers401() {
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        spec.setLazy(true);
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, spec));
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), spec));
+        for (ContractClientSpec client : contractClients()) {
+            String problem = ConsumedOAuth2Checks.unsupported(client, spec);
+            assertEquals(client instanceof SmithyClientSpec, problem == null, client.getType());
+        }
+    }
+
+    @Test
+    void toolScopesShouldNeedAnOAuth2GrantThatCanAskForThem() {
+        McpClientSpec client = mcp();
+        McpClientToolSpec tool = new McpClientToolSpec();
+        tool.setScopes(List.of("crm.write"));
+        client.getTools().put("update", tool);
+        assertTrue(ConsumedOAuth2Checks.unsupportedToolScopes(client).contains("oauth2"));
+
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        client.setAuthentication(spec);
+        assertNull(ConsumedOAuth2Checks.unsupportedToolScopes(client));
+        tool.setScopes(List.of("two scopes"));
+        assertTrue(ConsumedOAuth2Checks.unsupportedToolScopes(client).contains("scope tokens"));
+
+        tool.setScopes(List.of("crm.write"));
+        spec.setGrant("refreshToken");
+        assertTrue(ConsumedOAuth2Checks.unsupportedToolScopes(client).contains("'update'"));
+        assertNull(ConsumedOAuth2Checks.unsupportedToolScopes(HTTP));
     }
 }

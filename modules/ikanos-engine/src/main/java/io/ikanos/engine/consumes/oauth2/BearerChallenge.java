@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 import org.restlet.Response;
 import org.restlet.data.ChallengeRequest;
 import org.restlet.data.Header;
+import org.restlet.data.Status;
 
 /**
  * Reads the parameters of the {@code Bearer} challenge an upstream answered with
@@ -96,16 +97,32 @@ public final class BearerChallenge {
      * @return its well-formed scope tokens, at most {@value #MAX_SCOPES}; never {@code null}
      */
     public static List<String> scopes(String scope) {
+        return scopes(scope, MAX_SCOPES);
+    }
+
+    /** {@link #scopes(String)}, keeping at most {@code max}. */
+    static List<String> scopes(String scope, int max) {
         List<String> scopes = new ArrayList<>();
         if (scope == null) {
             return scopes;
         }
         for (String token : scope.trim().split("\\s+")) {
-            if (scopes.size() < MAX_SCOPES && SCOPE_TOKEN.matcher(token).matches()
+            if (scopes.size() < max && isScope(token)
                     && !scopes.contains(token)) {
                 scopes.add(token);
             }
         }
         return scopes;
+    }
+
+    /** Whether {@code text} is a scope token (RFC 6749 §3.3), of at most 128 characters. */
+    public static boolean isScope(String text) {
+        return SCOPE_TOKEN.matcher(text).matches();
+    }
+
+    /** Whether {@code response} refuses the token for want of a scope (RFC 6750 §3.1). */
+    public static boolean isInsufficientScope(Response response) {
+        return Status.CLIENT_ERROR_FORBIDDEN.equals(response.getStatus())
+                && "insufficient_scope".equals(parameters(response).get("error"));
     }
 }

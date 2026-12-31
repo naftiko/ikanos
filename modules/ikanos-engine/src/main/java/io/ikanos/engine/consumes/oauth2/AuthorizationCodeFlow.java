@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,7 @@ public final class AuthorizationCodeFlow {
     private final Clock clock;
     private final String state = random();
     private final String verifier = random();
+    private final String nonce = random();
 
     /**
      * @param namespace   the consumed adapter's namespace
@@ -85,7 +87,7 @@ public final class AuthorizationCodeFlow {
     AuthorizationCodeFlow(String namespace, ConsumedOAuth2AuthenticationSpec spec,
             Map<String, Object> bindings, SignInTarget target, SignInClient client,
             String redirectUri, List<String> scopes, Clock clock) {
-        requirePkce(target.server());
+        requirePkce(target);
         this.namespace = namespace;
         this.spec = spec;
         this.bindings = bindings;
@@ -97,12 +99,15 @@ public final class AuthorizationCodeFlow {
     }
 
     /**
-     * Refuses a server whose metadata does not list PKCE with S256.
+     * Refuses a server whose metadata does not list PKCE with S256, as MCP clients must. Not an
+     * identity provider, which that rule is not for: OpenID Connect metadata often leaves the list
+     * out. PKCE is sent to it all the same, and its ID token must carry our {@code nonce}.
      *
      * @throws SignInException naming the server
      */
-    public static void requirePkce(AuthorizationServer server) {
-        if (server.discovered() && !server.codeChallengeMethods().contains("S256")) {
+    public static void requirePkce(SignInTarget target) {
+        AuthorizationServer server = target.server();
+        if (!target.identity() && server.discovered() && !server.codeChallengeMethods().contains("S256")) {
             throw new SignInException("authorization server " + server.issuer() + " does not say"
                     + " it supports PKCE with S256 (code_challenge_methods_supported), without"
                     + " which a stolen code could be used: not signing in");
@@ -113,11 +118,14 @@ public final class AuthorizationCodeFlow {
      * The scopes to ask for: the declared ones, else the ones the server asks for; with
      * {@code offline_access} when the authorization server lists it, since some issue a refresh
      * token only then. None at all when nothing says which.
+     *
+     * @param more scopes to ask for beside those, such as the ones a tool declares (#1611)
      */
     public static List<String> scopes(ConsumedOAuth2AuthenticationSpec spec,
-            SignInTarget target) {
+            SignInTarget target, Collection<String> more) {
         List<String> scopes = new ArrayList<>(spec.getScopes() != null && !spec.getScopes()
                 .isEmpty() ? spec.getScopes() : target.scopes());
+        more.stream().filter(scope -> !scopes.contains(scope)).forEach(scopes::add);
         if (!scopes.isEmpty() && !scopes.contains("offline_access")
                 && target.server().scopesSupported().contains("offline_access")) {
             scopes.add("offline_access");
@@ -144,6 +152,9 @@ public final class AuthorizationCodeFlow {
         query.put("code_challenge_method", "S256");
         if (target.resource() != null) {
             query.put("resource", target.resource());
+        }
+        if (target.identity()) {
+            query.put("nonce", nonce);
         }
         // ASCII only, as the user reads it before opening it
         String endpoint = URI.create(target.server().authorizationEndpoint()).toASCIIString();
@@ -192,8 +203,9 @@ public final class AuthorizationCodeFlow {
         if (!errors.isEmpty()) {
             List<String> descriptions = answer.getOrDefault("error_description", List.of());
             throw new SignInException("authorization server " + issuer + " did not sign the user in"
-                    + ": " + printable(errors.getFirst())
-                    + (descriptions.isEmpty() ? "" : " (" + printable(descriptions.getFirst())
+                    + ": " + ServerText.printable(errors.getFirst(), MAX_DESCRIPTION)
+                    + (descriptions.isEmpty() ? "" : " ("
+                            + ServerText.printable(descriptions.getFirst(), MAX_DESCRIPTION)
                             + ")"));
         }
         List<String> codes = answer.getOrDefault("code", List.of());
@@ -252,6 +264,7 @@ public final class AuthorizationCodeFlow {
         }
         String refreshToken = text(tokens, "refresh_token");
         Long expiresIn = OAuth2TokenManager.expiresIn(tokens.get("expires_in"));
+        IdToken idToken = target.identity() ? idToken(tokens, now) : null;
         String granted = text(tokens, "scope");
         return new OAuth2Login(issuer, client.registration(), client.id(),
                 // A declared secret stays in its own bind
@@ -261,9 +274,28 @@ public final class AuthorizationCodeFlow {
                 granted == null ? scopes : Arrays.asList(granted.strip().split("\\s+")),
                 refreshToken,
                 // Kept only when it cannot be renewed: one secret less at rest
-                refreshToken == null ? accessToken : null,
-                refreshToken == null && expiresIn != null ? now.getEpochSecond() + expiresIn
-                        : null);
+                refreshToken == null && idToken == null ? accessToken : null,
+                refreshToken != null ? null
+                        : idToken != null ? (Long) idToken.expiresAt().getEpochSecond()
+                                : expiresIn != null ? (Long) (now.getEpochSecond() + expiresIn)
+                                        : null,
+                scopes, idToken == null ? null : idToken.subject(),
+                refreshToken == null && idToken != null ? idToken.value() : null);
+    }
+
+    /** The ID token of the answer, which is what a sign-in at an identity provider is for. */
+    private IdToken idToken(JsonNode tokens, Instant now) {
+        String issuer = target.server().issuer();
+        String value = text(tokens, "id_token");
+        if (value == null) {
+            throw new SignInException("identity provider " + issuer + " answered without an"
+                    + " id_token: the client must be allowed the scope openid there");
+        }
+        try {
+            return IdToken.read(value, issuer, client.id(), nonce, now);
+        } catch (IllegalArgumentException e) {
+            throw new SignInException("identity provider " + issuer + ": " + e.getMessage());
+        }
     }
 
     /** The parameters of a redirect's query, decoded, each with its values in order. */
@@ -275,13 +307,6 @@ public final class AuthorizationCodeFlow {
                     .add(parameter.getValue() == null ? "" : parameter.getValue()));
         }
         return parameters;
-    }
-
-    /** A text of the server for a terminal: printable ASCII only, and not long. */
-    private static String printable(String text) {
-        String clean = text.replaceAll("[^\\x20-\\x7E]", "?");
-        return clean.length() <= MAX_DESCRIPTION ? clean
-                : clean.substring(0, MAX_DESCRIPTION) + "...";
     }
 
     private static String text(JsonNode node, String name) {

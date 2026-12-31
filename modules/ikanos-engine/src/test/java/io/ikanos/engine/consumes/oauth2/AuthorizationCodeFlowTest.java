@@ -225,10 +225,14 @@ class AuthorizationCodeFlowTest {
     @Test
     void flowShouldRefuseAServerThatDoesNotListS256() {
         for (List<String> challenges : List.of(List.<String>of(), List.of("plain"))) {
+            AuthorizationServer server = server(true, challenges, List.of());
             assertThrows(SignInException.class, () -> AuthorizationCodeFlow.requirePkce(
-                    server(true, challenges, List.of())));
+                    new SignInTarget(server, null, List.of())));
+            // An OpenID provider often leaves the list out
+            AuthorizationCodeFlow.requirePkce(SignInTarget.identity(server));
         }
-        AuthorizationCodeFlow.requirePkce(AuthorizationServer.declared(ISSUER, "a", "t"));
+        AuthorizationCodeFlow.requirePkce(new SignInTarget(
+                AuthorizationServer.declared(ISSUER, "a", "t"), null, List.of()));
     }
 
     @Test
@@ -236,13 +240,19 @@ class AuthorizationCodeFlowTest {
         AuthorizationServer plain = server(true, List.of("S256"), List.of("x"));
         AuthorizationServer offline = server(true, List.of("S256"), List.of("offline_access"));
         assertEquals(List.of("a"), AuthorizationCodeFlow.scopes(spec,
-                new SignInTarget(plain, null, List.of("a"))));
+                new SignInTarget(plain, null, List.of("a")), List.of()));
         assertEquals(List.of("a", "offline_access"), AuthorizationCodeFlow.scopes(spec,
-                new SignInTarget(offline, null, List.of("a"))));
+                new SignInTarget(offline, null, List.of("a")), List.of()));
         assertEquals(List.of(), AuthorizationCodeFlow.scopes(spec,
-                new SignInTarget(offline, null, List.of())));
+                new SignInTarget(offline, null, List.of()), List.of()));
         spec.setScopes(List.of("declared"));
         assertEquals(List.of("declared"), AuthorizationCodeFlow.scopes(spec,
-                new SignInTarget(plain, null, List.of("a"))));
+                new SignInTarget(plain, null, List.of("a")), List.of()));
+    }
+
+    @Test
+    void scopesShouldAddTheOnesOfTheToolsOnce() {
+        assertEquals(List.of("a", "b"), AuthorizationCodeFlow.scopes(spec, new SignInTarget(
+                server(true, List.of("S256"), List.of()), null, List.of("a")), List.of("a", "b")));
     }
 }

@@ -11,6 +11,8 @@
 #     MCP endpoint that discovers its token endpoint, with a loopback http:// issuer
 #   - ikanos-consumed-oauth2-login: grant authorizationCode with declared endpoints, and
 #     discovered from an MCP server with and without a declared client
+#   - ikanos-consumed-oauth2-identity-provider, -lazy and ikanos-consumed-mcp-tool-scopes: grant
+#     jwtBearer with an identity provider of its own, lazily, and a tool with scopes
 ikanos: "1.0.0-beta12"
 info:
   title: "Consumed oauth2 rules — compliant"
@@ -225,6 +227,27 @@ capability:
         get-page:
           description: Retrieve one page
           hints: { readOnly: true }
+    - type: mcp
+      namespace: enterprise
+      description: "The identity of a user signed in at an identity provider, lazily."
+      endpoint: "https://enterprise.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: jwtBearer
+        lazy: true
+        issuer: "https://idp.example.com"
+        clientId: "{{ORDERS_CLIENT_ID}}"
+        clientSecret: "{{ORDERS_CLIENT_SECRET}}"
+        login: "{{WIKI_LOGIN}}"
+        identityProvider:
+          issuer: "https://acme.idp.example"
+          clientId: "{{BILLING_CLIENT_ID}}"
+          privateKey: "{{BILLING_KEY_PEM}}"
+          signingAlgorithm: ES256
+      tools:
+        update-page:
+          description: Update one page
+          scopes: [ pages.write ]
   exposes:
     - type: mcp
       namespace: assistant

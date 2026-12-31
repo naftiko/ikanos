@@ -1266,8 +1266,8 @@ rules:
       The fields a consumed oauth2 needs depend on how the client proves its identity.
       `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no
       `privateKey`; `privateKeyJwt` needs `privateKey` (with `signingAlgorithm`) and takes
-      no `clientSecret`; `none` is for the `refreshToken` and `authorizationCode` grants
-      and takes neither. With `clientAuthentication` left out, give exactly one of
+      no `clientSecret`; `none` is for the `refreshToken`, `authorizationCode` and
+      `jwtBearer` grants and takes neither. With `clientAuthentication` left out, give exactly one of
       `clientSecret` and `privateKey`, or neither with `grant: authorizationCode`.
       `refreshToken` goes with `grant: refreshToken`, and only with it.
     severity: error
@@ -1284,8 +1284,8 @@ rules:
       `tokenRequestParameters` adds form fields to the token request. It cannot name a
       field the grant or the client authentication sends itself (`grant_type`,
       `client_id`, `client_secret`, `client_assertion`, `client_assertion_type`, `scope`,
-      `refresh_token`, and with `grant: authorizationCode` `code`, `code_verifier` and
-      `redirect_uri`), nor `resource` on a consumed MCP adapter, which has its own
+      `refresh_token`, with `grant: authorizationCode` `code`, `code_verifier` and
+      `redirect_uri`, and with `grant: jwtBearer` `assertion`), nor `resource` on a consumed MCP adapter, which has its own
       `resource` field. `authorizationRequestParameters` cannot name a parameter
       `ikanos auth login` sends itself, such as `state` or `code_challenge`.
     severity: error
@@ -1321,9 +1321,9 @@ rules:
       `issuer`. A consumed MCP adapter may leave the endpoints out: they are discovered,
       and without a `clientId` the command uses `clientMetadataUrl`, registers a client
       (unless `registration: none`) or asks for one. `clientSecret`, `privateKey` and
-      `clientAuthentication` go with a declared `clientId`. `login`,
-      `authorizationEndpoint`, `clientMetadataUrl`, `registration` and
-      `authorizationRequestParameters` go with this grant only.
+      `clientAuthentication` go with a declared `clientId`. `authorizationEndpoint`,
+      `clientMetadataUrl`, `registration` and `authorizationRequestParameters` go with this
+      grant only, and `login` with this one and `jwtBearer`.
     severity: error
     recommended: true
     given: "$"
@@ -1331,6 +1331,52 @@ rules:
       function: consumed-oauth2
       functionOptions:
         check: login
+
+  ikanos-consumed-oauth2-identity-provider:
+    message: "{{error}}"
+    description: >
+      With `grant: jwtBearer` (MCP Enterprise-Managed Authorization), a consumed MCP
+      adapter gets its token for the identity of a user signed in at the enterprise's
+      `identityProvider`. It needs `login`, `identityProvider` and the `issuer` of the MCP
+      authorization server, which is another server. The client registered with the identity
+      provider follows the rules of `clientAuthentication`. `identityProvider` goes with
+      this grant only.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: identity-provider
+
+  ikanos-consumed-mcp-tool-scopes:
+    message: "{{error}}"
+    description: >
+      The `scopes` of a consumed MCP tool are requested with the access token of the
+      adapter, so its `authentication` must be `oauth2`. With `grant: refreshToken` they
+      cannot be: a refreshed token carries only the scopes the user granted. List them in
+      `authentication.scopes` then.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: tool-scopes
+
+  ikanos-consumed-oauth2-lazy:
+    message: "{{error}}"
+    description: >
+      `lazy: true` sends calls without a credential until the API answers `401`. It is for
+      a consumed HTTP, MCP or Smithy adapter: a gRPC or GraphQL service has no such
+      challenge the engine reads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: lazy
 
   ikanos-consumed-oauth2-loopback-discovery:
     message: "{{error}}"

@@ -12,12 +12,13 @@
 # Every scenario here is scored for Tier 1. The extension scenarios (client credentials,
 # enterprise-managed authorization, DPoP, workload identity) and the ones added after the
 # revision shipped are run and reported by tier-check but never gate the job.
-client:
-  # --- Authorization -------------------------------------------------------------------------
-  # A user signs in with `ikanos auth login` before the engine starts, which mcp-client.py does as
-  # an operator, being the user's browser (#1336). The running engine asks no user for anything:
-  # when the server wants a scope the login does not have (403 insufficient_scope), the call
-  # fails naming the scopes, and the engine does not start another authorization.
-  - auth/scope-step-up
-  # auth/scope-retry-limit is not listed: it only counts the authorizations of a client whose
-  # calls stay refused, and Ikanos makes one.
+#
+# None is expected to fail now. Two pass thanks to an operator, which mcp-client.py stands for:
+# - auth/scope-step-up: the scenario's user signs in with `ikanos auth login` (#1336). When the
+#   server then wants a scope the login does not have (403 insufficient_scope), the running engine
+#   asks no user for anything: it names the command that signs in again, with the missing scopes,
+#   and mcp-client.py runs it as the operator would, once. That is grant: authorizationCode. With
+#   clientCredentials and jwtBearer, the engine steps up on its own (#1611).
+# - auth/scope-retry-limit: the engine names no command when the sign-in asked for the scopes
+#   already, so one authorization is made, however often the server refuses the token.
+client: []

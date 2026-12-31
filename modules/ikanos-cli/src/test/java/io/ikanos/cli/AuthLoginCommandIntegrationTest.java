@@ -247,6 +247,78 @@ class AuthLoginCommandIntegrationTest {
     }
 
     @Test
+    void loginShouldAskForTheScopesOfTheToolsAndTheOnesTheEngineNames() throws Exception {
+        Path file = capability(adapter("crm", idp, "allowLoopbackHttpDiscovery: true"));
+        Files.writeString(file, Files.readString(file).replace(
+                "get-item: { description: Retrieve one item }",
+                "get-item: { description: Retrieve one item, scopes: [crm.items] }"));
+        assertEquals(0, run(file), text());
+        assertEquals(List.of("crm.read crm.items"), idp.authorizations.get(0).get("scope"));
+
+        assertEquals(0, run(file, "--scope=crm.write", "--scope=--evil"), text());
+        assertEquals(List.of("crm.read crm.items crm.write --evil"),
+                idp.authorizations.get(1).get("scope"));
+        assertEquals(List.of("crm.read", "crm.items", "crm.write", "--evil"),
+                login("crm-login").requestedScopes());
+
+        assertEquals(0, run(file, "--scope", "crm.admin"), text());
+        assertEquals(List.of("crm.read crm.items crm.write --evil crm.admin"),
+                idp.authorizations.get(2).get("scope"), "The earlier ones are not lost");
+        assertEquals(1, run(file, "--scope", "two scopes"));
+        // A scope named as an option is refused, never taken for that option
+        assertEquals(2, run(file, "--scope=--new-client"));
+        assertEquals(3, idp.authorizations.size());
+    }
+
+    /** An adapter whose MCP server must not be asked anything by the sign-in. */
+    private Path enterprise() throws IOException {
+        return capability(adapter("crm", idp, """
+                issuer: https://auth.crm.example
+                clientId: as-client
+                clientAuthentication: none
+                identityProvider: { issuer: "%s", clientId: idp-client, scopes: [profile] }
+                """.formatted(idp.origin)).replace("grant: authorizationCode", "grant: jwtBearer")
+                .replace(idp.origin + "/mcp", "https://mcp.crm.example/mcp")
+                .replace("get-item: { description: Retrieve one item }",
+                        "get-item: { description: Retrieve one item, scopes: [crm.items] }"));
+    }
+
+    @Test
+    void enterpriseLoginShouldSignInAtTheIdentityProviderAndKeepWhoDid() throws Exception {
+        assertEquals(0, run(enterprise()), text());
+        Map<String, List<String>> asked = idp.authorizations.getFirst();
+        assertEquals(List.of("idp-client"), asked.get("client_id"));
+        assertEquals(List.of("openid profile"), asked.get("scope"),
+                "The scopes of the tools are the MCP server's, not for the identity provider");
+        assertFalse(asked.containsKey("resource"));
+        OAuth2Login login = login("crm-login");
+        assertEquals(idp.origin, login.issuer());
+        assertEquals("user-1", login.subject());
+        assertEquals("r3fresh-1", login.refreshToken());
+        assertEquals(null, login.idToken(), "Not kept when it can be renewed");
+        assertFalse(text().contains("user-1") || text().contains("eyJ"), text());
+        assertNoSecretShown();
+
+        idp.issuesRefreshTokens = false;
+        assertEquals(0, run(enterprise()), text());
+        assertTrue(login("crm-login").idToken().startsWith("eyJ"));
+        assertEquals(null, login("crm-login").accessToken(), "Never needed");
+        assertFalse(text().contains("eyJ"), text());
+    }
+
+    @Test
+    void enterpriseLoginShouldRefuseAnIdTokenThatIsNotOfThisSignIn() throws Exception {
+        idp.idTokenIssuer = "https://evil.example.com";
+        assertEquals(1, run(enterprise()));
+        assertTrue(text().contains("names another issuer"), text());
+        idp.idTokenIssuer = idp.origin;
+        idp.idTokenNonce = "of-another";
+        assertEquals(1, run(enterprise()));
+        assertTrue(text().contains("not of this sign-in"), text());
+        assertFalse(Files.exists(secrets()));
+    }
+
+    @Test
     void loginShouldRefuseAnAnswerWithoutTheAdvertisedIssuer() throws Exception {
         idp.answeredIssuer = null;
         assertRefused("has no iss");
