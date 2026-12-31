@@ -158,9 +158,10 @@ function checkLocalSealingKey(capability, control) {
       continue;
     }
     const authentication = adapter.authentication;
-    if (adapter.type === "mcp"
-        || (authentication && typeof authentication === "object"
-          && authentication.type === "oauth2")) {
+    const oauth2 = authentication && typeof authentication === "object"
+      && authentication.type === "oauth2";
+    // Under propagation: exchange, what an adapter gets is its caller's, never stored.
+    if (oauth2 ? authentication.propagation !== "exchange" : adapter.type === "mcp") {
       keeping.push("'" + adapter.namespace + "'");
     }
   }

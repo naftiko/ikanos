@@ -3039,6 +3039,13 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void localSealingKeyRuleShouldNotFireWhenAdaptersExchangeTheCallerToken() {
+        String output = lintFixture("rules/polychro-durability-local-token-exchange.yaml").output();
+        assertTrue(!output.contains("ikanos-local-client-state-requires-sealing-key"),
+            "Expected no sealing key finding for adapters that store nothing.\n" + output);
+    }
+
+    @Test
     public void distributedRuleShouldFireWithoutAStore() {
         assertRuleFires("rules/polychro-durability-distributed-no-store.yaml",
             "ikanos-distributed-requires-store-url");

@@ -731,7 +731,8 @@ rules:
       authentication keeps its state (tokens, rotated refresh tokens, upstream
       listings, reads and sessions) in the store, sealed with
       `durability.sealingKey`, and so does an exposed MCP tool or resource that
-      declares `cache` (its answers).
+      declares `cache` (its answers). An adapter with `propagation: exchange`
+      keeps nothing there: what it gets is its caller's, in memory only.
       Without one, the engine draws a random key at each start and cannot open
       that state after a restart. Declare a key referenced from
       `capability.binds`.
