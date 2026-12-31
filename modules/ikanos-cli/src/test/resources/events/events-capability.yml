@@ -153,3 +153,8 @@ capability:
             vessel: { type: string }
             status: { type: string }
           scopes: [ships:read]
+    - type: control
+      address: localhost
+      port: 9101
+      durability:
+        mode: memory
