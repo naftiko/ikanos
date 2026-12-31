@@ -64,6 +64,10 @@ public class McpUpstreamRoundsIntegrationTest {
     private volatile String taskAsks;
     /** When set, the upstream asks without a requestState until it gets an answer. */
     private volatile boolean statelessAsk;
+    /** The client capabilities every {@code tools/call} the upstream received declared. */
+    private final List<JsonNode> declared = new CopyOnWriteArrayList<>();
+    /** What the consumed tool may ask its caller for. */
+    private volatile String optIns = "mayElicit: true";
 
     private Component upstream;
     private int upstreamPort;
@@ -105,6 +109,10 @@ public class McpUpstreamRoundsIntegrationTest {
                         response.setEntity(reply.toString(), MediaType.APPLICATION_JSON);
                         return;
                     }
+                    if ("tools/call".equals(method)) {
+                        declared.add(call.path("params").path("_meta")
+                                .path("io.modelcontextprotocol/clientCapabilities"));
+                    }
                     reply.set("result", taskAsks != null
                             ? taskAnswer(call.path("method").asString())
                             : answer(call.path("params")));
@@ -118,13 +126,17 @@ public class McpUpstreamRoundsIntegrationTest {
         upstream.start();
     }
 
+    /** The times the Restlet client needs of a task. */
+    private static final String TASK_TIMES = "\"createdAt\":\"2026-01-01T00:00:00Z\","
+            + "\"lastUpdatedAt\":\"2026-01-01T00:00:00Z\",\"ttlMs\":60000";
+
     /** An upstream task that asks with {@link #taskAsks} as soon as it is polled. */
     private JsonNode taskAnswer(String method) throws Exception {
         return switch (method) {
-            case "tools/call" -> json.readTree(
-                    "{\"resultType\":\"task\",\"taskId\":\"t1\",\"pollIntervalMs\":250}");
+            case "tools/call" -> json.readTree("{\"resultType\":\"task\",\"taskId\":\"t1\","
+                    + "\"status\":\"working\"," + TASK_TIMES + ",\"pollIntervalMs\":250}");
             case "tasks/get" -> json.readTree("{\"taskId\":\"t1\",\"status\":\"input_required\","
-                    + "\"inputRequests\":" + taskAsks + "}");
+                    + TASK_TIMES + ",\"inputRequests\":" + taskAsks + "}");
             default -> json.createObjectNode();
         };
     }
@@ -181,7 +193,7 @@ public class McpUpstreamRoundsIntegrationTest {
                       endpoint: http://localhost:%d/
                       discovery: off
                       tools:
-                        confirm: { description: Confirm twice, mayElicit: true }
+                        confirm: { description: Confirm twice, %s }
                   aggregates:
                     - namespace: ops
                       flows:
@@ -213,7 +225,7 @@ public class McpUpstreamRoundsIntegrationTest {
                       address: localhost
                       port: 0
                 %s
-                """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, durability);
+                """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, optIns, durability);
         consumer = new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
         consumer.start();
         for (ServerAdapter adapter : consumer.getServerAdapters()) {
@@ -242,6 +254,8 @@ public class McpUpstreamRoundsIntegrationTest {
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
         capabilities.putObject("elicitation");
+        capabilities.putObject("sampling");
+        capabilities.putObject("roots");
         capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         ObjectNode request = json.createObjectNode();
         request.put("jsonrpc", "2.0");
@@ -470,7 +484,7 @@ public class McpUpstreamRoundsIntegrationTest {
         answersAnUpstreamKeyThatIsNoPath(MEMORY);
     }
 
-    /** An upstream request for sampling, a capability Ikanos never declares to an upstream. */
+    /** An upstream request for sampling, which only a tool with {@code maySample} relays. */
     private static final String SAMPLING = "{\"confirm\":{\"method\":\"sampling/createMessage\","
             + "\"params\":{\"messages\":[],\"maxTokens\":10}}}";
     /** An upstream URL-mode elicitation, a mode Ikanos never passes to its caller. */
@@ -528,6 +542,20 @@ public class McpUpstreamRoundsIntegrationTest {
     }
 
     @Test
+    void anUpstreamTaskAskingForSamplingShouldReachTheCallerOfAToolThatMaySample()
+            throws Exception {
+        optIns = "maySample: true";
+        taskAsks = SAMPLING;
+        McpServerAdapter adapter = start();
+
+        JsonNode result = call(adapter, null, null);
+
+        assertEquals("input_required", result.path("resultType").asString(), result.toString());
+        assertEquals("sampling/createMessage", result.path("inputRequests").path(KEY)
+                .path("method").asString(), result.toString());
+    }
+
+    @Test
     void anUpstreamFormElicitationNamingItsModeShouldStillBePassedOn() throws Exception {
         fixedReply = "{\"resultType\":\"input_required\",\"requestState\":\"r1\","
                 + "\"inputRequests\":{\"confirm\":{\"method\":\"elicitation/create\","
@@ -540,5 +568,77 @@ public class McpUpstreamRoundsIntegrationTest {
         assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
         assertEquals("Confirm?", asked.path("inputRequests").path(KEY).path("params")
                 .path("message").asString(), asked.toString());
+    }
+
+    @Test
+    void aToolThatMayOnlyElicitShouldDeclareNeitherSamplingNorRootsToTheUpstream()
+            throws Exception {
+        fixedReply = "{\"resultType\":\"complete\",\"structuredContent\":{\"cleared\":true}}";
+        McpServerAdapter adapter = start("");
+
+        call(adapter, null, null);
+
+        JsonNode capabilities = declared.get(0);
+        assertTrue(capabilities.has("elicitation"), capabilities.toString());
+        assertFalse(capabilities.has("sampling") || capabilities.has("roots"),
+                "The caller declared them, but the tool does not opt in: " + capabilities);
+    }
+
+    @Test
+    void aToolThatMaySampleShouldDeclareSamplingOnlyToTheUpstream() throws Exception {
+        optIns = "maySample: true";
+        fixedReply = "{\"resultType\":\"complete\",\"structuredContent\":{\"cleared\":true}}";
+        McpServerAdapter adapter = start("");
+
+        call(adapter, null, null);
+
+        JsonNode capabilities = declared.get(0);
+        assertTrue(capabilities.has("sampling"), capabilities.toString());
+        assertFalse(capabilities.has("roots") || capabilities.has("elicitation"),
+                capabilities.toString());
+    }
+
+    @Test
+    void anUpstreamAskingForRootsOfAToolThatMayOnlySampleShouldFailTheCall() throws Exception {
+        optIns = "maySample: true";
+        refusesAnUpstreamRequest("", "{\"confirm\":{\"method\":\"roots/list\"}}",
+                "roots/list");
+    }
+
+    @Test
+    void anUpstreamSamplingRequestForAContextShouldFailTheCall() throws Exception {
+        optIns = "maySample: true";
+        refusesAnUpstreamRequest("", "{\"confirm\":{\"method\":\"sampling/createMessage\","
+                + "\"params\":{\"messages\":[],\"maxTokens\":10,"
+                + "\"includeContext\":\"allServers\"}}}", "allServers\"");
+    }
+
+    @Test
+    void anUpstreamSamplingRequestWithToolsShouldNeverReachTheCallerWithThem()
+            throws Exception {
+        optIns = "maySample: true";
+        fixedReply = "{\"resultType\":\"input_required\",\"requestState\":\"r1\","
+                + "\"inputRequests\":{\"confirm\":{\"method\":\"sampling/createMessage\","
+                + "\"params\":{\"messages\":[],\"maxTokens\":10,"
+                + "\"tools\":[{\"name\":\"t\",\"inputSchema\":{\"type\":\"object\"}}]}}}}";
+
+        for (String durability : List.of("", MEMORY)) {
+            McpServerAdapter adapter = start(durability);
+
+            JsonNode result = call(adapter, null, null);
+
+            // The SDK's types have no tools: the request reaches the caller without them
+            assertFalse(result.toString().contains("\"tools\""), result.toString());
+            consumer.stop();
+            consumer = null;
+        }
+    }
+
+    @Test
+    void anUpstreamElicitationOfAToolThatMayOnlyListRootsShouldFailTheCall() throws Exception {
+        optIns = "mayListRoots: true";
+        refusesAnUpstreamRequest(MEMORY, "{\"confirm\":{\"method\":\"elicitation/create\","
+                + "\"params\":{\"message\":\"Confirm?\",\"requestedSchema\":"
+                + "{\"type\":\"object\",\"properties\":{}}}}}", "Confirm?");
     }
 }

@@ -485,7 +485,8 @@ class McpClientAdapterTest {
         McpClientException error =
                 assertThrows(McpClientException.class, () -> invoke(adapter));
 
-        assertTrue(error.getMessage().contains("mayElicit: true"), error.getMessage());
+        assertTrue(error.getMessage().contains("mayElicit, maySample or mayListRoots"),
+                error.getMessage());
     }
 
     /** An HTTP failure of the upstream fails the call with the adapter's own exception. */

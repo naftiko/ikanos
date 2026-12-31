@@ -19,9 +19,10 @@ only runs inside a capability. So, for each scenario, this script:
 The suite judges what the consumed adapter sent. The exposed server is only the way in, the way
 an MCP host reaches a consumed tool. When an upstream asks a question, Ikanos passes it to its
 own caller (``mayElicit: true``), and this script answers it as that caller's user would,
-accepting the form with a value for each field. Ikanos declares no sampling and no roots to an
-upstream, and has no user agent for an OAuth authorization code grant: nothing here answers in
-its place. What it cannot do is listed, with the reason, in mcp-client-expected-failures.yml.
+accepting the form with a value for each field. Ikanos declares sampling and roots to an
+upstream only for a tool with ``maySample`` or ``mayListRoots``, which this script never declares,
+and has no user agent for an OAuth authorization code grant: nothing here answers in its place.
+What it cannot do is listed, with the reason, in mcp-client-expected-failures.yml.
 
 Environment, all optional: IKANOS_JAR (default modules/ikanos-cli/target/ikanos.jar),
 IKANOS_JAVA_OPTS, IKANOS_CLIENT_SLOTS (how many Ikanos processes run at once, default: CPU count;

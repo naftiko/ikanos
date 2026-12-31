@@ -27,11 +27,13 @@ import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.execution.ClientRequests;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.Executions;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
+import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -52,7 +54,13 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>When the tool declares {@code mayElicit: true}, the call also declares the elicitation
  * capability, and an upstream's questions pass through to the caller, keyed under the calling
- * step's path. An upstream that asks without the declaration fails the call. In a journaled run,
+ * step's path. So do {@code maySample: true}, with the {@code sampling} capability and the
+ * upstream's {@code sampling/createMessage} requests, and {@code mayListRoots: true}, with the
+ * {@code roots} capability and its {@code roots/list} requests: each passes through unchanged, as
+ * a {@code sample} or {@code roots} step's own request does, and the caller's answer goes back as
+ * it is. The exposed side asks its caller to declare each of them before the call runs
+ * ({@link io.ikanos.engine.execution.Elicitation#modes}), so the upstream is told only what the
+ * caller declared. An upstream that asks for anything else fails the call. In a journaled run,
  * a send carries only the answers of the caller's latest round, and only once: an upstream that
  * asks the same key again, after rejecting an answer, asks the caller again.</p>
  */
@@ -67,9 +75,30 @@ final class UpstreamCall {
 
     private static final String TASKS = "io.modelcontextprotocol/tasks";
 
-    /** The only input request an upstream may send, and its only mode Ikanos passes on. */
+    /** The input requests an upstream may send, and the only elicitation mode Ikanos passes on. */
     private static final String ELICITATION_CREATE = "elicitation/create";
     private static final String FORM = "form";
+
+    /**
+     * What the upstream of a consumed tool may ask the caller for during a call: its
+     * {@code mayElicit}, {@code maySample} and {@code mayListRoots}.
+     */
+    record Asks(boolean elicit, boolean sample, boolean roots) {
+
+        /** Nothing: the upstream may ask for nothing. */
+        static final Asks NONE = new Asks(false, false, false);
+
+        /** What {@code tool} declares; nothing for {@code null}. */
+        static Asks of(McpClientToolSpec tool) {
+            return tool == null ? NONE
+                    : new Asks(tool.mayElicit(), tool.maySample(), tool.mayListRoots());
+        }
+
+        /** Whether the upstream may ask for anything. */
+        boolean any() {
+            return elicit || sample || roots;
+        }
+    }
 
     /** Field of a send and its outcome: the caller's round whose answers it sent. */
     private static final String ANSWERED_IN = "answeredIn";
@@ -80,7 +109,7 @@ final class UpstreamCall {
     private final String toolName;
     private final ObjectNode arguments;
     private final Map<String, Object> templates;
-    private final boolean mayElicit;
+    private final Asks asks;
     private final String prefix;
     private final Map<String, JsonNode> answers;
     private final Map<String, JsonNode> carried;
@@ -88,13 +117,13 @@ final class UpstreamCall {
     private final int latestRound;
 
     UpstreamCall(McpClientAdapter adapter, RestletUpstreamTransport transport, String toolName,
-            ObjectNode arguments, Map<String, Object> templates, boolean mayElicit) {
+            ObjectNode arguments, Map<String, Object> templates, Asks asks) {
         this.adapter = adapter;
         this.transport = transport;
         this.toolName = toolName;
         this.arguments = arguments;
         this.templates = templates;
-        this.mayElicit = mayElicit;
+        this.asks = asks;
         this.prefix = Executions.currentKeyPrefix();
         this.answers = answersUnder(prefix, ExecutionInputs.answers());
         this.carried = answersUnder(prefix, ExecutionInputs.carried());
@@ -315,8 +344,14 @@ final class UpstreamCall {
         }
         ObjectNode capabilities = params.putObject("_meta")
                 .putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES);
-        if (mayElicit) {
+        if (asks.elicit()) {
             capabilities.putObject("elicitation");
+        }
+        if (asks.sample()) {
+            capabilities.putObject(ClientRequests.SAMPLING);
+        }
+        if (asks.roots()) {
+            capabilities.putObject(ClientRequests.ROOTS);
         }
         if (journaled) {
             capabilities.putObject("extensions").putObject(TASKS);
@@ -456,13 +491,14 @@ final class UpstreamCall {
     /**
      * Fails the call unless the tool may ask and each of its input requests is one Ikanos declared
      * to the upstream and passes to its caller as its own: an {@code elicitation/create} in form
-     * mode. Any other request, such as {@code sampling/createMessage} or a URL-mode elicitation, is
-     * a capability neither Ikanos nor its caller declared.
+     * mode ({@code mayElicit}), a {@code sampling/createMessage} ({@code maySample}) or a
+     * {@code roots/list} ({@code mayListRoots}). Any other request, such as a URL-mode
+     * elicitation, is a capability neither Ikanos nor its caller declared.
      */
     private void requireDeclared(JsonNode requests) {
-        if (!mayElicit) {
+        if (!asks.any()) {
             throw new McpClientException(describe() + " asked for input, which it may only do "
-                    + "when the consumed tool declares mayElicit: true");
+                    + "when the consumed tool declares mayElicit, maySample or mayListRoots");
         }
         if (requests.isMissingNode()) {
             return;
@@ -473,16 +509,53 @@ final class UpstreamCall {
         for (String key : requests.propertyNames()) {
             JsonNode request = requests.get(key);
             String method = request.path("method").asString("");
+            if (ClientRequests.SAMPLING_METHOD.equals(method)) {
+                requireOptIn(asks.sample(), key, method, "maySample");
+                requirePlainSampling(key, request.path("params"));
+                continue;
+            }
+            if (ClientRequests.ROOTS_METHOD.equals(method)) {
+                requireOptIn(asks.roots(), key, method, "mayListRoots");
+                continue;
+            }
             if (!ELICITATION_CREATE.equals(method)) {
                 throw new McpClientException(describe() + " asked '" + key + "' with '" + method
-                        + "', but Ikanos only declares elicitation/create to an upstream");
+                        + "', which Ikanos never declares to an upstream");
             }
+            requireOptIn(asks.elicit(), key, method, "mayElicit");
             // Form is the mode of a request that names none.
             String mode = request.path("params").path("mode").asString(FORM);
             if (!FORM.equals(mode)) {
                 throw new McpClientException(describe() + " asked '" + key + "' with a '" + mode
                         + "' mode elicitation, but Ikanos only passes form mode to its caller");
             }
+        }
+    }
+
+    /** Fails the call when the request {@code method} needs the opt-in {@code field}, not declared. */
+    private void requireOptIn(boolean declared, String key, String method, String field) {
+        if (!declared) {
+            throw new McpClientException(describe() + " asked '" + key + "' with '" + method
+                    + "', which it may only do when the consumed tool declares " + field
+                    + ": true");
+        }
+    }
+
+    /**
+     * Fails the call when a sampling request asks for more than the bare {@code sampling}
+     * capability Ikanos declares: a context ({@code includeContext} other than {@code none}, which
+     * needs {@code sampling.context}) or tools ({@code tools}, {@code toolChoice}, which need
+     * {@code sampling.tools}; the SDK's types drop them before Ikanos sees the request, so this
+     * guards a later SDK that keeps them). Passed on, it would reach the caller as if granted,
+     * and could send the upstream context it was never given.
+     */
+    private void requirePlainSampling(String key, JsonNode params) {
+        String context = params.path("includeContext").asString("none");
+        if (params.has("tools") || params.has("toolChoice") || !"none".equals(context)) {
+            throw new McpClientException(describe() + " asked '" + key + "' for sampling with "
+                    + (params.has("tools") || params.has("toolChoice") ? "tools"
+                            : "includeContext '" + context + "'")
+                    + ", which Ikanos does not declare to an upstream");
         }
     }
 

@@ -4287,6 +4287,7 @@
               ],
               "enum": [
                 "verify",
+                "search",
                 "off",
                 false
               ]
@@ -4301,10 +4302,17 @@
                   ],
                   "enum": [
                     "verify",
+                    "search",
                     "off",
                     false
                   ],
                   "default": "verify"
+                },
+                "searchTool": {
+                  "type": "string",
+                  "minLength": 1,
+                  "default": "search-tools",
+                  "description": "Name of the upstream's search meta-tool that `mode: search` calls (and only it: `searchTool` needs `mode: search`), with `{ query: <tool name> }`: `search-tools` (Ikanos's own, served in its deferred mode, `?toolSearch=deferred` on the endpoint) by default; `search_tools` for a FastMCP BM25 search transform."
                 },
                 "card": {
                   "type": "string",
@@ -4312,14 +4320,38 @@
                   "pattern": "^(https?://[^/]+(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$"
                 }
               },
-              "required": [
-                "card"
+              "anyOf": [
+                {
+                  "required": [
+                    "card"
+                  ]
+                },
+                {
+                  "required": [
+                    "searchTool"
+                  ]
+                }
               ],
+              "if": {
+                "required": [
+                  "searchTool"
+                ]
+              },
+              "then": {
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "search"
+                  }
+                }
+              },
               "additionalProperties": false
             }
           ],
           "default": "verify",
-          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing, list the upstream resources (and resource templates, for a declared `uri` that is a template) and prompts and fail if a declared one is missing or a prompt does not declare a required upstream argument (a legacy upstream is checked for its tools and skills only), fetch each declared skill and fail if it is missing or not of its `pin` version; cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream; a `card` is still read when the capability loads), no output validation, except that an adapter whose resources subscribe, or whose items an exposed MCP adapter re-exposes, opens its `subscriptions/listen` stream in the background at start (MCP `2026-07-28`). YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`. An object gives the mode as `mode` and names the upstream's MCP Server Card (SEP-2127) as `card`: `discovery: { card: https://billing.example.com/mcp/server-card }`. The card is read when the capability loads: its first `streamable-http` remote gives `endpoint` when it is left out, and its `supportedProtocolVersions` the revision `protocolVersion: auto` speaks. A card gives no credential: a remote that asks for one needs `authentication`."
+          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing, list the upstream resources (and resource templates, for a declared `uri` that is a template) and prompts and fail if a declared one is missing or a prompt does not declare a required upstream argument (a legacy upstream is checked for its tools and skills only), fetch each declared skill and fail if it is missing or not of its `pin` version; cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream; a `card` is still read when the capability loads), no output validation, except that an adapter whose resources subscribe, or whose items an exposed MCP adapter re-exposes, opens its `subscriptions/listen` stream in the background at start (MCP `2026-07-28`). YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`. An object gives the mode as `mode` and names the upstream's MCP Server Card (SEP-2127) as `card`: `discovery: { card: https://billing.example.com/mcp/server-card }`. The card is read when the capability loads: its first `streamable-http` remote gives `endpoint` when it is left out, and its `supportedProtocolVersions` the revision `protocolVersion: auto` speaks. A card gives no credential: a remote that asks for one needs `authentication`. `search`: as `verify`, except that each declared tool is found by a call of the upstream's search meta-tool (`searchTool`, `search-tools` by default) with its name as the query, rather than in one full `tools/list`, for an upstream whose catalog is too large to list or that lists only its search meta-tools (progressive discovery); a declared tool its search leaves out is looked for in one `tools/list` (an upstream may pin a tool there and leave it out of its search results), and one missing from both fails the start. Only declared tools are callable, each directly with `tools/call`, with the definition the search gave (its `x-mcp-header` annotations and its `outputSchema`); a tools list change searches them again."
         },
         "tools": {
           "type": "object",
@@ -4373,10 +4405,16 @@
             "auto"
           ],
           "default": "auto",
-          "description": "MCP revision spoken with the upstream. `modern`: `2026-07-28` only, stateless. `legacy`: `2025-11-25`, with no `server/discover` probe (reach an earlier revision with `auto`), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance (another replica opens its own). `auto` (default): whichever the server speaks, `2024-11-05` to `2026-07-28`, found with a `server/discover` probe and remembered for the endpoint until the process ends. A legacy upstream serves tools, resources, prompts and skills only: it runs no upstream task (a call waits for the tool's result), an upstream question (`mayElicit`) fails the call, its progress is not passed on, it is not listened to (`subscribe`) and completes no argument (`completion/complete`). Legacy calls of one adapter are sent one at a time, each with its own credential and trace context."
+          "description": "MCP revision spoken with the upstream. `modern`: `2026-07-28` only, stateless. `legacy`: `2025-11-25`, with no `server/discover` probe (reach an earlier revision with `auto`), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance (another replica opens its own). `auto` (default): whichever the server speaks, `2024-11-05` to `2026-07-28`, found with a `server/discover` probe and remembered for the endpoint until the process ends. A legacy upstream serves tools, resources, prompts and skills only: it runs no upstream task (a call waits for the tool's result), an upstream question (`mayElicit`) fails the call, `files`, `maySample` and `mayListRoots` are not declared to it (they go in each request's `_meta`, which a legacy upstream does not read; a warning at start says so), its progress is not passed on, it is not listened to (`subscribe`) and completes no argument (`completion/complete`). Legacy calls of one adapter are sent one at a time, each with its own credential and trace context."
         },
         "logging": {
           "$ref": "#/$defs/ConsumedMcpLogging"
+        },
+        "files": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false,
+          "description": "Experimental: turns on the draft MCP files extension (`io.modelcontextprotocol/files`) with this upstream. `files: {}` declares the extension, with its `download` setting, on each request, so the upstream lists and serves its tools that take or return files. A file argument passes inline (`data`, base64), as the caller sent it: Ikanos declares no `upload` setting, so an upstream that asks for an out-of-band upload (`upload_required`) fails the call. A result that lists download targets gives one as its response document: `{ url, size, mimeType, name, digest, expiresAt }` for its single target, a URL sent with no credential (`credentials: omit`), which an exposed tool with `download` hands to its own caller (without the `digest`, which the pass-through does not carry); a result with several targets, with one whose `url` is not absolute `https` (or `http` on a loopback host), or with one that needs the upstream's credential (`credentials: include`, a `path`) or headers, fails the call. Without `files`, nothing of the extension is declared and a tool that takes a file is usually not listed by the upstream."
         }
       },
       "required": [
@@ -4421,7 +4459,10 @@
               ],
               "properties": {
                 "discovery": {
-                  "type": "object"
+                  "type": "object",
+                  "required": [
+                    "card"
+                  ]
                 }
               }
             }
@@ -4631,6 +4672,16 @@
           "type": "boolean",
           "default": false,
           "description": "If true, the upstream may ask for input during a call to this tool, and its questions pass through to the caller of the flow or operation that calls it, keyed under the calling step's path. A flow that calls such a tool asks for input, as one with an `elicit` step does. An upstream that asks without this declaration fails the step."
+        },
+        "maySample": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, the upstream may ask the caller's model for a completion (`sampling/createMessage`) during a call to this tool: Ikanos declares the `sampling` capability to the upstream for that call, and the request passes through to the caller as an input request, as a `sample` step's does, keyed under the calling step's path; the caller's answer goes back as it is. An MCP caller must declare `sampling` (as for a `sample` step), so the upstream is told only what the caller declared. An upstream that asks without this declaration fails the step."
+        },
+        "mayListRoots": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, the upstream may ask for the caller's roots (`roots/list`) during a call to this tool: Ikanos declares the `roots` capability to the upstream for that call, and the request passes through to the caller as an input request, as a `roots` step's does, keyed under the calling step's path; the caller's answer goes back as it is. An MCP caller must declare `roots` (as for a `roots` step), so the upstream is told only what the caller declared. An upstream that asks without this declaration fails the step."
         }
       },
       "required": [

@@ -622,7 +622,8 @@ rules:
     message: "A step that asks the caller (`elicit`, `sample` or `roots`) after a call that is not read-only needs a durability mode."
     description: >
       Under the `none` durability mode, an answer to an `elicit` step (or to a
-      `sample` or `roots` step, which ask the caller too) replays
+      `sample` or `roots` step, or to a call to a consumed MCP tool declared
+      `mayElicit`, `maySample` or `mayListRoots`, which ask the caller too) replays
       the steps from the start with the answers collected so far (a stateless
       multi round-trip request). Every call before the question therefore runs
       again on each answer, which is only harmless when it is read-only: a
@@ -663,7 +664,8 @@ rules:
       step asks for the client's roots: only an MCP client can answer them, and
       only one that declares the `sampling` or `roots` capability. A REST caller
       declares no capabilities, and has no roots. A REST operation must not
-      reach such a step, directly or through the flows it calls or references
+      reach such a step, nor a consumed MCP tool with `maySample` or
+      `mayListRoots`, directly or through the flows it calls or references
       (a flow shared with an MCP tool included): expose the flow through an MCP
       tool only, or remove the step. The engine refuses it at load.
     severity: error
@@ -1780,7 +1782,8 @@ rules:
       a tool `content` item, that embeds, by a literal URI, a resource that may
       ask for input (an `elicit`, `sample` or `roots` step at any depth, or a
       call, through its `call:` or a `call` step, to a
-      consumed MCP tool declared `mayElicit: true` or a flow that may ask) fails
+      consumed MCP tool declared `mayElicit`, `maySample` or `mayListRoots: true`,
+      or a flow that may ask) fails
       every `prompts/get` of the prompt, or makes every call of the tool an error
       result: the engine refuses to load the adapter.
       The resource is the first one that serves the URI, as `resources/read`
@@ -2862,7 +2865,8 @@ rules:
       The retry of an out-of-band upload runs the tool directly: its `requestState`
       cannot also carry answers to questions. A tool that takes files out of band (a
       `ref` to a flow with `upload`, or hosted uploads) and may ask for input
-      (`elicit`) makes the adapter fail to load.
+      (an `elicit`, `sample` or `roots` step, or a consumed MCP tool declared
+      `mayElicit`, `maySample` or `mayListRoots`) makes the adapter fail to load.
     severity: error
     recommended: true
     given: "$"
