@@ -1,1 +1,1 @@
-{"schemaVersion":1,"label":"trivy","message":"4 high","color":"orange"}
+{"schemaVersion":1,"label":"trivy","message":"scan failed","color":"red"}
