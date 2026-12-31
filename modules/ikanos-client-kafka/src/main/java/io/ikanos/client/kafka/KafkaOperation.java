@@ -14,7 +14,6 @@
 package io.ikanos.client.kafka;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,9 +44,10 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>The key, the headers and the value are templates of the declared inputs, the bindings and the
  * caller's claims only: any other name is refused at load, so a misspelled input cannot publish
- * an empty field (a name inside a section is optional, and not checked). So is what would publish
- * every value it holds: a whole bind namespace, a section opened on one, or {@code {{.}}} where
- * it is the whole scope. The topic is resolved from the bindings once: a caller never chooses it.</p>
+ * an empty field (a name inside a section is optional, and may be unknown). So is what would
+ * publish every value it holds: a whole bind namespace, in a section too, a section opened on
+ * one, or {@code {{.}}} where it is the whole scope. The topic is resolved from the bindings
+ * once: a caller never chooses it.</p>
  */
 final class KafkaOperation {
 
@@ -158,11 +158,10 @@ final class KafkaOperation {
             throw undeclared(field, unknown);
         }
         if (rendersEverything(template)) {
-            throw new IllegalArgumentException(where + " " + field + " uses {{.}}, which holds"
-                    + " every input and binding: name one of them");
+            throw new IllegalArgumentException(where + " " + field + " uses {{.}} or {{this}},"
+                    + " which holds every input and binding: name one of them");
         }
-        List<String> namespaces = new ArrayList<>(Templates.namespaceVariables(template, bound));
-        namespaces.addAll(namespaceSections(template, bound));
+        List<String> namespaces = wholeNamespaces(template, bound);
         if (!namespaces.isEmpty()) {
             throw new IllegalArgumentException(where + " " + field + " "
                     + Templates.describeNamespaceVariables(namespaces));
@@ -170,19 +169,21 @@ final class KafkaOperation {
     }
 
     /**
-     * Whether {@code {{.}}} is used where it is every value of the call: outside a section, or in
-     * one that keeps the outer scope, an inverted section or one on a boolean input.
+     * Whether {@code {{.}}} or {@code {{this}}} is used where it is every value of the call:
+     * outside a section, or in one that keeps the outer scope, an inverted section or one on a
+     * boolean input.
      */
     private boolean rendersEverything(String template) {
         boolean[] found = new boolean[1];
         visit(template, new TagVisitor() {
             @Override
             public void visitVariable(String name) {
-                found[0] |= ".".equals(name.trim());
+                found[0] |= isCurrentScope(name);
             }
 
             @Override
             public boolean visitSection(String name) {
+                found[0] |= isCurrentScope(name);
                 return spec.getInputParameters().stream().anyMatch(input ->
                         name.trim().equals(input.getName())
                                 && "boolean".equalsIgnoreCase(input.getType()));
@@ -192,21 +193,32 @@ final class KafkaOperation {
     }
 
     /**
-     * The sections, nested ones included, opened on a whole bind namespace: inside one,
-     * {@code {{.}}} renders every value the namespace holds.
+     * The whole bind namespaces a template reads, as a variable or as a section, in which
+     * {@code {{.}}} is every value the namespace holds. Those inside a section are listed too.
      */
-    private static Set<String> namespaceSections(String template, Map<String, Object> bound) {
+    private static List<String> wholeNamespaces(String template, Map<String, Object> bound) {
         Set<String> found = new LinkedHashSet<>();
         visit(template, new TagVisitor() {
             @Override
-            public boolean visitSection(String name) {
-                if (Templates.lookupVariable(name, bound) instanceof Map) {
+            public void visitVariable(String name) {
+                // Inside a section, the current scope is its value: see rendersEverything
+                if (!isCurrentScope(name)
+                        && Templates.lookupVariable(name, bound) instanceof Map) {
                     found.add(name);
                 }
+            }
+
+            @Override
+            public boolean visitSection(String name) {
+                visitVariable(name);
                 return true;
             }
         });
-        return found;
+        return List.copyOf(found);
+    }
+
+    private static boolean isCurrentScope(String name) {
+        return ".".equals(name.trim()) || "this".equals(name.trim());
     }
 
     private static void visit(String template, Mustache.Visitor visitor) {

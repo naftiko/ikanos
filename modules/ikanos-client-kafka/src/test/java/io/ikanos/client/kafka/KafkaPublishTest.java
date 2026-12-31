@@ -310,17 +310,20 @@ class KafkaPublishTest {
                 "headers: { a: '{{ . }}' }\nvalue: {}\n", "value: { a: '{{.}}' }\n",
                 "value: '{{.}}'\nvalueFormat: string\n",
                 "value: { a: '{{^order}}{{.}}{{/order}}' }\n",
-                "value: { a: '{{#is-paid}}{{.}}{{/is-paid}}' }\n")) {
+                "value: { a: '{{#is-paid}}{{.}}{{/is-paid}}' }\n",
+                "value: { a: '{{#is-paid}}{{this}}{{/is-paid}}' }\n")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> withObject(fields), fields);
-            assertTrue(error.getMessage().contains("{{.}}"), error.getMessage());
+            assertTrue(error.getMessage().contains("every input and binding"),
+                    error.getMessage());
         }
     }
 
     @Test
-    void theAdapterShouldRefuseASectionOpenedOnABindNamespace() {
+    void theAdapterShouldRefuseABindNamespaceInsideASectionOrOpenedAsOne() {
         for (String template : List.of("{{#secrets}}{{.}}{{/secrets}}",
-                "{{#order}}{{#secrets}}{{.}}{{/secrets}}{{/order}}")) {
+                "{{#order}}{{#secrets}}{{.}}{{/secrets}}{{/order}}",
+                "{{#order}}{{secrets}}{{/order}}", "{{^is-paid}}{{secrets}}{{/is-paid}}")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> withObject("value: { a: '" + template + "' }\n"), template);
             assertTrue(error.getMessage().contains("whole bind namespace"), error.getMessage());
@@ -329,10 +332,13 @@ class KafkaPublishTest {
 
     @Test
     void aSectionOfAnInputShouldRenderItsItems() throws Exception {
-        withObject("value: { a: '{{#order.refs}}{{.}};{{/order.refs}}' }\n")
-                .prepare("publish", Map.of("order", Map.of("refs", List.of("r1", "r2"))))
+        withObject("""
+                value:
+                  a: '{{#order.refs}}{{.}};{{/order.refs}}'
+                  b: '{{#order.refs}}{{#this}}{{this}};{{/this}}{{/order.refs}}'
+                """).prepare("publish", Map.of("order", Map.of("refs", List.of("r1", "r2"))))
                 .invoke();
-        assertEquals("{\"a\":\"r1;r2;\"}", text(published().value()));
+        assertEquals("{\"a\":\"r1;r2;\",\"b\":\"r1;r2;\"}", text(published().value()));
     }
 
     @Test
