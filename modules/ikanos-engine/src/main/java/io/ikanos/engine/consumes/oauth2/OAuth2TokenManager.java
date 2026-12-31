@@ -50,6 +50,7 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Preference;
 import org.restlet.representation.Representation;
+import org.slf4j.MDC;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
@@ -110,6 +111,10 @@ import tools.jackson.databind.node.ObjectNode;
  * for the new one ({@link #SHARED_WAIT}). The entries are keyed by a digest of what the token is
  * for (grant, client, endpoint, scopes, resource), so a changed configuration never picks up a
  * token issued for the old one. Under {@code none}, everything stays in memory, as above.</p>
+ *
+ * <p>In every mode, a token request runs on a thread of its own ({@link #uninterrupted}), so a
+ * cancelled call never loses the refresh token the answer carries (#1596). That call then fails
+ * rather than reach the API.</p>
  *
  * <p>A rotating refresh token is good once: sent again, it makes some servers revoke every token
  * of the family (RFC 9700 §4.14.2). So with {@code refreshToken}, a replica of a
@@ -372,7 +377,7 @@ public final class OAuth2TokenManager {
             now = clock.instant();
             Token renewed = current;
             if (renewed != null && now.isBefore(renewed.renewAt())) {
-                return renewed.value();
+                return unlessCancelled(renewed.value());
             }
             return obtain(now, refusedToken);
         } finally {
@@ -420,7 +425,7 @@ public final class OAuth2TokenManager {
         lock.lock();
         try {
             if (current != null && !current.value().equals(failedToken)) {
-                return current.value();
+                return unlessCancelled(current.value());
             }
             Instant now = clock.instant();
             // Another replica may have renewed it already
@@ -428,7 +433,7 @@ public final class OAuth2TokenManager {
             if (shared != null && !shared.value().equals(failedToken)
                     && now.isBefore(shared.expiresAt())) {
                 current = shared;
-                return shared.value();
+                return unlessCancelled(shared.value());
             }
             if (now.isBefore(lastRenewal.plus(MIN_RENEWAL_INTERVAL))) {
                 return null;
@@ -456,25 +461,29 @@ public final class OAuth2TokenManager {
      * @param refused the token the API refused, never taken from the store again, or {@code null}
      */
     private String obtain(Instant now, String refused) {
-        if (state == null) {
-            return fetch(now);
-        }
-        return uninterrupted(() -> obtainShared(now, refused));
+        return uninterrupted(() -> state == null ? fetch(now) : obtainShared(now, refused));
     }
 
     /**
      * Runs {@code work} on a thread of its own and waits for it, whatever interrupts the caller,
      * such as a cancelled task: an interrupt would drop the answer that carries the next refresh
      * token, or the write that keeps it, after the server spent the old one. Only the waits for
-     * another replica end once the caller is gone ({@link #callerGone}). Called with {@link #lock} held, which {@code work} runs under.
+     * another replica end once the caller is gone ({@link #callerGone}). Called with {@link #lock}
+     * held, which {@code work} runs under.
+     *
+     * @throws TokenUnavailableException when the caller was interrupted meanwhile
      */
     private String uninterrupted(Supplier<String> work) {
         callerGone = false;
         Context restlet = Context.getCurrent();
+        Map<String, String> logContext = MDC.getCopyOfContextMap();
         CompletableFuture<String> result = new CompletableFuture<>();
         Thread.ofVirtual().name("ikanos-token-refresh")
                 .start(io.opentelemetry.context.Context.current().wrap(() -> {
                     Context.setCurrent(restlet);
+                    if (logContext != null) {
+                        MDC.setContextMap(logContext);
+                    }
                     try {
                         result.complete(work.get());
                     } catch (Throwable e) {
@@ -484,7 +493,12 @@ public final class OAuth2TokenManager {
         try {
             while (true) {
                 try {
-                    return result.get();
+                    String token = result.get();
+                    if (callerGone) {
+                        // Before the check below, which reads the flag that get() cleared
+                        Thread.currentThread().interrupt();
+                    }
+                    return unlessCancelled(token);
                 } catch (InterruptedException e) {
                     callerGone = true;
                 }
@@ -500,6 +514,18 @@ public final class OAuth2TokenManager {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    /**
+     * The token for a call that waited for it, its own request or another call's. A call cancelled
+     * meanwhile must not reach the API, which could run it and have its answer dropped: the token
+     * stays for the next one. Leaves the interrupt flag set.
+     */
+    private String unlessCancelled(String token) {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new TokenUnavailableException(namespace, 1);
+        }
+        return token;
     }
 
     /** {@link #obtain} under a durability mode. */

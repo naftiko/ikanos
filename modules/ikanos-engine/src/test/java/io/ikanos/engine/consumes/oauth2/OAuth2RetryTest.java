@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.oauth2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
@@ -58,11 +59,16 @@ class OAuth2RetryTest {
     private final InMemoryMetricReader metrics = InMemoryMetricReader.create();
     private final AtomicInteger tokenRequests = new AtomicInteger();
     private volatile boolean tokenEndpointFails;
+    /** Interrupted by the second token request. */
+    private volatile Thread cancelled;
 
     private final Restlet tokenEndpoint = new Restlet() {
         @Override
         public void handle(Request request, Response response) {
             int n = tokenRequests.incrementAndGet();
+            if (n == 2 && cancelled != null) {
+                cancelled.interrupt();
+            }
             if (tokenEndpointFails) {
                 response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
                 return;
@@ -153,6 +159,22 @@ class OAuth2RetryTest {
         assertEquals(Status.SUCCESS_OK, response.getStatus());
         assertEquals("ok", response.getEntity().getText());
         assertEquals(List.of("tok-1", "tok-2"), api.tokens);
+        assertEquals(2, tokenRequests.get());
+    }
+
+    @Test
+    void aCallCancelledDuringTheRenewalShouldNotBeSentAgain() {
+        OAuth2TokenManager tokens = tokens();
+        Api api = new Api("tok-2");
+        Request request = request(tokens);
+        cancelled = Thread.currentThread();
+
+        assertThrows(TokenUnavailableException.class,
+                () -> OAuth2Retry.handle(api, request, new Response(request), tokens));
+
+        assertTrue(Thread.interrupted(), "the caller still learns it was cancelled");
+        assertEquals(List.of("tok-1"), api.tokens);
+        assertEquals("tok-2", tokens.token(CallerKey.SERVICE), "kept for the next call");
         assertEquals(2, tokenRequests.get());
     }
 

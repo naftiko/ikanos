@@ -101,6 +101,8 @@ class OAuth2TokenManagerTest {
         volatile int status = 200;
         volatile String answer = token("tok-1", 3600);
         volatile long delayMillis;
+        /** Runs once the request is received, before the answer. */
+        volatile Runnable received = () -> { };
 
         @Override
         public synchronized void handle(Request request, Response response) {
@@ -110,11 +112,15 @@ class OAuth2TokenManagerTest {
             } catch (Exception e) {
                 bodies.add(null);
             }
+            received.run();
             if (delayMillis > 0) {
                 try {
                     Thread.sleep(delayMillis);
                 } catch (InterruptedException e) {
+                    // As an HTTP client does: an interrupt of the thread that waits drops the answer
                     Thread.currentThread().interrupt();
+                    response.setStatus(Status.CONNECTOR_ERROR_COMMUNICATION);
+                    return;
                 }
             }
             response.setStatus(Status.valueOf(status));
@@ -711,6 +717,80 @@ class OAuth2TokenManagerTest {
         String message = e.getCause().getMessage();
         assertFalse(message.contains("rt-literal-value"), message);
         assertTrue(message.contains("the refreshToken bind"), message);
+    }
+
+    /** #1596: without durability, there is no store to read the rotated token back from. */
+    @Test
+    void cancelledCallShouldNotLoseTheRotatedRefreshToken() {
+        OAuth2TokenManager manager = refreshManager("clientSecretBasic");
+        Thread caller = Thread.currentThread();
+        endpoint.answer = rotating("tok-1", "rt-2");
+        endpoint.delayMillis = 200;
+        endpoint.received = caller::interrupt;
+
+        // A cancelled call must not go on to the API
+        assertThrows(TokenUnavailableException.class, () -> manager.token(CallerKey.SERVICE));
+        assertTrue(Thread.interrupted(), "the caller still learns it was cancelled");
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE), "kept for the next call");
+        assertEquals(1, endpoint.requests.size());
+        endpoint.received = () -> { };
+        endpoint.delayMillis = 0;
+        endpoint.answer = rotating("tok-2", "rt-3");
+        clock.advance(3600);
+        assertEquals("tok-2", manager.token(CallerKey.SERVICE));
+
+        assertEquals(2, endpoint.requests.size());
+        assertEquals("rt-2", endpoint.form(1).getFirstValue("refresh_token"),
+                "the token the server already spent is never sent again");
+    }
+
+    @Test
+    void callCancelledWhileAnotherRefreshesShouldNotGetTheToken() throws Exception {
+        OAuth2TokenManager manager = refreshManager("clientSecretBasic");
+        endpoint.answer = rotating("tok-1", "rt-2");
+        CountDownLatch sent = new CountDownLatch(1);
+        CountDownLatch answer = new CountDownLatch(1);
+        endpoint.received = () -> {
+            sent.countDown();
+            try {
+                assertTrue(answer.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        AtomicReference<Object> outcome = new AtomicReference<>();
+        AtomicReference<Boolean> flag = new AtomicReference<>();
+        ExecutorService refreshing = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> first = refreshing.submit(() -> manager.token(CallerKey.SERVICE));
+            assertTrue(sent.await(30, TimeUnit.SECONDS));
+            Thread queued = new Thread(() -> {
+                try {
+                    outcome.set(manager.token(CallerKey.SERVICE));
+                } catch (RuntimeException e) {
+                    outcome.set(e);
+                }
+                flag.set(Thread.currentThread().isInterrupted());
+            });
+            queued.start();
+            // Queued behind the refresh: any earlier, it could find the token already there
+            for (int i = 0; i < 3000 && queued.getState() != Thread.State.WAITING; i++) {
+                Thread.sleep(10);
+            }
+            assertEquals(Thread.State.WAITING, queued.getState());
+            queued.interrupt();
+            answer.countDown();
+
+            assertEquals("tok-1", first.get(30, TimeUnit.SECONDS));
+            queued.join(30_000);
+        } finally {
+            answer.countDown();
+            refreshing.shutdownNow();
+        }
+        assertTrue(outcome.get() instanceof TokenUnavailableException,
+                String.valueOf(outcome.get()));
+        assertEquals(true, flag.get(), "the caller still learns it was cancelled");
+        assertEquals(1, endpoint.requests.size());
     }
 
     @Test
