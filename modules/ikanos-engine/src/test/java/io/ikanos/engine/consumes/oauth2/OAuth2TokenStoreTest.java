@@ -669,4 +669,37 @@ class OAuth2TokenStoreTest {
         assertEquals(1, unavailable.getRetryAfterSeconds());
         assertEquals(0, endpoint.count());
     }
+
+    private OAuth2TokenManager signedIn(String owner, String refreshToken, String accessToken) {
+        ConsumedOAuth2AuthenticationSpec spec = new ConsumedOAuth2AuthenticationSpec();
+        spec.setGrant("authorizationCode");
+        spec.setIssuer("https://login.example.com");
+        spec.setAuthorizationEndpoint("https://login.example.com/authorize");
+        spec.setTokenEndpoint("https://login.example.com/token");
+        spec.setClientId("crm-client");
+        spec.setLogin("{{LOGIN}}");
+        return replica(owner, spec, Map.of("LOGIN", new OAuth2Login("https://login.example.com",
+                OAuth2Login.Registration.DECLARED, "crm-client", null, null, "none", null, null,
+                null, List.of(), refreshToken, accessToken, null).toJson()));
+    }
+
+    @Test
+    void rotatedTokenOfALoginShouldServeAfterARestartUntilTheNextLogin() {
+        endpoint.answers.add(token("tok-1", 60, "rotated-1"));
+        assertEquals("tok-1", signedIn("pod-a", "login-1", null).token(CallerKey.SERVICE));
+        clock.advance(Duration.ofSeconds(120));
+        assertEquals("tok-2", signedIn("pod-a2", "login-1", null).token(CallerKey.SERVICE));
+        assertEquals("rotated-1", endpoint.forms.get(1).getFirstValue("refresh_token"));
+
+        assertEquals("tok-3", signedIn("pod-a3", "login-2", null).token(CallerKey.SERVICE));
+        assertEquals("login-2", endpoint.forms.get(2).getFirstValue("refresh_token"));
+    }
+
+    @Test
+    void accessTokenOfALoginShouldServeWithAStoreAndGiveWayToTheNextLogin() {
+        assertEquals("access-1", signedIn("pod-a", null, "access-1").token(CallerKey.SERVICE));
+        assertEquals("access-1", signedIn("pod-b", null, "access-1").token(CallerKey.SERVICE));
+        assertEquals("access-2", signedIn("pod-a2", null, "access-2").token(CallerKey.SERVICE));
+        assertEquals(0, endpoint.count());
+    }
 }

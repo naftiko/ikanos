@@ -28,7 +28,9 @@ import org.restlet.data.Preference;
 import org.restlet.data.Status;
 import org.restlet.representation.Representation;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.consumes.oauth2.AuthorizationServer;
 import io.ikanos.engine.consumes.oauth2.BearerChallenge;
+import io.ikanos.engine.consumes.oauth2.SignInTarget;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
 import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.engine.util.SecureUris;
@@ -107,9 +109,33 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
     @Override
     public Discovered discover() {
+        SignInTarget target = target(false);
+        AuthorizationServer server = target.server();
+        // The endpoint's canonical URI is what the adapter sends already
+        String resource = McpClientAdapter.canonicalResource(target.resource())
+                .equals(McpClientAdapter.canonicalResource(endpoint)) ? null : target.resource();
+        return new Discovered(server.issuer(), server.tokenEndpoint(), target.scopes(),
+                server.authMethods(), server.signingAlgorithms(), resource);
+    }
+
+    /**
+     * Where a user signs in (#1336): the same checks, also of the authorization endpoint. When the
+     * adapter declares no {@code issuer}, the one authorization server the metadata lists: the
+     * user sees where they sign in, and the login is then bound to it.
+     */
+    SignInTarget signInTarget() {
+        return target(true);
+    }
+
+    private SignInTarget target(boolean signIn) {
         Map<String, String> challenge = probe();
         JsonNode resourceMetadata = protectedResourceMetadata(challenge.get("resource_metadata"));
-        String issuer = authorizationServer(resourceMetadata);
+        if (signIn && resourceMetadata.path("resource").asString().contains("#")) {
+            throw new DiscoveryException("the protected resource metadata of " + endpoint
+                    + " names a resource with a fragment, which no token can be asked for"
+                    + " (RFC 8707)");
+        }
+        String issuer = authorizationServer(resourceMetadata, signIn);
         JsonNode serverMetadata = authorizationServerMetadata(issuer);
 
         String tokenEndpoint = serverMetadata.path("token_endpoint").asString(null);
@@ -118,15 +144,41 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
                     + " has no token_endpoint");
         }
         requireSecure(tokenEndpoint, "the token endpoint of authorization server " + issuer);
+        String authorizationEndpoint = null;
+        String registrationEndpoint = null;
+        if (signIn) {
+            authorizationEndpoint = optional(serverMetadata, "authorization_endpoint", issuer);
+            registrationEndpoint = optional(serverMetadata, "registration_endpoint", issuer);
+            if (authorizationEndpoint == null) {
+                throw new DiscoveryException("the metadata of authorization server " + issuer
+                        + " has no authorization_endpoint: no user can sign in there");
+            }
+        }
 
         List<String> scopes = BearerChallenge.scopes(challenge.get("scope"));
         if (scopes.isEmpty()) {
             scopes = BearerChallenge.scopes(
                     String.join(" ", strings(resourceMetadata.get("scopes_supported"))));
         }
-        return new Discovered(issuer, tokenEndpoint, scopes,
+        return new SignInTarget(new AuthorizationServer(issuer, authorizationEndpoint,
+                tokenEndpoint, registrationEndpoint,
+                strings(serverMetadata.get("scopes_supported")),
                 strings(serverMetadata.get("token_endpoint_auth_methods_supported")),
-                strings(serverMetadata.get("token_endpoint_auth_signing_alg_values_supported")));
+                strings(serverMetadata.get("token_endpoint_auth_signing_alg_values_supported")),
+                strings(serverMetadata.get("code_challenge_methods_supported")),
+                serverMetadata.path("client_id_metadata_document_supported").asBoolean(false),
+                serverMetadata.path("authorization_response_iss_parameter_supported")
+                        .asBoolean(false), true),
+                resourceMetadata.path("resource").asString(), scopes);
+    }
+
+    private String optional(JsonNode serverMetadata, String name, String issuer) {
+        String url = serverMetadata.path(name).asString(null);
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        requireSecure(url, "the " + name + " of authorization server " + issuer);
+        return url;
     }
 
     /** The server's {@code Bearer} challenge to a request without a token; empty for none. */
@@ -160,18 +212,34 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         } else {
             candidates.addAll(wellKnown(endpoint, "oauth-protected-resource", false));
         }
-        JsonNode metadata = firstFound(candidates, "protected resource metadata of " + endpoint);
+        Found found = firstFound(candidates, "protected resource metadata of " + endpoint);
+        JsonNode metadata = found.document();
         String declared = metadata.path("resource").asString(null);
-        if (declared == null || !McpClientAdapter.canonicalResource(declared)
-                .equals(McpClientAdapter.canonicalResource(endpoint))) {
+        // Metadata at the root well-known URI describes the origin, as RFC 9728 §3.3 derives
+        // that URI from it; an endpoint under the origin is then part of that resource
+        boolean origin = declared != null && (challenged == null || challenged.isBlank())
+                && found.url().equals(origin(endpoint) + "/.well-known/oauth-protected-resource")
+                && McpClientAdapter.canonicalResource(declared)
+                        .equals(McpClientAdapter.canonicalResource(origin(endpoint)));
+        if (declared == null || !(origin || McpClientAdapter.canonicalResource(declared)
+                .equals(McpClientAdapter.canonicalResource(endpoint)))) {
             throw new DiscoveryException("the protected resource metadata of " + endpoint
                     + " names another resource than " + endpoint);
         }
         return metadata;
     }
 
-    private String authorizationServer(JsonNode resourceMetadata) {
+    private String authorizationServer(JsonNode resourceMetadata, boolean signIn) {
         List<String> servers = strings(resourceMetadata.get("authorization_servers"));
+        if (signIn && (declaredIssuer == null || declaredIssuer.isBlank())) {
+            if (servers.size() == 1) {
+                return servers.getFirst();
+            }
+            throw new DiscoveryException("the protected resource metadata of " + endpoint
+                    + (servers.isEmpty() ? " lists no authorization server"
+                            : " lists several authorization servers (" + String.join(", ", servers)
+                                    + "): name the one to sign in at in issuer"));
+        }
         if (declaredIssuer == null || declaredIssuer.isBlank()) {
             throw new DiscoveryException("the adapter declares no issuer: name the authorization"
                     + " server its credentials belong to");
@@ -192,7 +260,7 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         candidates.addAll(wellKnown(issuer, "openid-configuration", true));
         // Only the path-inserted and path-appended forms of this issuer: never the root's
         JsonNode metadata = firstFound(dedupe(candidates),
-                "metadata of authorization server " + issuer);
+                "metadata of authorization server " + issuer).document();
         if (!issuer.equals(metadata.path("issuer").asString(null))) {
             throw new DiscoveryException("the metadata of authorization server " + issuer
                     + " declares another issuer");
@@ -215,7 +283,7 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         if (uri.getScheme() == null || uri.getRawAuthority() == null) {
             throw new DiscoveryException(url + " is not an absolute URI");
         }
-        String origin = uri.getScheme() + "://" + uri.getRawAuthority();
+        String origin = origin(url);
         String path = uri.getRawPath() == null ? "" : uri.getRawPath();
         while (path.endsWith("/")) {
             path = path.substring(0, path.length() - 1);
@@ -230,6 +298,12 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         return urls;
     }
 
+    /** The scheme and authority of an absolute URI. */
+    static String origin(String url) {
+        URI uri = URI.create(url);
+        return uri.getScheme() + "://" + uri.getRawAuthority();
+    }
+
     private static List<String> dedupe(List<String> urls) {
         List<String> unique = new ArrayList<>();
         for (String url : urls) {
@@ -240,13 +314,16 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         return unique;
     }
 
+    private record Found(String url, JsonNode document) {
+    }
+
     /** The first candidate that answers a JSON object; fails naming every URL tried. */
-    private JsonNode firstFound(List<String> candidates, String what) {
+    private Found firstFound(List<String> candidates, String what) {
         for (String url : candidates) {
             requireSecure(url, "the URL of the " + what);
             JsonNode found = fetch(url);
             if (found != null) {
-                return found;
+                return new Found(url, found);
             }
         }
         throw new DiscoveryException("no " + what + " at " + String.join(" or ", candidates));

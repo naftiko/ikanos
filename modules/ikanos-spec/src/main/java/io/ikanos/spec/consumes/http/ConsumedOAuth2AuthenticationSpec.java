@@ -29,7 +29,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * tokens callers send. {@link ConsumedAuthenticationDeserializer} picks this class on
  * {@code ConsumesHttp} and {@code ConsumesMcp}.</p>
  *
- * <p>{@code clientSecret}, {@code privateKey} and {@code refreshToken} hold the {@code binds}
+ * <p>{@code clientSecret}, {@code privateKey}, {@code refreshToken} and {@code login} hold the {@code binds}
  * reference as written, such as {@code {{secrets.CLIENT_SECRET}}}, never the secret itself.
  * {@link #toString()} prints none of them.</p>
  *
@@ -49,6 +49,15 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     /** {@code grant: refreshToken}. */
     public static final String GRANT_REFRESH_TOKEN = "refreshToken";
+
+    /** {@code grant: authorizationCode}: a user signs in once, with {@code ikanos auth login}. */
+    public static final String GRANT_AUTHORIZATION_CODE = "authorizationCode";
+
+    /** {@code registration: dynamic}, the default. */
+    public static final String REGISTRATION_DYNAMIC = "dynamic";
+
+    /** {@code registration: none}: a client is never registered dynamically. */
+    public static final String REGISTRATION_NONE = "none";
 
     /** {@code clientAuthentication: clientSecretBasic}. */
     public static final String CLIENT_SECRET_BASIC = "clientSecretBasic";
@@ -70,6 +79,12 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     private final AtomicReference<String> grant = new AtomicReference<>();
     private final AtomicReference<String> tokenEndpoint = new AtomicReference<>();
+    private final AtomicReference<String> authorizationEndpoint = new AtomicReference<>();
+    private final AtomicReference<String> clientMetadataUrl = new AtomicReference<>();
+    private final AtomicReference<String> registration = new AtomicReference<>();
+    private final AtomicReference<String> login = new AtomicReference<>();
+    private final AtomicReference<Map<String, String>> authorizationRequestParameters =
+            new AtomicReference<>();
     private final AtomicReference<String> issuer = new AtomicReference<>();
     private final AtomicReference<Boolean> allowLoopbackHttpDiscovery = new AtomicReference<>();
     private final AtomicReference<String> clientId = new AtomicReference<>();
@@ -91,13 +106,77 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
         super(TYPE);
     }
 
-    /** @return {@code clientCredentials} or {@code refreshToken} */
+    /** @return {@code clientCredentials}, {@code refreshToken} or {@code authorizationCode} */
     public String getGrant() {
         return grant.get();
     }
 
     public void setGrant(String grant) {
         this.grant.set(grant);
+    }
+
+    /** @return whether a user signs in for this adapter ({@code grant: authorizationCode}) */
+    public boolean usesLogin() {
+        return GRANT_AUTHORIZATION_CODE.equals(grant.get());
+    }
+
+    /**
+     * @return the authorization endpoint {@code ikanos auth login} opens, declared together with
+     *         the token endpoint, or {@code null} on an MCP adapter that discovers both
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getAuthorizationEndpoint() {
+        return authorizationEndpoint.get();
+    }
+
+    public void setAuthorizationEndpoint(String authorizationEndpoint) {
+        this.authorizationEndpoint.set(authorizationEndpoint);
+    }
+
+    /** @return the address of the Client ID Metadata Document, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getClientMetadataUrl() {
+        return clientMetadataUrl.get();
+    }
+
+    public void setClientMetadataUrl(String clientMetadataUrl) {
+        this.clientMetadataUrl.set(clientMetadataUrl);
+    }
+
+    /** @return {@code dynamic}, {@code none}, or {@code null} for the default, {@code dynamic} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getRegistration() {
+        return registration.get();
+    }
+
+    public void setRegistration(String registration) {
+        this.registration.set(registration);
+    }
+
+    /** @return whether {@code ikanos auth login} may register a client dynamically */
+    public boolean allowsDynamicRegistration() {
+        return !REGISTRATION_NONE.equals(registration.get());
+    }
+
+    /** @return the {@code binds} reference of what {@code ikanos auth login} kept, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getLogin() {
+        return login.get();
+    }
+
+    public void setLogin(String login) {
+        this.login.set(login);
+    }
+
+    /** @return the extra authorization request parameters in declaration order, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, String> getAuthorizationRequestParameters() {
+        return authorizationRequestParameters.get();
+    }
+
+    public void setAuthorizationRequestParameters(Map<String, String> parameters) {
+        this.authorizationRequestParameters.set(parameters != null
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(parameters)) : null);
     }
 
     /** @return the token endpoint, or {@code null} on an MCP adapter that discovers it */
@@ -142,6 +221,8 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
         return Boolean.TRUE.equals(allowLoopbackHttpDiscovery.get());
     }
 
+    /** @return the client identifier, or {@code null} when {@code ikanos auth login} finds one */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getClientId() {
         return clientId.get();
     }
@@ -162,7 +243,9 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     /**
      * The client authentication method that applies: the declared one, otherwise
-     * {@code privateKeyJwt} when a {@code privateKey} is bound, otherwise {@code clientSecretBasic}.
+     * {@code privateKeyJwt} when a {@code privateKey} is bound, otherwise {@code none} for the
+     * {@code authorizationCode} grant without a {@code clientSecret} (a public client), otherwise
+     * {@code clientSecretBasic}.
      *
      * @return never {@code null}
      */
@@ -171,7 +254,10 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
         if (declared != null) {
             return declared;
         }
-        return privateKey.get() != null ? PRIVATE_KEY_JWT : CLIENT_SECRET_BASIC;
+        if (privateKey.get() != null) {
+            return PRIVATE_KEY_JWT;
+        }
+        return usesLogin() && clientSecret.get() == null ? NONE : CLIENT_SECRET_BASIC;
     }
 
     /** @return the {@code binds} reference of the client secret, or {@code null} */

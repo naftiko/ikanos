@@ -1691,6 +1691,20 @@ public class IkanosPolychroRulesetTest {
             result.output());
     }
 
+    @Test
+    public void consumedOAuth2LoginRuleShouldFireOnEachMisuseOfAuthorizationCode() {
+        String fixture = "rules/polychro-consumed-oauth2-login-violations.yaml";
+        assertEquals(10, countFindings(fixture, "ikanos-consumed-oauth2-login"));
+        assertEquals(2, countFindings(fixture, "ikanos-consumed-oauth2-reserved-parameters"));
+    }
+
+    @Test
+    public void consumedOAuth2LoginRuleShouldNotFireOnCompliantAdapters() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-consumed-oauth2-login"), result.output());
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Cache hint rules (#1022)
     // ────────────────────────────────────────────────────────────────

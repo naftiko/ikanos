@@ -50,7 +50,9 @@ import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.consumes.oauth2.OAuth2Login;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.consumes.oauth2.SignInTarget;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.validation.CallerRoot;
@@ -183,9 +185,75 @@ public class McpClientAdapter extends ClientAdapter {
      */
     private static String issuer(String namespace, ConsumedOAuth2AuthenticationSpec oauth2,
             Map<String, Object> bindings) {
+        if (oauth2.usesLogin()) {
+            // Where the user signed in: the declared one, when there is one (#1336)
+            return loginOf(namespace, oauth2, bindings).issuer();
+        }
         return oauth2.getIssuer() == null ? null : ConsumedAuthentication.render(
                 oauth2.getIssuer(), bindings == null ? Map.of() : bindings,
                 namespace + " oauth2 issuer");
+    }
+
+    private static OAuth2Login loginOf(String namespace, ConsumedOAuth2AuthenticationSpec oauth2,
+            Map<String, Object> bindings) {
+        return OAuth2Login.parse(ConsumedAuthentication.render(oauth2.getLogin(),
+                bindings == null ? Map.of() : bindings, namespace + " oauth2 login"));
+    }
+
+    /**
+     * Where a user signs in for {@code spec} (#1336): its declared endpoints, or the ones found
+     * from its server's metadata. Sends one unauthenticated request to the server for the latter.
+     *
+     * @param spec     a consumed MCP adapter with {@code grant: authorizationCode}
+     * @param bindings what its fields render from, {@code login} aside
+     * @param client   the client to reach the servers with, see {@link #newSignInClient}
+     * @throws TokenEndpointDiscovery.DiscoveryException naming the URL and the check that failed
+     */
+    public static SignInTarget signInTarget(McpClientSpec spec, Map<String, Object> bindings,
+            Client client) {
+        ConsumedOAuth2AuthenticationSpec oauth2 =
+                (ConsumedOAuth2AuthenticationSpec) spec.getAuthentication();
+        String cardUrl = spec.getDiscoveryCard() == null ? null
+                : resolveUriFromBindings(spec.getNamespace(), "discovery.card",
+                        spec.getDiscoveryCard(), bindings);
+        String endpoint = endpointOf(spec, cardUrl == null ? null
+                : readCard(spec.getNamespace(), client, cardUrl), cardUrl, bindings);
+        if (oauth2.getTokenEndpoint() != null) {
+            return SignInTarget.declared(spec.getNamespace(), oauth2, bindings,
+                    oauth2.getResource() != null ? oauth2.getResource()
+                            : canonicalResource(endpoint));
+        }
+        String issuer = oauth2.getIssuer() == null ? null : ConsumedAuthentication.render(
+                oauth2.getIssuer(), bindings, spec.getNamespace() + " oauth2 issuer");
+        SignInTarget found = new McpAuthorizationDiscovery(client, endpoint, issuer,
+                oauth2.allowsLoopbackHttpDiscovery()).signInTarget();
+        return oauth2.getResource() == null ? found
+                : new SignInTarget(found.server(), oauth2.getResource(), found.scopes());
+    }
+
+    /** The client of a sign-in, which follows no redirect; stop it when done. */
+    public static Client newSignInClient() {
+        return newClient(new McpClientSpec());
+    }
+
+    /**
+     * Refuses a login obtained for another MCP server than {@code endpoint}: its token would be
+     * sent to a server it was not issued for.
+     */
+    private static void requireLoginFor(String namespace, String endpoint,
+            ConsumedOAuth2AuthenticationSpec oauth2, Map<String, Object> bindings) {
+        String resource = loginOf(namespace, oauth2, bindings).resource();
+        if (resource == null || resource.equals(oauth2.getResource())) {
+            return;
+        }
+        String canonical = canonicalResource(resource);
+        if (oauth2.getResource() != null || (!canonical.equals(canonicalResource(endpoint))
+                && !canonical.equals(canonicalResource(
+                        McpAuthorizationDiscovery.origin(endpoint))))) {
+            throw new IllegalArgumentException("consumes '" + namespace + "': its login was"
+                    + " obtained for " + resource + ", not for this server: sign in again with "
+                    + OAuth2Login.command(namespace));
+        }
     }
 
     /** Constructor with an injectable Restlet client, for tests. */
@@ -323,6 +391,9 @@ public class McpClientAdapter extends ClientAdapter {
                         + "': allowLoopbackHttpDiscovery is only for an endpoint on the loopback"
                         + " interface (localhost, 127.0.0.0/8, [::1])");
             }
+            if (oauth2.usesLogin()) {
+                requireLoginFor(spec.getNamespace(), endpoint, oauth2, bindings);
+            }
             // No tokenEndpoint: found through the server's Protected Resource Metadata (#1220)
             TokenEndpointDiscovery discovery =
                     oauth2.getTokenEndpoint() == null || oauth2.getTokenEndpoint().isBlank()
@@ -422,7 +493,8 @@ public class McpClientAdapter extends ClientAdapter {
 
     /**
      * The MCP server's canonical URI, sent as the RFC 8707 {@code resource} of every token
-     * request when {@code resource} is left out (#260): the endpoint with a lowercase scheme and
+     * request when {@code resource} is left out (#260), unless a user signed in for the resource
+     * the server publishes, or its metadata names the origin (#1336): the endpoint with a lowercase scheme and
      * host, no query, no fragment and no trailing slash, as the MCP authorization spec defines it
      * (RFC 8707 §2: a resource indicator "SHOULD NOT include a query component").
      *

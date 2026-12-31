@@ -84,13 +84,58 @@ public class BindingResolver {
      */
     public Map<String, Object> resolveBindings(Iterable<BindingSpec> binds,
             ExecutionContext context) throws IOException {
+        return combine(binds, binding -> resolveOne(binding, context));
+    }
+
+    /**
+     * The bindings that have a value now, in the form of {@link #resolveBindings}: a key that has
+     * none, or whose location is no existing file or an empty one, is left out rather than an
+     * error. For what runs before
+     * a capability can load, such as the sign-in that gives one of its bindings its value.
+     *
+     * @throws IOException if a file exists and cannot be read or parsed
+     */
+    public Map<String, Object> resolveAvailable(Iterable<BindingSpec> binds,
+            ExecutionContext context) throws IOException {
+        return combine(binds, binding -> {
+            boolean file = binding.getLocation() != null && !binding.getLocation().isEmpty();
+            Map<String, Object> content = file
+                    && binding.getLocation().regionMatches(true, 0, "file:", 0, 5)
+                    && hasContent(FileLocations.toPath(binding.getLocation()))
+                            ? parseFileContent(binding.getLocation()) : Map.of();
+            Map<String, String> values = new LinkedHashMap<>();
+            if (binding.getKeys() != null && binding.getKeys().getKeys() != null) {
+                binding.getKeys().getKeys().forEach((name, key) -> {
+                    Object value = file ? content.get(key) : context.getVariable(key);
+                    if (value != null) {
+                        values.put(name, String.valueOf(value));
+                    }
+                });
+            }
+            return values;
+        });
+    }
+
+    /** Whether a file exists and holds more than comments. */
+    private static boolean hasContent(Path file) throws IOException {
+        return Files.exists(file) && !Files.readString(file).lines()
+                .allMatch(line -> line.isBlank() || line.stripLeading().startsWith("#"));
+    }
+
+    /** Gives one bind's values. */
+    private interface BindingValues {
+        Map<String, String> apply(BindingSpec binding) throws IOException;
+    }
+
+    private Map<String, Object> combine(Iterable<BindingSpec> binds,
+            BindingValues resolved) throws IOException {
         Map<String, Object> bindings = new HashMap<>();
         if (binds == null) {
             return bindings;
         }
         Map<String, Map<String, String>> byNamespace = new LinkedHashMap<>();
         for (BindingSpec binding : binds) {
-            Map<String, String> values = resolveOne(binding, context);
+            Map<String, String> values = resolved.apply(binding);
             bindings.putAll(values);
             String namespace = binding.getNamespace();
             if (namespace != null && !namespace.isBlank()) {

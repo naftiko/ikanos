@@ -1,0 +1,206 @@
+# Polychro fixture — ikanos-consumed-oauth2-login MUST FIRE once per adapter but the last, and
+# ikanos-consumed-oauth2-reserved-parameters twice, on `reserved` only.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Consumed oauth2 login rules — violations"
+  description: "Fixture that violates each rule of grant: authorizationCode."
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "The credentials of this capability."
+      location: "file:///./secrets.yaml"
+      keys:
+        LOGIN: "login"
+        CLIENT_SECRET: "client-secret"
+  consumes:
+    - type: http
+      namespace: login-other-grant
+      description: "login with the clientCredentials grant."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        login: "{{LOGIN}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: no-login
+      description: "authorizationCode without a login."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        authorizationEndpoint: "https://idp.example.com/authorize"
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: http-no-authorization-endpoint
+      description: "HTTP without an authorizationEndpoint."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        login: "{{LOGIN}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: mcp
+      namespace: mcp-token-endpoint-only
+      description: "MCP with one endpoint of two."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        login: "{{LOGIN}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: mcp-authorization-endpoint-only
+      description: "MCP with the other endpoint of two."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        authorizationEndpoint: "https://idp.example.com/authorize"
+        clientId: "crm-client"
+        login: "{{LOGIN}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: http
+      namespace: no-client
+      description: "Declared endpoints without a clientId."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        authorizationEndpoint: "https://idp.example.com/authorize"
+        tokenEndpoint: "https://idp.example.com/token"
+        login: "{{LOGIN}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: registration-without-metadata
+      description: "registration with declared endpoints."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        authorizationEndpoint: "https://idp.example.com/authorize"
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        login: "{{LOGIN}}"
+        registration: none
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: no-issuer
+      description: "Declared endpoints without an issuer."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        authorizationEndpoint: "https://idp.example.com/authorize"
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        login: "{{LOGIN}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: mcp
+      namespace: client-without-issuer
+      description: "A clientId of no named issuer."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        clientId: "crm-client"
+        login: "{{LOGIN}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: secret-without-client
+      description: "A clientSecret of no named client."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        login: "{{LOGIN}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: http
+      namespace: reserved
+      description: "Parameters ikanos auth login and the exchange send themselves."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: authorizationCode
+        issuer: "https://idp.example.com"
+        authorizationEndpoint: "https://idp.example.com/authorize"
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        login: "{{LOGIN}}"
+        authorizationRequestParameters:
+          state: x
+        tokenRequestParameters:
+          code_verifier: y
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: assistant
+      port: 3001
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+          call: client-without-issuer.get-item

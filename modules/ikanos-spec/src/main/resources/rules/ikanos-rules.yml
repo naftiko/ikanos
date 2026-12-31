@@ -1246,7 +1246,8 @@ rules:
     message: "{{error}}"
     description: >
       The token request carries the client secret, the signed client assertion or the
-      refresh token, and its response the access token. Plain HTTP is only acceptable
+      refresh token, and its response the access token; the authorization request
+      signs a user in. Plain HTTP is only acceptable
       for a local authorization server (tests, a sidecar). A token endpoint taken whole
       from a binding (`{{TOKEN_ENDPOINT}}`) is checked by the engine when the capability
       loads, since its value is not known at lint time. The check is shared with
@@ -1265,9 +1266,10 @@ rules:
       The fields a consumed oauth2 needs depend on how the client proves its identity.
       `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no
       `privateKey`; `privateKeyJwt` needs `privateKey` (with `signingAlgorithm`) and takes
-      no `clientSecret`; `none` is for the `refreshToken` grant and takes neither. With
-      `clientAuthentication` left out, give exactly one of `clientSecret` and
-      `privateKey`. `refreshToken` goes with `grant: refreshToken`, and only with it.
+      no `clientSecret`; `none` is for the `refreshToken` and `authorizationCode` grants
+      and takes neither. With `clientAuthentication` left out, give exactly one of
+      `clientSecret` and `privateKey`, or neither with `grant: authorizationCode`.
+      `refreshToken` goes with `grant: refreshToken`, and only with it.
     severity: error
     recommended: true
     given: "$"
@@ -1282,8 +1284,10 @@ rules:
       `tokenRequestParameters` adds form fields to the token request. It cannot name a
       field the grant or the client authentication sends itself (`grant_type`,
       `client_id`, `client_secret`, `client_assertion`, `client_assertion_type`, `scope`,
-      `refresh_token`), nor `resource` on a consumed MCP adapter, which has its own
-      `resource` field.
+      `refresh_token`, and with `grant: authorizationCode` `code`, `code_verifier` and
+      `redirect_uri`), nor `resource` on a consumed MCP adapter, which has its own
+      `resource` field. `authorizationRequestParameters` cannot name a parameter
+      `ikanos auth login` sends itself, such as `state` or `code_challenge`.
     severity: error
     recommended: true
     given: "$"
@@ -1308,6 +1312,26 @@ rules:
       functionOptions:
         check: token-endpoint
 
+  ikanos-consumed-oauth2-login:
+    message: "{{error}}"
+    description: >
+      With `grant: authorizationCode`, a user signs in once with `ikanos auth login`, which
+      keeps what it obtained in the binds key `login` names. Declare
+      `authorizationEndpoint` and `tokenEndpoint` together, with a `clientId` and its
+      `issuer`. A consumed MCP adapter may leave the endpoints out: they are discovered,
+      and without a `clientId` the command uses `clientMetadataUrl`, registers a client
+      (unless `registration: none`) or asks for one. `clientSecret`, `privateKey` and
+      `clientAuthentication` go with a declared `clientId`. `login`,
+      `authorizationEndpoint`, `clientMetadataUrl`, `registration` and
+      `authorizationRequestParameters` go with this grant only.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: login
+
   ikanos-consumed-oauth2-loopback-discovery:
     message: "{{error}}"
     description: >
@@ -1331,8 +1355,8 @@ rules:
     description: >
       The access token of a consumed oauth2 is shared by every caller of the adapter, so
       its fields (`tokenEndpoint`, `clientId`, `clientSecret`, `privateKey`,
-      `refreshToken`, `keyId`, `assertionAudience` and the values of
-      `tokenRequestParameters`) render from `capability.binds` only: never from a call
+      `refreshToken`, `login`, `keyId`, `assertionAudience` and the values of
+      `tokenRequestParameters`, among others) render from `capability.binds` only: never from a call
       parameter or a caller claim such as `auth.claims.sub`. Every variable must be a
       key of a binding, written bare or with its namespace. The engine refuses to load a
       capability that uses another.

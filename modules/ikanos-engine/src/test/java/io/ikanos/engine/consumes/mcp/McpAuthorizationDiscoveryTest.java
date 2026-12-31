@@ -14,12 +14,14 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import io.ikanos.engine.consumes.oauth2.SignInTarget;
 import org.junit.jupiter.api.Test;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -280,5 +282,61 @@ class McpAuthorizationDiscoveryTest {
         assertEquals(List.of("https://idp.example.com/.well-known/oauth-authorization-server"),
                 McpAuthorizationDiscovery.wellKnown("https://idp.example.com",
                         "oauth-authorization-server", false));
+    }
+
+    @Test
+    void signInTargetShouldTakeWhatASignInNeedsAndTheResourceAsPublished() {
+        serveEverything();
+        documents.put(AS_METADATA, "{\"issuer\":\"" + ISSUER + "\","
+                + "\"authorization_endpoint\":\"https://idp.example.com/tenant1/authorize\","
+                + "\"token_endpoint\":\"https://idp.example.com/tenant1/token\","
+                + "\"registration_endpoint\":\"https://idp.example.com/tenant1/register\","
+                + "\"scopes_supported\":[\"offline_access\"],"
+                + "\"code_challenge_methods_supported\":[\"S256\"],"
+                + "\"client_id_metadata_document_supported\":true,"
+                + "\"authorization_response_iss_parameter_supported\":true}");
+        SignInTarget target = new McpAuthorizationDiscovery(client, ENDPOINT, null)
+                .signInTarget();
+        assertEquals("https://mcp.example.com/mcp", target.resource());
+        assertEquals(List.of("crm.read", "crm.write"), target.scopes());
+        assertEquals("https://idp.example.com/tenant1/authorize",
+                target.server().authorizationEndpoint());
+        assertEquals("https://idp.example.com/tenant1/register",
+                target.server().registrationEndpoint());
+        assertEquals(List.of("offline_access"), target.server().scopesSupported());
+        assertTrue(target.server().metadataDocuments() && target.server().sendsIssuer());
+    }
+
+    @Test
+    void signInTargetShouldRefuseAServerThatDoesNotListTheDeclaredIssuer() {
+        serveEverything();
+        DiscoveryException refused = assertThrows(DiscoveryException.class,
+                () -> new McpAuthorizationDiscovery(client, ENDPOINT, "https://old.example.com")
+                        .signInTarget());
+        assertTrue(refused.getMessage().contains("https://old.example.com"), refused.getMessage());
+    }
+
+    @Test
+    void resourceShouldBeTakenAsPublishedForASignInOnly() {
+        serveEverything();
+        documents.put(AS_METADATA, documents.get(AS_METADATA).replace("\"token_endpoint\"",
+                "\"authorization_endpoint\":\"https://idp.example.com/a\",\"token_endpoint\""));
+        documents.put(PRM_AT_PATH, documents.get(PRM_AT_PATH).replace("/mcp\"", "/mcp/\""));
+        assertEquals("https://mcp.example.com/mcp/", discovery().signInTarget().resource());
+        assertNull(discovery().discover().resource(), "The adapter keeps its canonical URI");
+
+        documents.put(PRM_AT_PATH, documents.get(PRM_AT_PATH).replace("/mcp/\"", "/mcp#x\""));
+        assertThrows(DiscoveryException.class, () -> discovery().signInTarget());
+    }
+
+    @Test
+    void rootMetadataMayNameTheOriginButMetadataAtThePathMayNot() {
+        serveEverything();
+        challenge = null;
+        String origin = documents.remove(PRM_AT_PATH).replace("example.com/mcp", "example.com");
+        documents.put(PRM_AT_ROOT, origin);
+        assertEquals("https://mcp.example.com", discovery().discover().resource());
+        documents.put(PRM_AT_PATH, origin);
+        assertThrows(DiscoveryException.class, () -> discovery().discover());
     }
 }

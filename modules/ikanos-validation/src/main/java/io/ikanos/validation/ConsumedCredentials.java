@@ -84,6 +84,15 @@ public final class ConsumedCredentials {
             putIfSet(credentials, where + " key ID", oauth2.getKeyId());
             putIfSet(credentials, where + " assertion audience", oauth2.getAssertionAudience());
             putIfSet(credentials, where + " refresh token", oauth2.getRefreshToken());
+            putIfSet(credentials, where + " authorization endpoint",
+                    oauth2.getAuthorizationEndpoint());
+            putIfSet(credentials, where + " client metadata URL", oauth2.getClientMetadataUrl());
+            putIfSet(credentials, where + " login", oauth2.getLogin());
+            if (oauth2.getAuthorizationRequestParameters() != null) {
+                oauth2.getAuthorizationRequestParameters().forEach((name, value) -> putIfSet(
+                        credentials, where + " authorization request parameter '" + name + "'",
+                        value));
+            }
             if (oauth2.getTokenRequestParameters() != null) {
                 oauth2.getTokenRequestParameters().forEach((name, value) -> putIfSet(credentials,
                         where + " token request parameter '" + name + "'", value));

@@ -963,4 +963,108 @@ class OAuth2TokenManagerTest {
                 () -> manager.token(CallerKey.SERVICE));
         assertEquals(1, again.getRetryAfterSeconds(), "Backing off after the failure");
     }
+
+    /** A manager of {@code grant: authorizationCode} with the login a user obtained (#1336). */
+    private OAuth2TokenManager signedIn(OAuth2Login login) {
+        ConsumedOAuth2AuthenticationSpec spec = new ConsumedOAuth2AuthenticationSpec();
+        spec.setGrant("authorizationCode");
+        spec.setScopes(List.of("crm.read"));
+        spec.setLogin("{{LOGIN}}");
+        return new OAuth2TokenManager("crm", spec, Map.of("LOGIN", login.toJson()), null, endpoint,
+                clock, () -> new TokenEndpointDiscovery.Discovered("https://login.example.com",
+                        "https://login.example.com/token", List.of(),
+                        List.of("client_secret_post"), List.of()));
+    }
+
+    private static OAuth2Login login(String clientSecret, String refreshToken,
+            String accessToken, Long expiresAt) {
+        return new OAuth2Login("https://login.example.com", OAuth2Login.Registration.DYNAMIC,
+                "registered", clientSecret, null, clientSecret == null ? "none"
+                        : "clientSecretPost", List.of(), null, "https://mcp.example.com/mcp",
+                List.of("crm.read"), refreshToken, accessToken, expiresAt);
+    }
+
+    @Test
+    void loginShouldBeRefreshedWithItsOwnClientAndResourceAndNoScope() {
+        assertEquals("tok-1", signedIn(login("client-pw", "rt-1", null, null))
+                .token(CallerKey.SERVICE));
+
+        Form form = endpoint.form(0);
+        assertEquals("refresh_token", form.getFirstValue("grant_type"));
+        assertEquals("rt-1", form.getFirstValue("refresh_token"));
+        assertEquals("registered", form.getFirstValue("client_id"));
+        assertEquals("client-pw", form.getFirstValue("client_secret"));
+        assertEquals("https://mcp.example.com/mcp", form.getFirstValue("resource"));
+        assertNull(form.getFirst("scope"), "The user may have granted fewer than declared");
+    }
+
+    @Test
+    void loginShouldRotateItsRefreshToken() {
+        endpoint.answer = "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":60,"
+                + "\"refresh_token\":\"rt-2\"}";
+        OAuth2TokenManager manager = signedIn(login(null, "rt-1", null, null));
+        manager.token(CallerKey.SERVICE);
+        clock.advance(120);
+        manager.token(CallerKey.SERVICE);
+        assertEquals("rt-2", endpoint.form(1).getFirstValue("refresh_token"));
+    }
+
+    @Test
+    void refusedLoginShouldSayWhichCommandToRunAndQuoteNothing() {
+        endpoint.status = 400;
+        endpoint.answer = "{\"error\":\"invalid_grant\"}";
+        OAuth2TokenManager manager = signedIn(login("client-pw", "rt-1", null, null));
+        String message = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE)).getCause().getMessage();
+        assertTrue(message.contains("ikanos auth login <capability file> --namespace crm"),
+                message);
+        assertTrue(message.contains("https://login.example.com"), message);
+        assertFalse(message.contains("rt-1") || message.contains("client-pw"), message);
+    }
+
+    @Test
+    void loginWithoutARefreshTokenShouldServeItsAccessTokenUntilItExpires() {
+        OAuth2TokenManager manager = signedIn(login(null, null, "at-1",
+                clock.instant().getEpochSecond() + 60));
+        assertEquals("at-1", manager.token(CallerKey.SERVICE));
+        clock.advance(60);
+        String message = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE)).getCause().getMessage();
+        assertTrue(message.contains("expired") && message.contains("sign in again with"), message);
+        assertFalse(message.contains("at-1"), message);
+        assertEquals(0, endpoint.requests.size());
+    }
+
+    @Test
+    void refusedClientOfALoginShouldAskForANewClient() {
+        endpoint.status = 401;
+        endpoint.answer = "{\"error\":\"invalid_client\"}";
+        OAuth2TokenManager manager = signedIn(login("client-pw", "rt-1", null, null));
+        String message = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE)).getCause().getMessage();
+        assertTrue(message.contains("--namespace crm --new-client"), message);
+    }
+
+    @Test
+    void loginWithoutARefreshTokenShouldAskToSignInAgainWhenItsTokenIsRefused() {
+        OAuth2TokenManager manager = signedIn(login(null, null, "at-1", null));
+        assertEquals("at-1", manager.token(CallerKey.SERVICE));
+        String message = assertThrows(TokenUnavailableException.class,
+                () -> manager.renew(CallerKey.SERVICE, "at-1")).getCause().getMessage();
+        assertTrue(message.contains("was refused") && message.contains("sign in again with"),
+                message);
+        assertEquals(0, endpoint.requests.size());
+    }
+
+    @Test
+    void discoveredOriginShouldBeTheResourceButTheEndpointStaysOursOtherwise() {
+        for (String published : new String[] {null, "https://mcp.example.com"}) {
+            endpoint.bodies.clear();
+            discovered(spec(null), new AtomicInteger(), new TokenEndpointDiscovery.Discovered(
+                    "https://idp.example.com", "https://idp.example.com/token", List.of(),
+                    List.of(), List.of(), published)).token(CallerKey.SERVICE);
+            assertEquals(published == null ? "https://mcp.example.com/mcp" : published,
+                    endpoint.form(0).getFirstValue("resource"));
+        }
+    }
 }

@@ -13,6 +13,7 @@
  */
 package io.ikanos;
 
+import io.ikanos.cli.AuthCommand;
 import io.ikanos.cli.CreateCommand;
 import io.ikanos.cli.ExportCommand;
 import io.ikanos.cli.HealthCommand;
@@ -36,7 +37,8 @@ import picocli.CommandLine.IVersionProvider;
     description = "Ikanos CLI",
     subcommands = {CreateCommand.class, ValidateCommand.class, ImportCommand.class,
         ExportCommand.class, ServeCommand.class, HealthCommand.class, StatusCommand.class,
-        TracesCommand.class, MetricsCommand.class, ScriptingCommand.class, MigrateCommand.class}
+        TracesCommand.class, MetricsCommand.class, ScriptingCommand.class, MigrateCommand.class,
+        AuthCommand.class}
 )
 public class Cli implements Runnable {
 

@@ -10,6 +10,8 @@ only runs inside a capability. So, for each scenario, this script:
 1. writes a capability that consumes the suite's server URL, declares the upstream tools,
    resources and prompts the scenario serves, and re-exposes each of them as a tool, resource or
    prompt of its own MCP server, on a free port;
+   and, for an authorization scenario, signs in with ``ikanos auth login`` as an operator does
+   before starting the engine (see login());
 2. starts ``ikanos serve`` with it (with ``discovery: verify``, start-up lists the upstream tools,
    resources, resource templates and prompts);
 3. calls those exposed tools, reads those resources and gets those prompts, which makes the
@@ -20,8 +22,7 @@ The suite judges what the consumed adapter sent. The exposed server is only the 
 an MCP host reaches a consumed tool. When an upstream asks a question, Ikanos passes it to its
 own caller (``mayElicit: true``), and this script answers it as that caller's user would,
 accepting the form with a value for each field. Ikanos declares no sampling and no roots to an
-upstream, and has no user agent for an OAuth authorization code grant: nothing here answers in
-its place. What it cannot do is listed, with the reason, in mcp-client-expected-failures.yml.
+upstream: nothing here answers in its place. What it cannot do is listed, with the reason, in mcp-client-expected-failures.yml.
 
 Environment, all optional: IKANOS_JAR (default modules/ikanos-cli/target/ikanos.jar),
 IKANOS_JAVA_OPTS, IKANOS_CLIENT_SLOTS (how many Ikanos processes run at once, default: CPU count;
@@ -31,6 +32,7 @@ logs go, default: a temporary directory).
 
 import json
 import os
+import pathlib
 import re
 import shlex
 import signal
@@ -38,6 +40,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -58,6 +61,9 @@ JAVA_OPTS = shlex.split(os.environ.get(
     "IKANOS_JAVA_OPTS", "-XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xmx256m"))
 STARTUP_SECONDS = 120
 CALL_SECONDS = 60
+LOGIN_SECONDS = 60
+# The client_id the suite expects of a client with a Client ID Metadata Document (auth/basic-cimd)
+CLIENT_METADATA_URL = "https://conformance-test.local/client-metadata.json"
 
 
 def log(message):
@@ -119,6 +125,9 @@ def plan(scenario, context):
         calls = [(name, {arg: sample(kind) for arg, (kind, _) in tools[name]["params"].items()})
                  for name in names]
         return tools, "off", calls
+    if scenario == "auth/authorization-server-migration":
+        # The server changes its authorization server after the first call
+        return {"test-tool": tool()}, "off", [("test-tool", {}), ("test-tool", {})]
     return {"test-tool": tool()}, "off", [("test-tool", {})]
 
 
@@ -138,24 +147,40 @@ def items(scenario):
 def authentication(scenario, context, env, server_url=None):
     """The authentication an operator would declare with what the scenario gives, or None.
 
-    Ikanos gets its own token with the client credentials grant, from a client it was registered
-    as: it needs a client_id and a secret or a private key. Without them (a scenario that gives
-    only an identity assertion, say) it declares nothing, and the call goes without a token.
+    A scenario of the authorization code grant gives nothing, or a pre-registered client
+    (auth/pre-registration): the adapter declares grant: authorizationCode, whose login main()
+    obtains with ikanos auth login. It names the address the suite expects as the client's Client
+    ID Metadata Document, which nothing serves: Ikanos says it could not read the document and
+    goes on, and uses it only where the authorization server supports such documents.
+
+    The other scenarios that give a client_id and a secret or a private key are those of the
+    client credentials grant. With anything else (an identity assertion, say) it declares nothing,
+    and the call goes without a token.
 
     The token endpoint is discovered (#1337): the adapter reads the server's Protected Resource
     Metadata and the authorization server's metadata, and binds its credentials to the issuer it
     declares. Discovery only follows https:// URLs, and the suite's servers are on
     http://localhost, so the adapter opts into allowLoopbackHttpDiscovery, which the engine takes
-    only for an endpoint on the loopback interface. The issuer is the one the scenario names
-    (auth/pre-registration). A scenario that names none (auth/client-credentials-basic and -jwt)
+    only for an endpoint on the loopback interface. The issuer is the one the scenario names,
+    if any. A scenario that names none (auth/client-credentials-basic and -jwt)
     leaves it to the operator, who pins the authorization server its credentials were issued by:
     here, the one the server's metadata lists when the capability is written (pinned_issuer()).
-    The engine then checks that binding itself, as for a named issuer. auth/pre-registration so
-    runs with the client credentials grant, not with an authorization code grant: the scenario
-    only checks that the token request carries the pre-registered credentials.
+    The engine then checks that binding itself, as for a named issuer.
 
     Secrets go through binds, from environment variables, as the schema requires.
     """
+    if scenario.startswith("auth/") and (not context or scenario == "auth/pre-registration"):
+        auth = {"type": "oauth2", "grant": "authorizationCode", "login": "{{LOGIN}}",
+                "allowLoopbackHttpDiscovery": True}
+        if context.get("client_id"):
+            auth["clientId"] = context["client_id"]
+            auth["issuer"] = context.get("issuer") or pinned_issuer(server_url)
+        else:
+            auth["clientMetadataUrl"] = CLIENT_METADATA_URL
+        if context.get("client_secret"):
+            env["CONFORMANCE_CLIENT_SECRET"] = context["client_secret"]
+            auth["clientSecret"] = "{{CLIENT_SECRET}}"
+        return auth
     if not context.get("client_id") or not (context.get("client_secret")
                                             or context.get("private_key_pem")):
         return None
@@ -233,7 +258,8 @@ def schema_version():
     raise SystemExit(f"No ikanos version in {FIXTURE}")
 
 
-def capability(server_url, port, tools, discovery, auth, resources=None, prompts=None):
+def capability(server_url, port, tools, discovery, auth, resources=None, prompts=None,
+               login_file=None):
     def params(declared):
         return {name: {"type": kind, "required": required, "description": f"Argument {name}"}
                 for name, (kind, required) in declared.items()}
@@ -288,6 +314,12 @@ def capability(server_url, port, tools, discovery, auth, resources=None, prompts
         document["capability"]["binds"] = [{"namespace": "conformance-secrets",
                                             "description": "Credentials from the scenario.",
                                             "keys": keys}]
+    if auth and "login" in auth:
+        # The file ikanos auth login writes
+        document["capability"].setdefault("binds", []).append(
+            {"namespace": "conformance-login", "description": "The login of the adapter.",
+             "location": pathlib.Path(login_file).resolve().as_uri(),
+             "keys": {"LOGIN": "login"}})
     # JSON is YAML: the engine reads it as it reads any capability
     return json.dumps(document, indent=2)
 
@@ -346,6 +378,39 @@ def start(path, env, log_path):
     return None
 
 
+def login(path, env, log_path):
+    """Signs in with ikanos auth login, being the user's browser; returns whether it did.
+
+    The command prints the address to open. A browser follows the redirects of the suite's
+    authorization server, which grants without asking, back to the address the command listens on.
+    """
+    command = ["java", *JAVA_OPTS, "-jar", JAR, "auth", "login", path, "--namespace", "upstream",
+               "--no-browser", "--redirect-uri", "http://127.0.0.1:0/callback",
+               "--timeout", str(LOGIN_SECONDS)]
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, env={**os.environ, **env},
+                               encoding="utf-8", errors="replace", start_new_session=True)
+    RUNNING.append(process)
+    # Reading its output ends when the command does: past the deadline, end it
+    watchdog = threading.Timer(STARTUP_SECONDS + LOGIN_SECONDS, stop, [process])
+    watchdog.start()
+    try:
+        with open(log_path, "a", encoding="utf-8") as output:
+            for line in process.stdout:
+                output.write(line)
+                log(f"login: {line.rstrip()}")
+                if line.startswith("http"):
+                    try:
+                        with urllib.request.urlopen(line.strip(), timeout=30) as page:
+                            log(f"browser: HTTP {page.status}")
+                    except (OSError, ValueError) as error:
+                        log(f"browser: {error}")
+        return process.wait(10) == 0
+    finally:
+        watchdog.cancel()
+        stop(process)
+
+
 def stop(process):
     if process in RUNNING:
         RUNNING.remove(process)
@@ -372,6 +437,13 @@ def signal_group(process, sig):
 BIND_FAILURE = re.compile(r"BindException|Address already in use")
 # What says why the engine failed: not the stack frames under it
 CAUSE = re.compile(r"\b(ERROR|WARN)\b|^\s*Caused by:|^Error:")
+# What the engine logs when only its operator can go on
+SIGN_IN_AGAIN = "sign in again with"
+
+
+def read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as file:
+        return file.read()
 
 
 def causes(log_path, limit=40):
@@ -503,38 +575,69 @@ def main():
     resources, prompts = items(scenario)
     env = {}
     auth = authentication(scenario, context, env, server_url)
+    signs_in = bool(auth) and "login" in auth
 
     work = os.environ.get("IKANOS_CLIENT_WORK") or tempfile.mkdtemp(prefix="ikanos-mcp-client-")
     os.makedirs(work, exist_ok=True)
     stem = os.path.join(work, scenario.replace("/", "-") or "scenario")
+    login_file = stem + "-login.json"
     signal.signal(signal.SIGTERM, on_sigterm)
     slot = acquire_slot()
     process = None
-    try:
+
+    def write(port):
+        with open(stem + ".yml", "w", encoding="utf-8") as file:
+            file.write(capability(server_url, port, tools, discovery, auth, resources, prompts,
+                                  login_file))
+
+    def serve():
+        """Starts Ikanos; returns the process and its port, or None and the port."""
         # free_port() releases the port before Ikanos binds it: on a bind failure, once more
         for attempt in (1, 2):
             port = free_port()
-            with open(stem + ".yml", "w", encoding="utf-8") as file:
-                file.write(capability(server_url, port, tools, discovery, auth, resources,
-                                      prompts))
+            write(port)
             log(f"scenario {scenario}: Ikanos consumes {server_url}, exposes port {port}")
-            process = start(stem + ".yml", env, stem + ".log")
-            if process is not None:
-                break
-            with open(stem + ".log", encoding="utf-8", errors="replace") as output:
-                text = output.read()
+            started = start(stem + ".yml", env, stem + ".log")
+            if started is not None:
+                return started, port
+            text = read_text(stem + ".log")
             if attempt == 1 and BIND_FAILURE.search(text):
                 log(f"port {port} was taken before Ikanos bound it: another port")
                 continue
             log("Ikanos did not start:")
             sys.stderr.write(text)
+            return None, port
+
+    try:
+        if signs_in:
+            if os.path.exists(login_file):
+                os.remove(login_file)
+            write(free_port())
+            if not login(stem + ".yml", env, stem + "-login.log"):
+                return 1
+        process, port = serve()
+        if process is None:
             return 1
         driver = Driver(port)
         if calls == "mrtr":
             driver.mrtr()
         else:
             for name, arguments in calls:
+                failures = driver.failures
                 driver.run(name, arguments)
+                if (driver.failures > failures and signs_in
+                        and SIGN_IN_AGAIN in read_text(stem + ".log")):
+                    # What the engine asks of its operator, done once: the login is read at start
+                    log("Ikanos asks to sign in again")
+                    stop(process)
+                    if not login(stem + ".yml", env, stem + "-login.log"):
+                        return 1
+                    process, port = serve()
+                    if process is None:
+                        return 1
+                    driver.url = f"http://127.0.0.1:{port}/"
+                    driver.failures = failures
+                    driver.run(name, arguments)
         for name in resources:
             driver.read(f"driver://{name}")
         for name, arguments in prompts.items():

@@ -101,6 +101,28 @@ public class BindingResolverTest {
                 Resolver.resolveMustacheTemplate("{{CUSTOM_DOMAIN}}", bindings));
     }
 
+    @Test
+    public void resolveAvailableShouldLeaveOutWhatHasNoValueYet() throws Exception {
+        Path secrets = tempDir.resolve("secrets.yaml");
+        Files.writeString(secrets, "token: known\n");
+        Path empty = tempDir.resolve("empty.yaml");
+        Files.writeString(empty, "# to fill in\n");
+        BindingSpec vault = fileBind("vault", secrets, Map.of("D", "token"));
+        vault.setLocation("vault://kv/crm");
+
+        Map<String, Object> bindings = new BindingResolver().resolveAvailable(List.of(
+                fileBind("a", secrets, Map.of("A", "token", "LOGIN", "login")),
+                fileBind("b", empty, Map.of("B", "token")),
+                fileBind("c", tempDir.resolve("none.yaml"), Map.of("C", "token")), vault,
+                runtimeBind(Map.of("E", "UNSET"))), key -> null);
+
+        assertEquals("known", Resolver.resolveMustacheTemplate("{{a.A}}", bindings));
+        for (String absent : List.of("LOGIN", "B", "C", "D", "E")) {
+            assertEquals(List.of(absent),
+                    Resolver.emptyVariables("{{" + absent + "}}", bindings));
+        }
+    }
+
     /** Two binds with the same key name: the namespaced form tells them apart. */
     @Test
     public void resolveBindingsShouldKeepEachNamespaceItsOwnValue() throws Exception {

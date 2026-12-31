@@ -8,7 +8,8 @@
  * - `mcp-endpoint`: the `endpoint` of a consumed MCP adapter, and the server card its
  *   `discovery.card` names, which gives the endpoint when none is declared
  *   (`ikanos-mcp-consumes-endpoint-https`);
- * - `oauth2-token-endpoint`: the `tokenEndpoint` of the consumed `oauth2` authentication of an
+ * - `oauth2-token-endpoint`: the `tokenEndpoint` and `authorizationEndpoint` of the consumed
+ *   `oauth2` authentication of an
  *   adapter (`ikanos-consumed-oauth2-token-endpoint-https`).
  *
  * The loopback host must be the whole authority: a userinfo such as `http://localhost:x@evil.com/`
@@ -47,6 +48,9 @@ export default function secureUri(document, options) {
             && authentication.type === "oauth2") {
           verify(authentication.tokenEndpoint, [...at, "authentication", "tokenEndpoint"],
             "A consumed oauth2 'tokenEndpoint'", results);
+          verify(authentication.authorizationEndpoint,
+            [...at, "authentication", "authorizationEndpoint"],
+            "A consumed oauth2 'authorizationEndpoint'", results);
         }
       }
     });

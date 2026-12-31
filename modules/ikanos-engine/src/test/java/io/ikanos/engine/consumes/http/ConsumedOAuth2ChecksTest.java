@@ -548,7 +548,7 @@ class ConsumedOAuth2ChecksTest {
         clientCredentials.setClientSecret(null);
         clientCredentials.setClientAuthentication("none");
         assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, clientCredentials)
-                .contains("only for the refreshToken grant"));
+                .contains("only for the refreshToken and authorizationCode grants"));
 
         ConsumedOAuth2AuthenticationSpec withSecret = refresh("none");
         withSecret.setClientSecret("{{SECRET}}");
@@ -566,5 +566,98 @@ class ConsumedOAuth2ChecksTest {
         ConsumedOAuth2AuthenticationSpec wrapped = refresh("clientSecretBasic");
         wrapped.setRefreshToken("Bearer {{REFRESH}}");
         assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, wrapped) != null);
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec login() {
+        ConsumedOAuth2AuthenticationSpec spec = new ConsumedOAuth2AuthenticationSpec();
+        spec.setGrant("authorizationCode");
+        spec.setLogin("{{LOGIN}}");
+        return spec;
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec declaredLogin() {
+        ConsumedOAuth2AuthenticationSpec spec = login();
+        spec.setIssuer("https://idp.example.com");
+        spec.setAuthorizationEndpoint("https://idp.example.com/authorize");
+        spec.setTokenEndpoint("https://idp.example.com/token");
+        spec.setClientId("crm-client");
+        return spec;
+    }
+
+    @Test
+    void unsupportedShouldAcceptAuthorizationCodeDeclaredEverywhereAndDiscoveredOnMcp() {
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, declaredLogin()));
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), declaredLogin()));
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), login()));
+        for (ContractClientSpec client : contractClients()) {
+            assertNull(ConsumedOAuth2Checks.unsupported(client, declaredLogin()),
+                    client.getType());
+        }
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, login())
+                .contains("authorizationEndpoint"));
+    }
+
+    @Test
+    void unsupportedShouldRefuseEachMisuseOfAuthorizationCode() {
+        assertLoginProblem("exactly one binds reference", spec -> spec.setLogin("written here"));
+        assertLoginProblem("needs a clientId", spec -> spec.setClientId(null));
+        assertLoginProblem("needs an issuer", spec -> spec.setIssuer(null));
+        assertLoginProblem("discovers its", spec -> spec.setRegistration("none"));
+        assertLoginProblem("'state'",
+                spec -> spec.setAuthorizationRequestParameters(Map.of("state", "x")));
+        assertLoginProblem("'code_verifier'",
+                spec -> spec.setTokenRequestParameters(Map.of("code_verifier", "x")));
+        assertLoginProblem("only for the refreshToken grant",
+                spec -> spec.setRefreshToken("{{RT}}"));
+        ConsumedOAuth2AuthenticationSpec other = valid();
+        other.setLogin("{{LOGIN}}");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, other).contains("login is only for"));
+        ConsumedOAuth2AuthenticationSpec orphan = login();
+        orphan.setClientSecret("{{S}}");
+        assertTrue(ConsumedOAuth2Checks.unsupported(mcp(), orphan).contains("declared clientId"));
+    }
+
+    private static void assertLoginProblem(String expected,
+            java.util.function.Consumer<ConsumedOAuth2AuthenticationSpec> change) {
+        ConsumedOAuth2AuthenticationSpec spec = declaredLogin();
+        change.accept(spec);
+        String problem = ConsumedOAuth2Checks.unsupported(HTTP, spec);
+        assertTrue(problem != null && problem.contains(expected), expected + ": " + problem);
+    }
+
+    @Test
+    void findSignInErrorsShouldNotAskForTheLoginItIsAboutToObtain() {
+        McpClientSpec client = mcp();
+        ConsumedOAuth2AuthenticationSpec spec = login();
+        spec.setClientMetadataUrl("https://ikanos.example.com/client.json");
+        client.setAuthentication(spec);
+        assertEquals(List.of(), ConsumedOAuth2Checks.findSignInErrors(client, Map.of()));
+        assertEquals(List.of(), ConsumedOAuth2Checks.findSignInErrors(client,
+                Map.of("LOGIN", "of an earlier version")));
+        spec.setClientMetadataUrl("https://ikanos.example.com");
+        assertEquals(1, ConsumedOAuth2Checks.findSignInErrors(client, Map.of()).size());
+    }
+
+    @Test
+    void findSignInErrorsShouldNotNameTheDiscoveryFlagForADeclaredIssuer() {
+        McpClientSpec client = mcp();
+        ConsumedOAuth2AuthenticationSpec spec = declaredLogin();
+        client.setAuthentication(spec);
+        spec.setIssuer("http://localhost:9000");
+        assertEquals(List.of(), ConsumedOAuth2Checks.findSignInErrors(client, Map.of()));
+        spec.setIssuer("http://idp.example.com");
+        List<String> errors = ConsumedOAuth2Checks.findSignInErrors(client, Map.of());
+        assertEquals(1, errors.size(), errors.toString());
+        assertFalse(errors.getFirst().contains("allowLoopbackHttpDiscovery"), errors.toString());
+    }
+
+    @Test
+    void invalidClientMetadataUrlShouldRefuseWhatCannotBeAClientId() {
+        assertNull(ConsumedOAuth2Checks.invalidClientMetadataUrl("https://a.example.com/c.json"));
+        for (String url : List.of("http://a.example.com/c.json", "https://a.example.com",
+                "https://a.example.com/x/../c.json", "https://u:p@a.example.com/c.json",
+                "https://a.example.com/c.json#x", "not a url")) {
+            assertTrue(ConsumedOAuth2Checks.invalidClientMetadataUrl(url) != null, url);
+        }
     }
 }

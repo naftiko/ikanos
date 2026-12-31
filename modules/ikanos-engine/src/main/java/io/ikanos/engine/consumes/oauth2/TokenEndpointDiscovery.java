@@ -40,9 +40,16 @@ public interface TokenEndpointDiscovery {
      *                       {@code client_secret_basic} alone when the metadata leaves it out
      * @param signingAlgorithms {@code token_endpoint_auth_signing_alg_values_supported}; empty
      *                       when the metadata leaves it out
+     * @param resource       the {@code resource} the server's metadata names (RFC 9728) when it
+     *                       is not the endpoint but its origin, or {@code null}
      */
     record Discovered(String issuer, String tokenEndpoint, List<String> scopes,
-            List<String> authMethods, List<String> signingAlgorithms) {
+            List<String> authMethods, List<String> signingAlgorithms, String resource) {
+
+        public Discovered(String issuer, String tokenEndpoint, List<String> scopes,
+                List<String> authMethods, List<String> signingAlgorithms) {
+            this(issuer, tokenEndpoint, scopes, authMethods, signingAlgorithms, null);
+        }
 
         public Discovered {
             scopes = scopes == null ? List.of() : List.copyOf(scopes);

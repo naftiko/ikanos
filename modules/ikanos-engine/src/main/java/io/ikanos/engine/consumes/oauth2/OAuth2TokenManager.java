@@ -13,19 +13,11 @@
  */
 package io.ikanos.engine.consumes.oauth2;
 
-import java.io.IOException;
-import java.io.Reader;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.security.PrivateKey;
-import java.security.interfaces.ECPrivateKey;
-import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.Set;
-import java.util.UUID;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -42,32 +34,15 @@ import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
-import org.restlet.data.ChallengeResponse;
-import org.restlet.data.ChallengeScheme;
-import org.restlet.data.CharacterSet;
 import org.restlet.data.Form;
-import org.restlet.data.MediaType;
-import org.restlet.data.Method;
-import org.restlet.data.Preference;
-import org.restlet.representation.Representation;
 import org.slf4j.MDC;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
-import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.execution.ClientState;
 import io.ikanos.engine.observability.TelemetryBootstrap;
-import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.engine.util.Digests;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
-import com.nimbusds.jose.JOSEException;
-import com.nimbusds.jose.JOSEObjectType;
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.ECDSASigner;
-import com.nimbusds.jose.crypto.RSASSASigner;
-import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import tools.jackson.core.JacksonException;
@@ -96,7 +71,11 @@ import tools.jackson.databind.node.ObjectNode;
  * response body is never logged either, since some providers echo the submitted secret in
  * {@code error_description}; only the RFC 6749 {@code error} code is.</p>
  *
- * <p>Both grants are supported: {@code clientCredentials}, and {@code refreshToken}, which starts
+ * <p>Three grants are supported: {@code clientCredentials}; {@code refreshToken}; and
+ * {@code authorizationCode} (#1336), whose sign-in {@code ikanos auth login} did beforehand
+ * ({@link OAuth2Login}), so here it is the {@code refreshToken} grant with the client and the
+ * issuer of that sign-in, or its access token as is when the server issued no refresh token. This
+ * class never opens a browser, registers a client or asks. A refresh starts
  * from the bound refresh token and keeps a rotated one in memory (and in the durability store,
  * below), never in the bind, warning the operator to update the bind. The client authenticates
  * with {@code clientSecretBasic},
@@ -139,6 +118,10 @@ public final class OAuth2TokenManager {
 
     /** Longest token endpoint answer read, far above any real token response. */
     static final int MAX_RESPONSE_CHARS = 64 * 1024;
+
+    /** The error codes that refuse the client itself, not its refresh token. */
+    private static final Set<String> CLIENT_REFUSED =
+            Set.of("invalid_client", "unauthorized_client");
 
     private static final String GRANT_CLIENT_CREDENTIALS = "client_credentials";
 
@@ -208,8 +191,8 @@ public final class OAuth2TokenManager {
     private Instant lastRenewal = Instant.MIN;
     /** Guarded by {@link #lock}: failures since the last token obtained. */
     private int failures;
-    /** Guarded by {@link #lock}: the parsed key of {@code privateKeyJwt}; the PEM is not kept. */
-    private PrivateKey signingKey;
+    /** Guarded by {@link #lock}: sends the client's credentials. */
+    private final ClientAuthenticator authenticator;
     /**
      * Guarded by {@link #lock}: the refresh token the authorization server rotated to, kept in
      * memory (#1219), and in the durability store too under {@link #keepIn}; {@code null} while
@@ -262,6 +245,8 @@ public final class OAuth2TokenManager {
      * {@code none}. Set once, before the first token request.
      */
     private volatile ClientState state;
+    /** Guarded by {@link #lock}: what the sign-in of {@code authorizationCode} left, once read. */
+    private volatile OAuth2Login login;
     /** The digest the stored entries are keyed by, once computed; the same on every call. */
     private volatile String storeScope;
 
@@ -306,6 +291,7 @@ public final class OAuth2TokenManager {
         this.resource = resource;
         this.client = client;
         this.clock = clock;
+        this.authenticator = new ClientAuthenticator(namespace, spec, this.bindings);
     }
 
     /** @return the consumed adapter's namespace */
@@ -337,6 +323,10 @@ public final class OAuth2TokenManager {
     public List<String> requestedScopes() {
         if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
             return spec.getScopes();
+        }
+        OAuth2Login signedIn = login;
+        if (signedIn != null && !signedIn.scopes().isEmpty()) {
+            return signedIn.scopes();
         }
         TokenEndpointDiscovery.Discovered found = discovered;
         return found != null ? found.scopes() : List.of();
@@ -973,7 +963,8 @@ public final class OAuth2TokenManager {
     /** The digest of the bound refresh token, or {@code null} when it does not render. */
     private String boundRefreshTokenDigest() {
         try {
-            return Digests.sha256Hex(render(spec.getRefreshToken(), "refresh token"));
+            return Digests.sha256Hex(spec.usesLogin() && !login().renews()
+                    ? login().accessToken() : boundRefreshToken());
         } catch (RuntimeException e) {
             return null;
         }
@@ -987,8 +978,10 @@ public final class OAuth2TokenManager {
     String storeKey(String prefix) {
         if (storeScope == null) {
             StringBuilder scope = new StringBuilder().append(spec.getGrant()).append('\n');
-            scope.append(renderedOrDeclared(spec.getClientId(), "client ID")).append('\n');
-            scope.append(spec.getTokenEndpoint() == null ? "discovered:" + spec.getIssuer()
+            scope.append(spec.usesLogin() ? clientId()
+                    : renderedOrDeclared(spec.getClientId(), "client ID")).append('\n');
+            scope.append(spec.getTokenEndpoint() == null ? "discovered:"
+                    + (spec.usesLogin() ? login().issuer() : spec.getIssuer())
                     : renderedOrDeclared(spec.getTokenEndpoint(), "token endpoint")).append('\n');
             scope.append(spec.getScopes() == null ? "" : String.join(" ", spec.getScopes()))
                     .append('\n');
@@ -999,7 +992,7 @@ public final class OAuth2TokenManager {
                                 .append(renderedOrDeclared(value, "token request parameter"))
                                 .append('\n'));
             }
-            if (spec.getRefreshToken() != null) {
+            if (spec.getRefreshToken() != null || spec.usesLogin()) {
                 // The bind, not a rotated token: a new bind starts from a new entry
                 scope.append(String.valueOf(boundRefreshTokenDigest()));
             }
@@ -1067,6 +1060,9 @@ public final class OAuth2TokenManager {
 
     /** One token request; never logs or keeps the response body. */
     private Token request(Instant now) throws TokenRequestFailure {
+        if (spec.usesLogin() && !login().renews()) {
+            return signedInToken(now);
+        }
         String endpoint;
         try {
             endpoint = discover();
@@ -1100,7 +1096,7 @@ public final class OAuth2TokenManager {
             if (status > 0) {
                 span.setAttribute(TelemetryBootstrap.ATTR_HTTP_STATUS_CODE, (long) status);
             }
-            String body = readBody(response);
+            String body = ClientAuthenticator.readBody(response);
             if (status < 200 || status >= 300) {
                 throw refusal(status, body);
             }
@@ -1122,7 +1118,7 @@ public final class OAuth2TokenManager {
     }
 
     private Request buildRequest(String endpoint, Instant now) {
-        String clientId = render(spec.getClientId(), "client ID");
+        String clientId = clientId();
         String method = discoveredMethod != null ? discoveredMethod
                 : spec.effectiveClientAuthentication();
         Form form = new Form();
@@ -1130,115 +1126,97 @@ public final class OAuth2TokenManager {
         form.add("grant_type", refresh ? GRANT_REFRESH_TOKEN : GRANT_CLIENT_CREDENTIALS);
         if (refresh) {
             form.add("refresh_token", rotatedRefreshToken != null ? rotatedRefreshToken
-                    : render(spec.getRefreshToken(), "refresh token"));
+                    : boundRefreshToken());
         }
-        if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
+        // Left out after a sign-in: the refresh then keeps the scopes the user granted (RFC 6749
+        // §6), which may be fewer than the ones requested, and naming others would fail it
+        boolean asksScopes = !spec.usesLogin();
+        if (asksScopes && spec.getScopes() != null && !spec.getScopes().isEmpty()) {
             form.add("scope", String.join(" ", spec.getScopes()));
-        } else if (discovered != null && !discovered.scopes().isEmpty()) {
+        } else if (asksScopes && discovered != null && !discovered.scopes().isEmpty()) {
             // Left out: what the server's challenge asked for, then its scopes_supported
             form.add("scope", String.join(" ", discovered.scopes()));
         }
-        if (resource != null) {
-            form.add("resource", resource);
+        String target = resource();
+        if (target != null) {
+            form.add("resource", target);
         }
         if (spec.getTokenRequestParameters() != null) {
             spec.getTokenRequestParameters().forEach((name, value) ->
                     form.add(name, render(value, "token request parameter '" + name + "'")));
         }
 
-        Request request = new Request(Method.POST, endpoint);
-        // Never followed: a 307 or 308 would repeat the form, with the client secret, at whatever
-        // Location the endpoint names, and a 3xx fails the token request instead
-        request.getAttributes().put(IkanosHttpClientHelper.NO_REDIRECTS, Boolean.TRUE);
-        if (ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)) {
-            form.add("client_id", clientId);
-            form.add("client_secret", render(spec.getClientSecret(), "client secret"));
-        } else if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)) {
-            // No client_id in the body: the assertion's sub carries it (RFC 7523 §3)
-            form.add("client_assertion_type", JWT_BEARER_ASSERTION);
-            form.add("client_assertion", assertion(clientId, endpoint, now));
-        } else if (ConsumedOAuth2AuthenticationSpec.NONE.equals(method)) {
-            // A public client identifies itself and proves nothing (RFC 6749 §3.2.1)
-            form.add("client_id", clientId);
-        } else {
-            // clientSecretBasic: RFC 6749 §2.3.1 form-encodes both parts before Base64
-            ChallengeResponse basic = new ChallengeResponse(ChallengeScheme.HTTP_BASIC);
-            basic.setIdentifier(formEncode(clientId));
-            basic.setSecret(formEncode(render(spec.getClientSecret(), "client secret")));
-            request.setChallengeResponse(basic);
+        boolean sendsSecret = ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)
+                || ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC.equals(method);
+        return authenticator.tokenRequest(endpoint, form, method, clientId,
+                sendsSecret ? clientSecret() : null, now);
+    }
+
+    /** A new client assertion (#1102). Called with {@link #lock} held. */
+    String assertion(String clientId, String endpoint, Instant now) {
+        return authenticator.assertion(clientId, endpoint, now);
+    }
+
+    /** What the user's sign-in left in the bind, read once. Called with {@link #lock} held. */
+    private OAuth2Login login() {
+        if (login == null) {
+            login = OAuth2Login.parse(render(spec.getLogin(), "login"));
         }
-        request.setEntity(form.getWebRepresentation(CharacterSet.UTF_8));
-        request.getClientInfo().getAcceptedMediaTypes()
-                .add(new Preference<>(MediaType.APPLICATION_JSON));
-        return request;
+        return login;
+    }
+
+    private String clientId() {
+        return spec.usesLogin() ? login().clientId() : render(spec.getClientId(), "client ID");
+    }
+
+    /** The declared secret, or the one of a client registered at sign-in. */
+    private String clientSecret() {
+        return spec.getClientSecret() == null && spec.usesLogin() ? login().clientSecret()
+                : render(spec.getClientSecret(), "client secret");
+    }
+
+    /** The refresh token the grant starts from, before any rotation. */
+    private String boundRefreshToken() {
+        return spec.usesLogin() ? login().refreshToken()
+                : render(spec.getRefreshToken(), "refresh token");
     }
 
     /**
-     * A new client assertion (#1102): {@code iss} and {@code sub} the client ID, {@code aud} the
-     * declared {@code assertionAudience} or the token endpoint, a random {@code jti}, issued now
-     * and valid for {@link #ASSERTION_LIFETIME}. Called with {@link #lock} held.
+     * The resource indicator: the declared one; else the one the user signed in for; else the
+     * origin when the server's metadata names that; else the endpoint's canonical URI.
      */
-    String assertion(String clientId, String endpoint, Instant now) {
-        PrivateKey key = signingKey();
-        String audience = spec.getAssertionAudience() != null
-                ? render(spec.getAssertionAudience(), "assertion audience") : endpoint;
-        JWSHeader.Builder header =
-                new JWSHeader.Builder(JWSAlgorithm.parse(spec.getSigningAlgorithm()))
-                        .type(JOSEObjectType.JWT);
-        if (spec.getKeyId() != null) {
-            header.keyID(render(spec.getKeyId(), "key ID"));
+    private String resource() {
+        if (spec.getResource() != null) {
+            return resource;
         }
-        JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(clientId).subject(clientId)
-                .audience(audience).jwtID(UUID.randomUUID().toString())
-                .issueTime(Date.from(now)).expirationTime(Date.from(now.plus(ASSERTION_LIFETIME)))
-                .build();
-        SignedJWT jwt = new SignedJWT(header.build(), claims);
-        try {
-            jwt.sign(key instanceof ECPrivateKey ec ? new ECDSASigner(ec)
-                    : new RSASSASigner(key));
-        } catch (JOSEException e) {
-            // The class only: a JOSE message may describe the key
-            throw new IllegalStateException(
-                    "could not sign the client assertion (" + e.getClass().getSimpleName() + ")");
+        if (spec.usesLogin() && login().resource() != null) {
+            return login().resource();
         }
-        return jwt.serialize();
+        return discovered != null && discovered.resource() != null ? discovered.resource()
+                : resource;
     }
 
-    /** The parsed key, read from the bindings on first use. Called with {@link #lock} held. */
-    private PrivateKey signingKey() {
-        if (signingKey == null) {
-            signingKey = ClientAssertionKeys.read(render(spec.getPrivateKey(), "private key"),
-                    spec.getSigningAlgorithm());
+    /**
+     * The access token of a sign-in whose server issued no refresh token: good until it expires
+     * or the API refuses it, then only the user can get another.
+     */
+    private Token signedInToken(Instant now) throws TokenRequestFailure {
+        OAuth2Login kept = login();
+        Instant expiresAt = kept.accessTokenExpiresAt() == null ? Instant.MAX
+                : Instant.ofEpochSecond(kept.accessTokenExpiresAt());
+        boolean refused = kept.accessToken().equals(refusedToken);
+        if (refused || !now.isBefore(expiresAt)) {
+            throw new TokenRequestFailure(Level.SEVERE, "the access token of its login at "
+                    + kept.issuer() + (refused ? " was refused" : " expired") + ", and the"
+                    + " authorization server issued no refresh token: sign in again with "
+                    + OAuth2Login.command(namespace));
         }
-        return signingKey;
-    }
-
-    private static String formEncode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+        return new Token(kept.accessToken(), expiresAt, expiresAt);
     }
 
     private String render(String template, String what) {
         return ConsumedAuthentication.render(template, bindings,
                 namespace + " oauth2 " + what);
-    }
-
-    private static String readBody(Response response) {
-        Representation entity = response.getEntity();
-        if (entity == null) {
-            return null;
-        }
-        try {
-            if (entity.getSize() > MAX_RESPONSE_CHARS) {
-                return null;
-            }
-            Reader reader = entity.getReader();
-            // Bounded while reading: a chunked answer has no size to check first
-            return reader == null ? null : BoundedReader.readAll(reader, MAX_RESPONSE_CHARS);
-        } catch (IOException e) {
-            return null;
-        } finally {
-            entity.release();
-        }
     }
 
     /**
@@ -1262,10 +1240,19 @@ public final class OAuth2TokenManager {
                 found = discovery.discover();
             } catch (TokenEndpointDiscovery.DiscoveryException e) {
                 throw new TokenRequestFailure(Level.SEVERE,
-                        "authorization server discovery failed: " + e.getMessage());
+                        "authorization server discovery failed: " + e.getMessage()
+                                + (spec.usesLogin() ? ". The login belongs to " + login().issuer()
+                                        + ": if the API moved to another authorization server, "
+                                        + "sign in again with " + OAuth2Login.command(namespace)
+                                        : ""));
             } catch (RuntimeException e) {
                 throw new TokenRequestFailure(Level.WARNING, "authorization server discovery "
                         + "failed (" + e.getClass().getSimpleName() + ")");
+            }
+            if (spec.usesLogin() && !login().issuer().equals(found.issuer())) {
+                throw new TokenRequestFailure(Level.SEVERE, "its login belongs to "
+                        + login().issuer() + ", not to authorization server " + found.issuer()
+                        + ": sign in again with " + OAuth2Login.command(namespace));
             }
             discoveredMethod = chooseMethod(found);
             discovered = found;
@@ -1273,42 +1260,18 @@ public final class OAuth2TokenManager {
         return discovered.tokenEndpoint();
     }
 
-    /**
-     * The client authentication method for {@code found}: the declared one, which the server must
-     * list (with its signing algorithm), or, when left out, the first of {@code privateKeyJwt}
-     * (a key is bound), {@code clientSecretBasic} and {@code clientSecretPost} that it lists.
-     */
+    /** The client authentication method the authorization server accepts. */
     private String chooseMethod(TokenEndpointDiscovery.Discovered found) throws TokenRequestFailure {
-        List<String> listed = found.authMethods();
-        String declared = spec.getClientAuthentication();
-        String method = declared;
-        if (declared == null) {
-            boolean key = spec.getPrivateKey() != null;
-            boolean secret = spec.getClientSecret() != null;
-            if (key && listed.contains("private_key_jwt")) {
-                method = ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT;
-            } else if (secret && listed.contains("client_secret_basic")) {
-                method = ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC;
-            } else if (secret && listed.contains("client_secret_post")) {
-                method = ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST;
-            } else {
-                throw new TokenRequestFailure(Level.SEVERE, "authorization server "
-                        + found.issuer() + " accepts none of the client authentication methods "
-                        + "this adapter has credentials for (it lists " + listed + ")");
-            }
-        } else if (!listed.contains(wireName(declared))) {
-            throw new TokenRequestFailure(Level.SEVERE, "authorization server " + found.issuer()
-                    + " does not accept clientAuthentication " + declared + " (it lists "
-                    + listed + ")");
+        if (spec.usesLogin() && login().registration() != OAuth2Login.Registration.DECLARED) {
+            // Settled when the client was registered
+            return login().clientAuthentication();
         }
-        if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)
-                && !found.signingAlgorithms().isEmpty()
-                && !found.signingAlgorithms().contains(spec.getSigningAlgorithm())) {
-            throw new TokenRequestFailure(Level.SEVERE, "authorization server " + found.issuer()
-                    + " does not accept signingAlgorithm " + spec.getSigningAlgorithm()
-                    + " (it lists " + found.signingAlgorithms() + ")");
+        try {
+            return ClientAuthenticator.chooseMethod(spec, found.issuer(), found.authMethods(),
+                    found.signingAlgorithms());
+        } catch (IllegalArgumentException e) {
+            throw new TokenRequestFailure(Level.SEVERE, e.getMessage());
         }
-        return method;
     }
 
     /** The RFC 7591 name of a {@code clientAuthentication} value. */
@@ -1322,7 +1285,8 @@ public final class OAuth2TokenManager {
     }
 
     private boolean isRefreshGrant() {
-        return ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(spec.getGrant());
+        return ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(spec.getGrant())
+                || (spec.usesLogin() && login().renews());
     }
 
     /**
@@ -1331,7 +1295,25 @@ public final class OAuth2TokenManager {
      */
     private TokenRequestFailure refusal(int status, String body) {
         TokenRequestFailure failure = failure(status, body);
-        if (isRefreshGrant() && "invalid_grant".equals(errorCode(body))) {
+        String error = errorCode(body);
+        if (spec.usesLogin() && error != null && CLIENT_REFUSED.contains(error)) {
+            return new TokenRequestFailure(failure.level, failure.getMessage()
+                    + "; " + login().issuer() + " refuses the client of the login: "
+                    + switch (login().registration()) {
+                        case DECLARED -> "check the declared clientId and its credentials";
+                        case METADATA_DOCUMENT -> "check the document at " + clientId();
+                        // The same client would be refused at the sign-in too
+                        case DYNAMIC, ENTERED -> "sign in again with "
+                                + OAuth2Login.command(namespace) + " --new-client";
+                    });
+        }
+        if (spec.usesLogin() && "invalid_grant".equals(error)) {
+            return new TokenRequestFailure(failure.level, failure.getMessage()
+                    + "; the login at " + login().issuer() + " no longer holds (revoked, expired, or"
+                    + " its refresh token was rotated in an earlier run): sign in again with "
+                    + OAuth2Login.command(namespace));
+        }
+        if (isRefreshGrant() && "invalid_grant".equals(error)) {
             return new TokenRequestFailure(failure.level, failure.getMessage()
                     + "; if an earlier run had the refresh token rotated, update "
                     + refreshTokenBind() + " with the current one");
@@ -1417,7 +1399,7 @@ public final class OAuth2TokenManager {
             return;
         }
         String sent = rotatedRefreshToken != null ? rotatedRefreshToken
-                : render(spec.getRefreshToken(), "refresh token");
+                : boundRefreshToken();
         if (issued.equals(sent)) {
             return;
         }
@@ -1440,13 +1422,17 @@ public final class OAuth2TokenManager {
                     + "rotated the refresh token. The new one is kept in "
                     + (saved ? "the durability store, " : "memory until the durability store, "
                             + "which does not answer, takes it, ")
-                    + "sealed: still update " + refreshTokenBind() + ", which a new store starts "
-                    + "from");
+                    + "sealed: " + (spec.usesLogin() ? "before starting with a new store, sign in "
+                            + "again with " + OAuth2Login.command(namespace)
+                            : "still update " + refreshTokenBind()
+                                    + ", which a new store starts from"));
             return;
         }
         logger().log(Level.WARNING, "consumes '" + namespace + "': the authorization server "
-                + "rotated the refresh token. The new one is kept in memory only: update "
-                + refreshTokenBind() + " before the capability restarts");
+                + "rotated the refresh token. The new one is kept in memory only: "
+                + (spec.usesLogin() ? "after a restart, sign in again with "
+                        + OAuth2Login.command(namespace)
+                        : "update " + refreshTokenBind() + " before the capability restarts"));
     }
 
     /**
@@ -1461,7 +1447,7 @@ public final class OAuth2TokenManager {
     }
 
     /** {@code expires_in} as a number or a numeric string, or {@code null}. */
-    private static Long expiresIn(JsonNode node) {
+    static Long expiresIn(JsonNode node) {
         if (node == null || node.isNull()) {
             return null;
         }

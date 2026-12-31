@@ -6024,19 +6024,20 @@
           "type": "string",
           "enum": [
             "clientCredentials",
-            "refreshToken"
+            "refreshToken",
+            "authorizationCode"
           ],
-          "description": "How the token is obtained: `clientCredentials` (OAuth 2.0 client credentials grant, the adapter's own identity) or `refreshToken` (refresh token grant, starting from a refresh token obtained beforehand through a user's consent). `refreshToken` needs the `refreshToken` field, which goes with this grant only."
+          "description": "How the token is obtained: `clientCredentials` (OAuth 2.0 client credentials grant, the adapter's own identity), `refreshToken` (refresh token grant, starting from a refresh token obtained beforehand through a user's consent) or `authorizationCode` (a user signs in once with `ikanos auth login`, with PKCE; the engine then refreshes the token on its own, and never opens a browser or registers a client). `refreshToken` needs the `refreshToken` field and `authorizationCode` the `login` field, each of which goes with its grant only."
         },
         "tokenEndpoint": {
           "type": "string",
           "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on every consumed type but `ConsumesMcp`. Optional on `ConsumesMcp`: when left out, the token endpoint is found through the MCP server's Protected Resource Metadata (RFC 9728) and the authorization server's metadata, which must be served over HTTPS, and `issuer` is required. Declare `tokenEndpoint` for an authorization server on a loopback address (a gateway or a sidecar): it is not discovered. A test harness whose MCP server and authorization server both run on the loopback interface over plain HTTP can discover it with `allowLoopbackHttpDiscovery`."
+          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on every consumed type but `ConsumesMcp`. Optional on `ConsumesMcp`: when left out, the token endpoint is found through the MCP server's Protected Resource Metadata (RFC 9728) and the authorization server's metadata, which must be served over HTTPS, and `issuer` is required (with `grant: authorizationCode`, only when `clientId` is declared). Declare `tokenEndpoint` for an authorization server on a loopback address (a gateway or a sidecar): it is not discovered. A test harness whose MCP server and authorization server both run on the loopback interface over plain HTTP can discover it with `allowLoopbackHttpDiscovery`."
         },
         "issuer": {
           "type": "string",
           "pattern": "^(https://.+|http://(localhost|127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|\\[::1\\])(:[0-9]+)?(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "`ConsumesMcp` only: issuer of the authorization server the credentials of this adapter were issued by (RFC 8414). Required when `tokenEndpoint` is left out. Discovery takes this entry of the MCP server's `authorization_servers` and fails when the server does not list it or when the authorization server's own metadata names another `issuer`, so a restart, a reload or a changed Protected Resource Metadata never sends the same credentials to another authorization server. HTTPS; `http://` on a loopback address only with `allowLoopbackHttpDiscovery`. May be a `binds` reference."
+          "description": "Issuer of the authorization server the credentials of this adapter were issued by (RFC 8414). `ConsumesMcp` only, except with `grant: authorizationCode`. Required when `tokenEndpoint` is left out. With `grant: authorizationCode`, it is required with a declared `clientId` and compared with the `iss` of the authorization response (RFC 9207); without a `clientId`, the issuer the user signed in at is kept in `login`. Discovery takes this entry of the MCP server's `authorization_servers` and fails when the server does not list it or when the authorization server's own metadata names another `issuer`, so a restart, a reload or a changed Protected Resource Metadata never sends the same credentials to another authorization server. HTTPS; `http://` on a loopback address only with `allowLoopbackHttpDiscovery`. May be a `binds` reference."
         },
         "allowLoopbackHttpDiscovery": {
           "type": "boolean",
@@ -6046,7 +6047,7 @@
         "clientId": {
           "type": "string",
           "minLength": 1,
-          "description": "Client identifier registered with the authorization server. May be a `binds` reference."
+          "description": "Client identifier registered with the authorization server. May be a `binds` reference. Required, except with `grant: authorizationCode` on a `ConsumesMcp` that discovers its authorization server: when left out there, `ikanos auth login` uses `clientMetadataUrl`, then registers a client, then asks for one."
         },
         "clientAuthentication": {
           "type": "string",
@@ -6056,7 +6057,7 @@
             "privateKeyJwt",
             "none"
           ],
-          "description": "How the client proves its identity at the token endpoint: `clientSecretBasic` (`clientSecret` in an HTTP Basic header), `clientSecretPost` (`clientSecret` in the request body), `privateKeyJwt` (a JWT signed with `privateKey`, RFC 7523) or `none` (only `client_id`, for a public client using the `refreshToken` grant: it takes no `clientSecret` or `privateKey`). `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no `privateKey`; `privateKeyJwt` needs `privateKey` and `signingAlgorithm` and takes no `clientSecret`. When left out: `clientSecretBasic` with a `clientSecret`, `privateKeyJwt` with a `privateKey`, and exactly one of the two is given. With discovery (`ConsumesMcp` without `tokenEndpoint`), a left-out method is the first of `privateKeyJwt` (with a `privateKey`), `clientSecretBasic` and `clientSecretPost` (with a `clientSecret`) that the authorization server lists, so `clientSecretPost` is possible; a declared method, and for `privateKeyJwt` the `signingAlgorithm`, must be listed by the server, or the token request fails."
+          "description": "How the client proves its identity at the token endpoint: `clientSecretBasic` (`clientSecret` in an HTTP Basic header), `clientSecretPost` (`clientSecret` in the request body), `privateKeyJwt` (a JWT signed with `privateKey`, RFC 7523) or `none` (only `client_id`, for a public client using the `refreshToken` or `authorizationCode` grant: it takes no `clientSecret` or `privateKey`). `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no `privateKey`; `privateKeyJwt` needs `privateKey` and `signingAlgorithm` and takes no `clientSecret`. When left out: `clientSecretBasic` with a `clientSecret`, `privateKeyJwt` with a `privateKey`, and exactly one of the two is given; with `grant: authorizationCode`, `none` when neither is given. With discovery (`ConsumesMcp` without `tokenEndpoint`), a left-out method is the first of `privateKeyJwt` (with a `privateKey`), `clientSecretBasic` and `clientSecretPost` (with a `clientSecret`) that the authorization server lists, so `clientSecretPost` is possible; a declared method, and for `privateKeyJwt` the `signingAlgorithm`, must be listed by the server, or the token request fails."
         },
         "clientSecret": {
           "$ref": "#/$defs/SecretString",
@@ -6090,6 +6091,39 @@
           "$ref": "#/$defs/SecretString",
           "description": "Refresh token the `refreshToken` grant starts from. Exactly one `binds` reference. When the authorization server rotates it, the new one is kept in memory under durability `none`, and a warning names the bind to update; in a durable mode it is kept, sealed, in the durability store, so under `local` or `distributed` a restart (and under `distributed` another replica) sends the new one, and a warning still names the bind to update: the `memory` store ends with the process, and a new store or a changed `sealingKey` starts again from the bind. Under `distributed`, a replica never sends a refresh token while the store does not answer, since another may have spent it: it serves the access token it has until that expires, then calls fail until the store is back. Under durability `none`, a provider that rotates the refresh token on every use allows one engine per refresh token: two replicas, or two capabilities binding the same refresh token, lock each other out at the first rotation, since the other keeps sending the spent token and gets `invalid_grant`."
         },
+        "authorizationEndpoint": {
+          "type": "string",
+          "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "`grant: authorizationCode` only: the authorization endpoint `ikanos auth login` sends the user to. HTTPS, or HTTP on a loopback address for tests. Goes with `tokenEndpoint`: declare both, with `clientId` and `issuer`, or, on `ConsumesMcp`, leave both out to have them discovered. May be a `binds` reference."
+        },
+        "login": {
+          "$ref": "#/$defs/SecretString",
+          "description": "`grant: authorizationCode` only, and required by it: where `ikanos auth login` keeps what it obtained. Exactly one `binds` reference. That command writes the value, one JSON text: the issuer, the client (its ID, the secret a registration gave, how it was chosen) and the refresh token, so the credentials are never used with another authorization server than the one that issued them. When the server issues no refresh token, the access token is kept instead, and is good until it expires. The command writes to the bind's `location` when it is a local file, otherwise to the file its `--output` names. A capability whose `login` has no value does not load, and the error names the command to run. A refresh token the server rotates is kept as with the `refreshToken` grant."
+        },
+        "clientMetadataUrl": {
+          "type": "string",
+          "pattern": "^https://[^/?#@\\s]+/[^#\\s]*$",
+          "description": "`grant: authorizationCode` on a `ConsumesMcp` that discovers its authorization server: address of the Client ID Metadata Document you host. It is the client ID when no `clientId` is declared and the authorization server supports such documents. HTTPS, with a path. The document's `client_id` is this very address, beside a `client_name` and `redirect_uris`: `ikanos auth login --print-client-metadata` generates it."
+        },
+        "registration": {
+          "type": "string",
+          "enum": [
+            "dynamic",
+            "none"
+          ],
+          "default": "dynamic",
+          "description": "`grant: authorizationCode` on a `ConsumesMcp` that discovers its authorization server: whether `ikanos auth login` may register a client on its own (Dynamic Client Registration, RFC 7591, deprecated by MCP) when there is no `clientId` and no Client ID Metadata Document applies. With `none`, the command asks for a client ID instead."
+        },
+        "authorizationRequestParameters": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "`grant: authorizationCode` only: extra query parameters of the authorization request, such as `audience`, `prompt` or `access_type: offline`. The user's browser shows them: never a secret. The parameters `ikanos auth login` sends itself are refused, as is `resource` on `ConsumesMcp` (use `resource`). Values may use `binds` placeholders."
+        },
         "scopes": {
           "type": "array",
           "items": {
@@ -6103,7 +6137,7 @@
         "resource": {
           "type": "string",
           "pattern": "^https?://.+",
-          "description": "`ConsumesMcp` only: resource indicator (RFC 8707) sent in every token request. Defaults to the MCP server's canonical URI, taken from `endpoint`. On the other consumed types, send `resource` or `audience` through `tokenRequestParameters`."
+          "description": "`ConsumesMcp` only: resource indicator (RFC 8707) sent in every token request. Defaults to the MCP server's canonical URI, taken from `endpoint`, or to the origin when only that is what the server's metadata names. With `grant: authorizationCode`, to the resource as the server's metadata writes it. On the other consumed types, send `resource` or `audience` through `tokenRequestParameters`."
         },
         "tokenRequestParameters": {
           "type": "object",
@@ -6132,9 +6166,22 @@
       },
       "required": [
         "type",
-        "grant",
-        "clientId"
+        "grant"
       ],
+      "if": {
+        "not": {
+          "properties": {
+            "grant": {
+              "const": "authorizationCode"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "clientId"
+        ]
+      },
       "dependentRequired": {
         "privateKey": [
           "signingAlgorithm"
