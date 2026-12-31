@@ -221,22 +221,19 @@ class GcpSqlLoginPackagedIT {
 
     private static HttpResponse<String> answer(Process process, int port, Path output)
             throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(
-                URI.create("http://localhost:" + port + "/session"))
-                .timeout(Duration.ofSeconds(60)).build();
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
-        try (HttpClient client = HttpClient.newHttpClient()) {
-            while (System.nanoTime() < end) {
-                if (!process.isAlive()) {
-                    return fail("serve ended: " + Files.readString(output));
-                }
-                try {
-                    return client.send(request, HttpResponse.BodyHandlers.ofString());
-                } catch (java.net.ConnectException notYet) {
-                    Thread.sleep(250);
-                }
+        // Not by trying the port: a client that tries a free one can connect to itself
+        while (!Files.readString(output).contains("Capability started successfully")) {
+            if (!process.isAlive() || System.nanoTime() > end) {
+                return fail("serve did not start: " + Files.readString(output));
             }
+            Thread.sleep(250);
         }
-        return fail("serve does not listen: " + Files.readString(output));
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(
+                    URI.create("http://localhost:" + port + "/session"))
+                    .timeout(Duration.ofSeconds(60)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+        }
     }
 }

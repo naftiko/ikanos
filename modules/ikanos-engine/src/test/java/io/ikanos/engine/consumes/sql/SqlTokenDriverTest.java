@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.net.URISyntaxException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -30,7 +32,9 @@ import java.sql.DriverPropertyInfo;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.ServiceLoader;
 import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -150,6 +154,34 @@ class SqlTokenDriverTest {
         List<String> lines = Files.readAllLines(output);
         assertEquals(0, exit, lines::toString);
         assertEquals(expected, lines.stream().filter(line -> line.contains("=")).toList());
+    }
+
+    /** An application that merges its libraries in one jar, without the manifest of the vendor. */
+    @Test
+    void checkedShouldNameTheFileOfADriverWithoutItsManifest(@TempDir Path directory)
+            throws Exception {
+        Path merged = directory.resolve("merged-app.jar");
+        try (JarFile vendor = new JarFile("target/minimum-sql-drivers/mariadb.jar");
+                JarOutputStream out = new JarOutputStream(Files.newOutputStream(merged))) {
+            for (JarEntry entry : vendor.stream().toList()) {
+                if (!entry.getName().equals(JarFile.MANIFEST_NAME)) {
+                    out.putNextEntry(new JarEntry(entry.getName()));
+                    vendor.getInputStream(entry).transferTo(out);
+                }
+            }
+        }
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {merged.toUri().toURL()},
+                ClassLoader.getPlatformClassLoader())) {
+            Driver driver = ServiceLoader.load(Driver.class, loader).stream()
+                    .filter(provider -> provider.type().getClassLoader() == loader)
+                    .map(ServiceLoader.Provider::get).findFirst().orElseThrow();
+
+            assertEquals("the mariadb driver says it is version 3.5, and its jar gives no full"
+                    + " version, so it gets no token: use the jar of its vendor, in version 3.5.9"
+                    + " or later. The driver in use comes from merged-app.jar: of two copies, the"
+                    + " first on the class path is used", assertThrows(IllegalStateException.class,
+                            () -> SqlTokenDriver.MARIADB.checked(driver)).getMessage());
+        }
     }
 
     private static String source(Class<?> type) {
