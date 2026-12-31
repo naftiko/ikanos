@@ -339,6 +339,38 @@ class KafkaPublishTest {
     }
 
     @Test
+    void theAdapterShouldRefuseTheEntriesOfAMap() {
+        for (String template : List.of("{{entrySet}}", "{{ this.entrySet }}",
+                "{{secrets.entrySet}}", "{{#secrets.entrySet}}{{value}}{{/secrets.entrySet}}",
+                "{{#entrySet}}{{value}}{{/entrySet}}", "{{#is-paid}}{{entrySet}}{{/is-paid}}",
+                "{{^is-paid}}{{entrySet}}{{/is-paid}}",
+                "{{#order}}{{secrets.entrySet}}{{/order}}")) {
+            assertRefusedEverywhere(template, "uses entrySet");
+        }
+    }
+
+    @Test
+    void theAdapterShouldRefuseABlockTag() {
+        for (String template : List.of("{{$b}}{{secrets}}{{/b}}", "{{$b}}{{.}}{{/b}}",
+                "{{$b}}{{typo}}{{/b}}", "{{#order}}{{$b}}{{secrets}}{{/b}}{{/order}}",
+                "{{^is-paid}}{{$b}}{{secrets}}{{/b}}{{/is-paid}}")) {
+            assertRefusedEverywhere(template, "uses a block tag, {{$b}}");
+        }
+    }
+
+    /** Checks that a template is refused as a key, a header, and each form of a value. */
+    private void assertRefusedEverywhere(String template, String part) {
+        for (String fields : List.of("key: '%s'\nvalue: {}\n", "headers: { a: '%s' }\nvalue: {}\n",
+                "value: '%s'\nvalueFormat: string\n", "value: '%s'\n", "value: { a: '%s' }\n",
+                "value: { '%s': a }\n")) {
+            String yaml = fields.formatted(template);
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> withObject(yaml), yaml);
+            assertTrue(error.getMessage().contains(part), error.getMessage());
+        }
+    }
+
+    @Test
     void aSectionOfAnInputShouldRenderItsItems() throws Exception {
         withObject("""
                 value:

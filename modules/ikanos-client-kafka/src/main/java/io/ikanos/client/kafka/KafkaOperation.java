@@ -47,7 +47,8 @@ import tools.jackson.databind.ObjectMapper;
  * caller's claims only: any other name is refused at load, so a misspelled input cannot publish
  * an empty field (a name inside a section is optional, and may be unknown). So is what would
  * publish every value it holds: a whole bind namespace, in a section too, a section opened on
- * one, or {@code {{.}}} where it may be the whole scope. The topic is resolved from the bindings
+ * one, {@code {{.}}} where it may be the whole scope, or {@code {{entrySet}}}. A block tag is
+ * refused too, since its content is not checked. The topic is resolved from the bindings
  * once: a caller never chooses it.</p>
  */
 final class KafkaOperation {
@@ -58,6 +59,9 @@ final class KafkaOperation {
     /** The input types whose section reads the input itself: a boolean keeps the outer scope. */
     private static final Set<String> OWN_SCOPE =
             Set.of("string", "number", "integer", "object", "array");
+
+    /** The name JMustache answers on any map, with its entries. */
+    private static final String ENTRY_SET = "entrySet";
 
     private static final ObjectMapper JSON = IkanosMappers.json();
 
@@ -152,6 +156,7 @@ final class KafkaOperation {
             throw new IllegalArgumentException(where + " " + field
                     + " is not a valid template: " + error);
         }
+        checkTags(field, template);
         // An input hides the binding of its name, and is only known at the call
         Map<String, Object> bound = new HashMap<>(bindings);
         bound.keySet().removeAll(inputs);
@@ -173,6 +178,40 @@ final class KafkaOperation {
                     + " in a section on an input declared with a type other than boolean, such as"
                     + " {{#order}}{{#items}}{{.}}{{/items}}{{/order}}");
         }
+    }
+
+    /**
+     * Refuses the tags that would pass the checks on names. JMustache reads {@code entrySet} on a
+     * map without that key as all its entries, so it is refused as any step of a name: an input
+     * may be absent, or keep the outer scope in a section. It renders a block tag,
+     * {@code {{$name}}...{{/name}}}, in place, but its visitors skip the content; a block only
+     * serves template inheritance, which has no use here.
+     */
+    private void checkTags(String field, String template) {
+        visit(template, new TagVisitor() {
+            @Override
+            public void visitVariable(String name) {
+                for (String step : name.split("\\.")) {
+                    if (ENTRY_SET.equals(step.trim())) {
+                        throw new IllegalArgumentException(where + " " + field + " uses "
+                                + ENTRY_SET + ", which reads every entry of a map: name each"
+                                + " value to publish");
+                    }
+                }
+            }
+
+            @Override
+            public boolean visitSection(String name) {
+                visitVariable(name);
+                return true;
+            }
+
+            @Override
+            public boolean visitBlock(String name) {
+                throw new IllegalArgumentException(where + " " + field + " uses a block tag, {{$"
+                        + name.trim() + "}}, which is not supported: write its content directly");
+            }
+        });
     }
 
     /**
