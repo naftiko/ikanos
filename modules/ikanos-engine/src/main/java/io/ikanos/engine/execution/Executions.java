@@ -29,6 +29,7 @@ import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.Runner;
 import io.ikanos.durable.core.DirectRunner;
+import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
@@ -113,14 +114,16 @@ public final class Executions {
                                 ExecutionInputs.current(tree,
                                         answered(() -> scope.runner().view(id))), true), null),
                         interpreter, request -> {
-                            // Shutting down: stop before this action, leaving it to the next
-                            // process.
-                            scope.checkNotStopping();
-                            return DurableScope.within(
-                                    scope.child(request.executionId(), request.path()),
-                                    () -> ExecutionInputs.within(inputs, request.path(),
-                                            () -> runJournaledNode(request.action(), run,
-                                                    runner)));
+                            // Shutting down stops before the next actions are journaled
+                            // (DurableScope.runNested): one journaled as scheduled runs.
+                            // Started by an earlier run without an outcome: a call step's call
+                            // is sent again only when it is idempotent.
+                            return DurableScope.acting(request.resumed(),
+                                    () -> DurableScope.within(
+                                            scope.child(request.executionId(), request.path()),
+                                            () -> ExecutionInputs.within(inputs, request.path(),
+                                                    () -> runJournaledNode(request.action(), run,
+                                                            runner))));
                         });
                 if (result instanceof ExecutionResult.Completed) {
                     // Recorded before this run started: walk the tree once against the journal,
@@ -364,6 +367,10 @@ public final class Executions {
                     .equals(failed.failure().errorClass())) {
                 return OperationStepExecutor.StepFailedException.restored(
                         failed.failure().message());
+            }
+            // A call not sent again after a restart too, so the tool still names it (#1520)
+            if (InterruptedCallException.FAILURE_CLASS.equals(failed.failure().errorClass())) {
+                return new InterruptedCallException(failed.failure().message());
             }
             // A refused precondition too, so a retry after a restart is still bad input (#1001)
             if (StandardRequestHeaders.InvalidPreconditionException.class.getSimpleName()

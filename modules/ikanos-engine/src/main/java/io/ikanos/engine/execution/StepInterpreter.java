@@ -14,6 +14,7 @@
 package io.ikanos.engine.execution;
 
 import tools.jackson.databind.JsonNode;
+import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.validation.GuardNames;
 import java.util.ArrayList;
@@ -216,6 +217,12 @@ public final class StepInterpreter implements Interpreter {
     }
 
     static Failure failureOf(Exception e) {
+        // A call not sent again after a restart: recorded under its own class, so a replay of
+        // the failed run still names the call (#1520)
+        InterruptedCallException interrupted = InterruptedCallException.find(e);
+        if (interrupted != null) {
+            return new Failure(InterruptedCallException.FAILURE_CLASS, interrupted.getMessage());
+        }
         String simpleName = e.getClass().getSimpleName();
         return new Failure(simpleName.isEmpty() ? e.getClass().getName() : simpleName,
                 e.getMessage());

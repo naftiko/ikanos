@@ -67,6 +67,12 @@ final class McpReadInvocation extends ConsumedInvocation {
         return adapter.getNamespace();
     }
 
+    /** A resource read or a prompt get changes nothing upstream: sent again on resume. */
+    @Override
+    public boolean idempotent() {
+        return true;
+    }
+
     @Override
     public ConsumedOperationView operation() {
         return operation;

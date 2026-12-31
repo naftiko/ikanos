@@ -1088,4 +1088,49 @@ class McpClientAdapterTest {
         assertEquals("throttled",
                 new McpClientException("HTTP 429", "throttled").stepOutcome());
     }
+
+    /** An upstream listing {@code list-invoices} with these annotations. */
+    private void listInvoicesAnnotated(String annotations) {
+        toolsList = params -> "{\"tools\":[{\"name\":\"list-invoices\",\"inputSchema\":"
+                + "{\"type\":\"object\"},\"annotations\":" + annotations + "}]," + COMPLETE
+                + ",\"ttlMs\":0,\"cacheScope\":\"private\"}";
+    }
+
+    private static final String LIST_INVOICES =
+            "  list-invoices:\n    description: List invoices\n";
+
+    @Test
+    void isIdempotentShouldTakeALocalReadOnlyHintWithoutAskingTheUpstream() throws Exception {
+        assertTrue(startedAdapter("").isIdempotent("get-invoice"));
+        assertEquals(0, received("tools/list").size());
+    }
+
+    @Test
+    void isIdempotentShouldTakeALocalIdempotentHintOverTheUpstream() throws Exception {
+        listInvoicesAnnotated("{\"readOnlyHint\":true}");
+        McpClientAdapter declaredNot = startedAdapter(LIST_INVOICES
+                + "    hints: { idempotent: false }\n");
+
+        assertFalse(declaredNot.isIdempotent("list-invoices"));
+    }
+
+    @Test
+    void isIdempotentShouldFallBackToTheUpstreamAnnotations() throws Exception {
+        listInvoicesAnnotated("{\"idempotentHint\":true}");
+        assertTrue(startedAdapter(LIST_INVOICES).isIdempotent("list-invoices"));
+    }
+
+    @Test
+    void isIdempotentShouldSayNoWithoutHintsOrAnnotations() throws Exception {
+        listInvoicesAnnotated("{\"destructiveHint\":false}");
+        assertFalse(startedAdapter(LIST_INVOICES).isIdempotent("list-invoices"));
+    }
+
+    @Test
+    void isIdempotentShouldSayNoWhenTheUpstreamCannotBeListed() throws Exception {
+        toolsList = params -> {
+            throw new IllegalStateException("down");
+        };
+        assertFalse(startedAdapter(LIST_INVOICES).isIdempotent("list-invoices"));
+    }
 }

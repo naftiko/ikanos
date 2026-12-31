@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -59,6 +60,21 @@ final class McpInvocation extends ConsumedInvocation {
     @Override
     public ConsumedOperationView operation() {
         return operation;
+    }
+
+    /** By the tool's local hints, else the upstream's annotations ({@link McpClientAdapter#isIdempotent}). */
+    @Override
+    public boolean idempotent() {
+        return adapter.isIdempotent(toolName);
+    }
+
+    /**
+     * In a journaled run the call journals its own sends ({@link UpstreamCall}), so a step resumed
+     * while it waited on an upstream task polls that task again rather than calling the tool.
+     */
+    @Override
+    protected boolean journalsItsSends() {
+        return DurableScope.isJournaled();
     }
 
     @Override

@@ -14,6 +14,7 @@
 package io.ikanos.durable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -49,6 +50,12 @@ public class ValueTypesTest {
     void idempotencyKeyShouldJoinExecutionIdAndPath() {
         assertEquals("exec-1:steps/book-slot",
                 new ActionRequest(ID, PATH, null, 2).idempotencyKey());
+    }
+
+    @Test
+    void actionRequestShouldNotBeResumedUnlessTheRunnerSaysSo() {
+        assertFalse(new ActionRequest(ID, PATH, null, 1).resumed());
+        assertTrue(new ActionRequest(ID, PATH, null, 1, true).resumed());
     }
 
     @Test

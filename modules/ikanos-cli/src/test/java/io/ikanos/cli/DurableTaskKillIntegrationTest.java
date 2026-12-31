@@ -56,7 +56,8 @@ import tools.jackson.databind.ObjectMapper;
  * lookup open; the process is then killed without warning ({@link Process#destroyForcibly()}:
  * {@code SIGKILL} on Unix, {@code TerminateProcess} on Windows). A second process on the same
  * file resumes the task at startup: the booking, journaled before the kill, is not made again,
- * and only the lookup cut short runs a second time.</p>
+ * and only the lookup cut short runs a second time, being a {@code GET}. A booking ({@code POST})
+ * cut short is not sent again: the resumed task ends with an error result instead (#1520).</p>
  */
 public class DurableTaskKillIntegrationTest {
 
@@ -71,6 +72,9 @@ public class DurableTaskKillIntegrationTest {
     private final AtomicInteger lookups = new AtomicInteger();
     private final CountDownLatch lookupInFlight = new CountDownLatch(1);
     private final CountDownLatch releaseLookup = new CountDownLatch(1);
+    private final CountDownLatch bookingInFlight = new CountDownLatch(1);
+    /** Hold the first booking open instead of the lookup. */
+    private volatile boolean holdBooking;
 
     @TempDir
     Path directory;
@@ -99,8 +103,19 @@ public class DurableTaskKillIntegrationTest {
     @BeforeEach
     void startUpstreamAndWriteCapability() throws Exception {
         upstream = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-        upstream.createContext("/slots", exchange -> respond(exchange,
-                "{\"slotId\":\"slot-" + bookings.incrementAndGet() + "\"}"));
+        upstream.createContext("/slots", exchange -> {
+            int booking = bookings.incrementAndGet();
+            if (booking == 1 && holdBooking) {
+                // Hold the first booking open: the process is killed while it is in flight.
+                bookingInFlight.countDown();
+                try {
+                    releaseLookup.await(120, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            respond(exchange, "{\"slotId\":\"slot-" + booking + "\"}");
+        });
         upstream.createContext("/declarations", exchange -> {
             if (lookups.incrementAndGet() == 1) {
                 // Hold the first lookup open: the process is killed while it is in flight.
@@ -316,5 +331,37 @@ public class DurableTaskKillIntegrationTest {
         assertEquals(1, lookups.get(),
                 "The drain let the lookup in flight finish and journal its outcome; first process:\n"
                         + Files.readString(directory.resolve("first.log")));
+    }
+
+    @Test
+    void aBookingCutShortByAKillShouldFailTheTaskRatherThanBookTwice() throws Exception {
+        holdBooking = true;
+        first = serve("first.log");
+        String taskId = rpc("tools/call", "clear-for-departure",
+                "{\"name\":\"clear-for-departure\",\"arguments\":{\"voyageId\":\"VOY-2026-042\"}}")
+                .path("result").path("taskId").asString();
+        assertTrue(bookingInFlight.await(60, TimeUnit.SECONDS), "The booking started");
+        first.destroyForcibly();
+        assertTrue(first.waitFor(30, TimeUnit.SECONDS), "The first process is gone");
+        releaseLookup.countDown();
+
+        second = serve("second.log");
+        JsonNode task = null;
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(60));
+        while (Instant.now().isBefore(deadline)) {
+            task = rpc("tasks/get", taskId, "{\"taskId\":\"" + taskId + "\"}").path("result");
+            if (!"working".equals(task.path("status").asString())) {
+                break;
+            }
+            Thread.sleep(200);
+        }
+
+        // The tool answers an error result naming the call it did not send again
+        assertEquals("completed", task.path("status").asString(), String.valueOf(task));
+        assertTrue(task.path("result").path("isError").asBoolean(false), String.valueOf(task));
+        assertTrue(task.path("result").toString().contains("port.book-slot"),
+                String.valueOf(task));
+        assertEquals(1, bookings.get(), "A POST cut short is not sent again (#1520)");
+        assertEquals(0, lookups.get(), "The task stops at the booking");
     }
 }
