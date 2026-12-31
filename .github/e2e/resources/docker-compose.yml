@@ -35,8 +35,10 @@ services:
     networks:
       - e2e
 
+  # The sub-agent-delegation feature needs supported token exchange (RFC 8693, from 26.2), and
+  # exchanged tokens that never outlive the subject token (CVE-2026-96460, fixed in 26.8.2).
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8
     container_name: e2e-keycloak
     ports:
       - "8180:8080"

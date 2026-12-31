@@ -1,0 +1,97 @@
+ikanos: "1.0.0-beta12"
+
+# Delegating to a sub-agent (#1610): one MCP adapter, one scope per tool. The parent agent's token
+# carries both scopes. The token it obtains for its sub-agent by OAuth 2.0 Token Exchange (RFC 8693)
+# carries fleet:read only, so the sub-agent can list the ships and cannot create a voyage.
+# prepare.sh registers the scopes and the two clients in Keycloak.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ships:
+        path: "/ships"
+        operations:
+          list-ships:
+            method: GET
+      voyages:
+        path: "/voyages"
+        operations:
+          create-voyage:
+            method: POST
+            body:
+              type: json
+              data:
+                shipImo: "{{imo}}"
+                departurePort: "{{from}}"
+                arrivalPort: "{{to}}"
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: fleet-tools
+    description: "Fleet tools, one scope each"
+    # NOTE: http:// is intentional for CI, as in the exposed-oauth2 feature.
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+      scopes: ["fleet:read", "voyages:write"]
+    tools:
+      list-ships:
+        description: "List the ships of the fleet"
+        hints:
+          readOnly: true
+        authorization:
+          scopes: ["fleet:read"]
+        call: registry.list-ships
+        outputParameters:
+        - type: array
+          mapping: "$."
+          items:
+            type: object
+            properties:
+              imo:
+                type: string
+                mapping: "$.imo_number"
+              name:
+                type: string
+                mapping: "$.vessel_name"
+      create-voyage:
+        description: "Create a voyage for a ship"
+        authorization:
+          scopes: ["voyages:write"]
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+          from:
+            type: string
+            required: true
+            description: "Departure port"
+          to:
+            type: string
+            required: true
+            description: "Arrival port"
+        call: registry.create-voyage
+        with:
+          imo: fleet-tools.imo
+          from: fleet-tools.from
+          to: fleet-tools.to
