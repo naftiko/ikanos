@@ -1,0 +1,98 @@
+# Consumed APIs called as the caller — `propagation: exchange`.
+#
+# Each request to this server carries an access token of its caller. For each consumed API, the
+# engine trades that token for one of the API, which so sees who calls and applies its own
+# permissions, instead of a service account that may do everything.
+#
+# - `crm` exchanges it with OAuth 2.0 Token Exchange (RFC 8693, the default `protocol`): the
+#   client `support-desk` must be allowed to, at the authorization server.
+# - `files` uses the on-behalf-of flow of Microsoft Entra ID, whose `scopes` name the API.
+#
+# What a caller obtains is kept in memory for that caller's token only. A call with no caller, or
+# whose token expired, fails: it never falls back to the identity of the service. The exposed
+# adapter must validate its callers' tokens (`authentication: oauth2`), and a tool that reaches
+# such an API takes no `cache` and runs in no task: the capability does not load otherwise.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Support desk — token exchange example"
+  description: "Read customers and files with the permissions of each caller."
+
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "The client credentials of this capability at each authorization server."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        CRM_CLIENT_SECRET: "crm-client-secret"
+        ENTRA_CLIENT_SECRET: "entra-client-secret"
+  consumes:
+    - type: "http"
+      namespace: "crm"
+      description: "The customer API."
+      baseUri: "https://crm.example.com/v1"
+      authentication:
+        type: "oauth2"
+        propagation: "exchange"
+        tokenEndpoint: "https://login.example.com/oauth2/token"
+        clientId: "support-desk"
+        clientSecret: "{{secrets.CRM_CLIENT_SECRET}}"
+        scopes: ["customers.read"]
+        tokenExchange:
+          audience: "crm-api"
+      resources:
+        customer:
+          path: "/customers/{{customer-id}}"
+          operations:
+            get-customer:
+              method: "GET"
+    - type: "http"
+      namespace: "files"
+      description: "The files of the caller."
+      baseUri: "https://files.example.com/v1"
+      authentication:
+        type: "oauth2"
+        propagation: "exchange"
+        tokenEndpoint: "https://login.microsoftonline.com/contoso.example/oauth2/v2.0/token"
+        clientId: "11111111-2222-3333-4444-555555555555"
+        clientAuthentication: "clientSecretPost"
+        clientSecret: "{{secrets.ENTRA_CLIENT_SECRET}}"
+        scopes: ["api://files/.default"]
+        tokenExchange:
+          protocol: "entraOnBehalfOf"
+      resources:
+        files:
+          path: "/files"
+          operations:
+            list-files:
+              method: "GET"
+  exposes:
+    - type: "mcp"
+      address: "localhost"
+      port: 3001
+      namespace: "support-desk"
+      description: "Support desk tools, with the permissions of each caller."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://login.example.com"
+        resource: "https://support.example.com/mcp"
+        scopes: ["desk.use"]
+      tools:
+        get-customer:
+          description: "Read a customer the caller may see."
+          hints:
+            readOnly: true
+            idempotent: true
+          inputParameters:
+            customer-id:
+              required: true
+              description: "Customer identifier."
+          call: "crm.get-customer"
+          with:
+            customer-id: "support-desk.customer-id"
+        list-files:
+          description: "List the files of the caller."
+          hints:
+            readOnly: true
+            idempotent: true
+          call: "files.list-files"

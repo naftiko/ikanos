@@ -16,23 +16,31 @@ package io.ikanos.engine.exposes.mcp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
+import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
+import io.ikanos.engine.exposes.CallerBinding;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -47,6 +55,13 @@ import tools.jackson.databind.node.ObjectNode;
  * durable mode. The first round starts a hidden execution, labelled {@code kind: mrtr}; the
  * caller's sealed state names it, and each later round receives the responses to the questions
  * it waits on and resumes, so steps journaled in earlier rounds are restored, not run again.
+ *
+ * <p>A call that reaches a consumed adapter with {@code propagation: exchange} (#1631) is bound to
+ * its caller's token ({@link CallerBinding}), and the journal keeps by which scopes the binding was
+ * raised: in the update that answers a round, one record with the answers, and, when the token that
+ * runs the steps has more, in a decision recorded under the call's lock before they run. What a
+ * call holds is thus read first and the binding after it ({@link #admitted}): nothing obtained with
+ * a wider token is given under the binding it had before.</p>
  */
 public final class InlineRounds {
 
@@ -56,7 +71,7 @@ public final class InlineRounds {
     /** Value of {@link #KIND} for an inline call answered in rounds. */
     public static final String MRTR = "mrtr";
 
-    /** Label holding the SHA-256 of the principal the call is bound to. */
+    /** Label holding the SHA-256 of whom the call is bound to ({@link CallerBinding#identity}). */
     public static final String PRINCIPAL = "principal";
 
     /** Failure class of a call whose questions went unanswered past its state's expiry. */
@@ -111,9 +126,20 @@ public final class InlineRounds {
      *        McpRequestState#TTL} after the round asked, however often it is issued again, so
      *        the state never outlives the call, which {@link #sweepUnanswered} fails then;
      *        {@code null} with a result
+     * @param binding what the call is bound to now, which the caller's next state is sealed under
      */
     public record Round(ObjectNode result, ObjectNode questions, ExecutionId executionId,
-            int round, Instant expiresAt) {
+            int round, Instant expiresAt, String binding) {
+    }
+
+    /** The call is bound to another token than the one presented: to its caller, it is unknown. */
+    public static final class NotAdmittedException extends IllegalArgumentException {
+
+        private static final long serialVersionUID = 1L;
+
+        NotAdmittedException() {
+            super("The state names an unknown call");
+        }
     }
 
     /**
@@ -128,13 +154,17 @@ public final class InlineRounds {
      *
      * @param entry what the call is, such as the adapter, method and tool: a state naming an
      *        execution started for another entry is rejected
+     * @param principal the binding the state was sealed under, or that of a new call
+     * @param presented the binding of the request to its own token ({@link CallerBinding#of})
      * @param executionId the execution the state names, or {@code null} for the first round
      * @param round the round the state was issued for; ignored for the first round
      * @param arguments the call's arguments, recorded by the first round
      * @throws IllegalArgumentException for invalid parameters, or a state naming an execution
      *         this store does not hold for this principal and entry
+     * @throws NotAdmittedException when the call was raised to a binding that does not admit
+     *         {@code presented}, before or while this round ran
      */
-    public Round run(String entry, String principal, JsonNode arguments,
+    public Round run(String entry, String principal, String presented, JsonNode arguments,
             ExecutionId executionId, int round, JsonNode responses, Callable<JsonNode> work) {
         sweepUnanswered();
         ExecutionId id = executionId;
@@ -145,7 +175,8 @@ public final class InlineRounds {
         if (id == null) {
             id = ExecutionId.random();
             runner.start(ExecutionRequest.of(id, arguments), entry,
-                    Map.of(KIND, MRTR, PRINCIPAL, McpTaskService.digest(principal)));
+                    Map.of(KIND, MRTR, PRINCIPAL,
+                            McpTaskService.digest(CallerBinding.identity(principal))));
         } else {
             // Adapters of a capability share its sealing key: a state issued by another adapter,
             // for the same name and arguments, names an execution of other work.
@@ -155,6 +186,9 @@ public final class InlineRounds {
                 // Lost with a memory store's process, or removed by retention: start again.
                 throw new IllegalArgumentException("The state names an unknown call");
             }
+            // Refused now, rather than once the steps another token runs have ended
+            String binding = admitted(id, principal, presented)
+                    .orElseThrow(NotAdmittedException::new);
             if (record.status() == ExecutionStatus.SUSPENDED) {
                 ExecutionView view = runner.view(id);
                 int last = InputRounds.lastRound(view);
@@ -165,6 +199,10 @@ public final class InlineRounds {
                 // Refused before delivery, the round stays open for a corrected answer.
                 InputRounds.checkAnswers(questions, answers);
                 if (!answers.isEmpty()) {
+                    // One record with the answers: accepted, they raised the binding already
+                    if (!CallerBinding.raise(binding, presented).equals(binding)) {
+                        answers.set(InputRounds.SCOPES, scopes(presented));
+                    }
                     runner.deliver(id, InputRounds.ANSWERS.visit(last), answers);
                 }
             }
@@ -191,7 +229,7 @@ public final class InlineRounds {
         };
         ExecutionResult result;
         try {
-            result = runner.run(ExecutionRequest.of(id, null), InputRounds.interpreter(),
+            result = runner.run(ExecutionRequest.of(id, null), raising(principal, presented),
                     InputRounds.executor(runner, id, stopping, clock, watched));
         } finally {
             // Cancelled while this round ran, it may have stopped between two actions of a
@@ -204,13 +242,17 @@ public final class InlineRounds {
                 }
             }
         }
+        ExecutionView view = runner.view(id);
+        // After the outcome was read: another request may have run the steps, with a wider token
+        String binding = admitted(id, principal, presented)
+                .orElseThrow(NotAdmittedException::new);
         if (result instanceof ExecutionResult.Completed completed) {
-            return new Round((ObjectNode) completed.result(), null, id, 0, null);
+            return new Round((ObjectNode) completed.result(), null, id, 0, null, binding);
         }
         if (result instanceof ExecutionResult.Suspended suspended) {
-            ExecutionView view = runner.view(id);
             return new Round(null, (ObjectNode) suspended.awaiting().get(0).request(), id,
-                    InputRounds.lastRound(view), askedAt(id, view).plus(McpRequestState.TTL));
+                    InputRounds.lastRound(view), askedAt(id, view).plus(McpRequestState.TTL),
+                    binding);
         }
         if (raised.get() != null) {
             throw raised.get();
@@ -227,6 +269,79 @@ public final class InlineRounds {
             throw new IllegalArgumentException(failure.message());
         }
         throw new IllegalStateException(failure.message());
+    }
+
+    /**
+     * The Interpreter of a call that steps run for with the token of {@code presented}: before
+     * they do, under the call's lock, it refuses a token the binding does not admit any more, and
+     * records the scopes of one that has more, whoever delivered the answers.
+     */
+    private static Interpreter raising(String principal, String presented) {
+        Interpreter rounds = InputRounds.interpreter();
+        return view -> {
+            List<Command> commands = rounds.next(view);
+            if (commands.stream().noneMatch(Command.ScheduleAction.class::isInstance)) {
+                return commands;
+            }
+            String binding = binding(principal, view, Map.of());
+            if (!CallerBinding.admits(binding, presented)) {
+                throw new NotAdmittedException();
+            }
+            if (CallerBinding.raise(binding, presented).equals(binding)) {
+                return commands;
+            }
+            int visit = 1;
+            while (view.decision(InputRounds.RAISED.visit(visit)).isPresent()) {
+                visit++;
+            }
+            ObjectNode raised = MAPPER.createObjectNode();
+            raised.set(InputRounds.SCOPES, scopes(presented));
+            return List.of(new Command.RecordDecision(InputRounds.RAISED.visit(visit), raised));
+        };
+    }
+
+    /**
+     * The binding a call has now, when it admits {@code presented}. To give out what the call
+     * holds, read that first, then this: the binding is raised before a step runs with a wider
+     * token, and never goes down.
+     *
+     * @param principal the binding the caller's state was sealed under
+     * @param presented the binding of the request to its own token ({@link CallerBinding#of})
+     */
+    public Optional<String> admitted(ExecutionId executionId, String principal,
+            String presented) {
+        // The inbox before the journal: an answer is journaled before it leaves the inbox
+        Map<NodePath, Object> pending = runner.pendingUpdates(executionId);
+        String binding = binding(principal, runner.view(executionId), pending);
+        return CallerBinding.admits(binding, presented) ? Optional.of(binding) : Optional.empty();
+    }
+
+    /** {@code principal}, with the scopes of every raise recorded or delivered. */
+    private static String binding(String principal, ExecutionView view,
+            Map<NodePath, Object> pending) {
+        Set<String> scopes = new HashSet<>();
+        int last = InputRounds.lastRound(view);
+        for (int round = 1; round <= last; round++) {
+            NodePath answers = InputRounds.ANSWERS.visit(round);
+            view.update(answers).ifPresent(update -> addScopes(update, scopes));
+        }
+        pending.values().forEach(update -> addScopes(update, scopes));
+        Optional<Object> raised;
+        for (int visit = 1; (raised = view.decision(InputRounds.RAISED.visit(visit)))
+                .isPresent(); visit++) {
+            addScopes(raised.get(), scopes);
+        }
+        return CallerBinding.withScopes(principal, scopes);
+    }
+
+    private static void addScopes(Object recorded, Set<String> scopes) {
+        if (recorded instanceof JsonNode node) {
+            node.path(InputRounds.SCOPES).forEach(scope -> scopes.add(scope.asString()));
+        }
+    }
+
+    private static JsonNode scopes(String binding) {
+        return MAPPER.valueToTree(new TreeSet<>(CallerBinding.scopes(binding)));
     }
 
     /**
@@ -264,11 +379,14 @@ public final class InlineRounds {
                 .map(ExecutionRecord::createdAt).orElseGet(clock::instant));
     }
 
-    /** The hidden execution of an inline call, if this store holds it for this principal. */
+    /**
+     * The hidden execution of an inline call, if this store holds it for the owner and the party of
+     * this principal. {@link #admitted} checks the scopes.
+     */
     public Optional<ExecutionRecord> find(ExecutionId executionId, String principal) {
         return runner.record(executionId)
                 .filter(record -> MRTR.equals(record.labels().get(KIND)))
-                .filter(record -> McpTaskService.digest(principal)
+                .filter(record -> McpTaskService.digest(CallerBinding.identity(principal))
                         .equals(record.labels().get(PRINCIPAL)));
     }
 
@@ -276,15 +394,18 @@ public final class InlineRounds {
      * The round the call waits on now: its questions, which are {@code null} when it does not
      * wait, the round that asked them, and the expiry of that round, so a state issued again for
      * them answers that round and expires with it.
+     *
+     * @return empty when the call's binding does not admit {@code presented} ({@link #admitted})
      */
-    public Round waiting(ExecutionId executionId) {
+    public Optional<Round> waiting(ExecutionId executionId, String principal, String presented) {
         ExecutionView view = runner.view(executionId);
         int last = InputRounds.lastRound(view);
-        return new Round(null, InputRounds.questions(view, last), executionId, last,
-                askedAt(executionId, view).plus(McpRequestState.TTL));
+        return admitted(executionId, principal, presented).map(binding -> new Round(null,
+                InputRounds.questions(view, last), executionId, last,
+                askedAt(executionId, view).plus(McpRequestState.TTL), binding));
     }
 
-    /** The recorded result of a completed call, if any. */
+    /** The recorded result of a completed call, if any; {@link #admitted} says who may have it. */
     public Optional<ObjectNode> result(ExecutionId executionId) {
         return runner.result(executionId)
                 .filter(ExecutionResult.Completed.class::isInstance)
@@ -331,7 +452,8 @@ public final class InlineRounds {
                                     "The call's questions went unanswered past its state's "
                                             + "expiry"))) {
                 try {
-                    onCancel.accept(record.executionId());
+                    // Another caller's call: never cancelled with the token of this one (#1631)
+                    LiveCaller.runAs(null, () -> onCancel.accept(record.executionId()));
                 } catch (RuntimeException e) {
                     // Best effort, as for a cancel: the next calls are still swept.
                 }

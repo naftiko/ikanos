@@ -13,6 +13,7 @@
 #     discovered from an MCP server with and without a declared client
 #   - ikanos-consumed-oauth2-identity-provider, -lazy and ikanos-consumed-mcp-tool-scopes: grant
 #     jwtBearer with an identity provider of its own, lazily, and a tool with scopes
+#   - ikanos-consumed-oauth2-token-exchange: RFC 8693, Entra ID and a modern MCP server
 ikanos: "1.0.0-beta12"
 info:
   title: "Consumed oauth2 rules — compliant"
@@ -248,6 +249,59 @@ capability:
         update-page:
           description: Update one page
           scopes: [ pages.write ]
+    - type: http
+      namespace: caller-crm
+      description: "The token of each caller, exchanged."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{ORDERS_CLIENT_ID}}"
+        clientSecret: "{{ORDERS_CLIENT_SECRET}}"
+        tokenExchange:
+          audience: "crm-api"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: caller-graph
+      description: "On behalf of each caller, at Microsoft Entra ID."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{ORDERS_CLIENT_ID}}"
+        clientSecret: "{{ORDERS_CLIENT_SECRET}}"
+        scopes: [ "api://crm/.default" ]
+        tokenExchange:
+          protocol: entraOnBehalfOf
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: mcp
+      namespace: caller-mcp
+      description: "An MCP server that sees each caller."
+      endpoint: "https://mcp.example.com/mcp"
+      protocolVersion: modern
+      discovery: "off"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        issuer: "https://idp.example.com"
+        clientId: "{{ORDERS_CLIENT_ID}}"
+        clientSecret: "{{ORDERS_CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
   exposes:
     - type: mcp
       namespace: assistant

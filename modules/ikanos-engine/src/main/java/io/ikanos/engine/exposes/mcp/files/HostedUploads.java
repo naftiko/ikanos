@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.logging.Level;
 import org.restlet.Context;
+import io.ikanos.engine.exposes.CallerBinding;
 import io.ikanos.engine.exposes.mcp.AgentIdentityResolver;
 import io.ikanos.validation.BinarySize;
 import io.ikanos.validation.FileInputs;
@@ -284,7 +285,7 @@ public final class HostedUploads {
             String principal, Map<?, ?> argument, long size) {
         Optional<UploadStore.Stored> stored = store.read(token, clock.instant());
         if (stored.isEmpty() || !stored.get().slot().stateId().equals(stateId)
-                || !stored.get().slot().principal().equals(principal)) {
+                || !CallerBinding.admits(stored.get().slot().principal(), principal)) {
             throw refused(input, "was not uploaded to its target");
         }
         byte[] bytes = stored.get().bytes();

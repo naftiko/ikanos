@@ -89,6 +89,11 @@ public final class ConsumedCredentials {
                     oauth2.getAuthorizationEndpoint());
             putIfSet(credentials, where + " client metadata URL", oauth2.getClientMetadataUrl());
             putIfSet(credentials, where + " login", oauth2.getLogin());
+            if (oauth2.getTokenExchange() != null) {
+                String at = where + " token exchange";
+                putIfSet(credentials, at + " audience", oauth2.getTokenExchange().getAudience());
+                putIfSet(credentials, at + " resource", oauth2.getTokenExchange().getResource());
+            }
             if (oauth2.getIdentityProvider() != null) {
                 ConsumedIdentityProviderSpec provider = oauth2.getIdentityProvider();
                 String at = where + " identity provider";

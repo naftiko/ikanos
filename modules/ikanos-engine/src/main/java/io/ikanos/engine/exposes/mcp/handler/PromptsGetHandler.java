@@ -196,6 +196,11 @@ public class PromptsGetHandler extends McpCallHandler {
     }
 
     @Override
+    protected boolean bindsToToken(String name) {
+        return adapter.bindsPromptToToken(name);
+    }
+
+    @Override
     protected boolean mayAsk(String name) {
         return !askModes(name).isEmpty();
     }

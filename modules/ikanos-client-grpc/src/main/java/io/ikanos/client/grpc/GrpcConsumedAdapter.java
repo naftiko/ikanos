@@ -76,7 +76,7 @@ import io.ikanos.engine.consumes.contract.ContractInvocation;
 import io.ikanos.engine.consumes.contract.ContractRequest;
 import io.ikanos.engine.consumes.contract.ContractResult;
 import io.ikanos.engine.consumes.contract.UnionChoices;
-import io.ikanos.engine.consumes.oauth2.CallerKey;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.observability.TelemetryBootstrap;
@@ -635,18 +635,22 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
 
     /**
      * The call credentials of one call of an {@code oauth2} adapter: the adapter's current access
-     * token, as {@code authorization: Bearer}, taken when the call starts. It keeps the token it
-     * sent, which a renewal after {@code UNAUTHENTICATED} names as the refused one. When no token
-     * can be obtained, the call fails with {@code UNAUTHENTICATED} caused by the
+     * token, or its caller's with {@code propagation: exchange} (#1631), as
+     * {@code authorization: Bearer}, taken when the call starts. It keeps the token it sent, which
+     * a renewal after {@code UNAUTHENTICATED} names as the refused one. When no token can be
+     * obtained, the call fails with {@code UNAUTHENTICATED} caused by the
      * {@link io.ikanos.engine.consumes.oauth2.TokenUnavailableException}, and is not sent.
      */
     static final class BearerCredentials extends CallCredentials {
 
         private final OAuth2TokenManager tokens;
+        private final LiveCaller caller;
         private volatile String sent;
 
+        /** For the caller of this thread; the token is taken on another. */
         BearerCredentials(OAuth2TokenManager tokens) {
-            this.tokens = tokens;
+            this.tokens = tokens.forCaller();
+            this.caller = LiveCaller.current();
         }
 
         /** @return the token this call sent, or {@code null} before it got one */
@@ -661,7 +665,7 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
             executor.execute(() -> {
                 String token;
                 try {
-                    token = tokens.token(CallerKey.SERVICE);
+                    token = LiveCaller.runAs(caller, () -> tokens.token(tokens.owner()));
                 } catch (RuntimeException e) {
                     applier.fail(Status.UNAUTHENTICATED.withDescription(
                             "No access token for '" + tokens.getNamespace() + "'").withCause(e));
@@ -875,7 +879,8 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         }
         Deadline deadline = Deadline.after(procedure.spec().timeoutMillis(),
                 TimeUnit.MILLISECONDS);
-        OAuth2TokenManager tokens = getTokenManager();
+        OAuth2TokenManager adapterTokens = getTokenManager();
+        OAuth2TokenManager tokens = adapterTokens == null ? null : adapterTokens.forCaller();
         BearerCredentials credentials = tokens != null ? new BearerCredentials(tokens) : null;
         try {
             return print(procedure, call(adapter, procedure, request, deadline, credentials));
@@ -884,7 +889,7 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
             String refused = credentials != null
                     && e.getStatus().getCode() == Status.Code.UNAUTHENTICATED
                             ? credentials.sent() : null;
-            String renewed = refused != null ? tokens.renew(CallerKey.SERVICE, refused) : null;
+            String renewed = refused != null ? tokens.renew(tokens.owner(), refused) : null;
             if (renewed == null) {
                 return failure(procedure.view(), e.getStatus(), e);
             }

@@ -14,6 +14,8 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.net.InetAddress;
@@ -35,9 +37,12 @@ import org.restlet.Request;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.ext.mcp.McpProtocol;
+import com.nimbusds.jwt.JWTClaimsSet;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.ikanos.engine.consumes.mcp.RestletUpstreamTransport.CallState;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
+import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
@@ -62,7 +67,7 @@ class LegacyCallStateTest {
             java.time.Duration.ofSeconds(5), McpProtocol.VERSION);
 
     private static CallState state(String token) {
-        return new CallState(Map.of("token", token), true, Context.root());
+        return new CallState(Map.of("token", token), true, null, Context.root());
     }
 
     /** Customizes a request with {@code body}, and returns the token it gets, or {@code null}. */
@@ -184,6 +189,23 @@ class LegacyCallStateTest {
         transport.legacy(state("first"), () -> null);
 
         assertEquals("start", customize(INITIALIZE), "the calling thread keeps no state");
+    }
+
+    @Test
+    void stateShouldLeaveOutACallerWhoseTokenIsNotExchanged() {
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getAttributes().put(OAuth2AuthenticationRestlet.VALIDATED_CLAIMS_ATTRIBUTE,
+                new JWTClaimsSet.Builder().issuer("https://idp.example").subject("alice").build());
+        request.getAttributes().put(OAuth2AuthenticationRestlet.VALIDATED_TOKEN_ATTRIBUTE,
+                "alice-token");
+
+        CallState state = LiveCaller.runAs(LiveCaller.of(request), () -> {
+            assertNotNull(LiveCaller.current());
+            return transport.stateOf(Map.of("token", "first"), true);
+        });
+
+        assertNull(state.caller());
+        assertEquals("first", transport.legacy(state, () -> customize(CALL)));
     }
 
     @Test

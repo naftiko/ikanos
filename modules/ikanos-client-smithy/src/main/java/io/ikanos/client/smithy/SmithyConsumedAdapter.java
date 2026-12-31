@@ -46,6 +46,8 @@ import software.amazon.smithy.java.aws.client.auth.scheme.sigv4.SigV4AuthScheme;
 import software.amazon.smithy.java.aws.client.core.settings.RegionSetting;
 import software.amazon.smithy.java.client.core.ClientProtocol;
 import software.amazon.smithy.java.client.core.ClientProtocolFactory;
+import software.amazon.smithy.java.client.core.ClientTransport;
+import software.amazon.smithy.java.client.core.MessageExchange;
 import software.amazon.smithy.java.client.core.ProtocolSettings;
 import software.amazon.smithy.java.client.core.RequestOverrideConfig;
 import software.amazon.smithy.java.client.core.auth.scheme.AuthSchemeOption;
@@ -107,6 +109,7 @@ import io.ikanos.engine.consumes.contract.ContractRequest;
 import io.ikanos.engine.consumes.contract.ContractResult;
 import io.ikanos.engine.consumes.contract.UnionChoices;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.OAuth2RetryFilter;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
@@ -581,7 +584,7 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         try {
             DynamicClient.Builder builder = DynamicClient.builder().model(model)
                     .serviceId(service.getId()).protocol(protocol)
-                    .transport(new SmithyClientAdapter(created)).endpoint(baseUri)
+                    .transport(new CallerTransport(created)).endpoint(baseUri)
                     // One attempt per call, within timeoutMs, as for the other consumes types
                     .retryStrategy(RetryStrategy.noRetries());
             if (sigV4 != null) {
@@ -678,6 +681,75 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         public void handle(Request request, Response response) {
             credential.accept(request);
             retrying.handle(request, response);
+        }
+    }
+
+    /**
+     * Restlet's transport, for the caller of the thread that sends: it hands each request to a
+     * thread of its own, where the client could not tell whose token {@code propagation: exchange}
+     * trades (#1631). So each request goes through a view of the client that remembers it.
+     */
+    static final class CallerTransport implements ClientTransport<HttpRequest, HttpResponse> {
+
+        private final Client client;
+        private final SmithyClientAdapter adapter;
+
+        CallerTransport(Client client) {
+            this.client = client;
+            this.adapter = new SmithyClientAdapter(client);
+        }
+
+        @Override
+        public MessageExchange<HttpRequest, HttpResponse> messageExchange() {
+            return adapter.messageExchange();
+        }
+
+        @Override
+        public HttpResponse send(software.amazon.smithy.java.context.Context context,
+                HttpRequest request) {
+            LiveCaller caller = LiveCaller.current();
+            return caller == null ? adapter.send(context, request)
+                    : new SmithyClientAdapter(new CallerClient(client, caller))
+                            .send(context, request);
+        }
+
+        @Override
+        public void close() {
+            adapter.close();
+        }
+    }
+
+    /** {@code next}, for one caller; its life is the owner's of {@code next}. */
+    private static final class CallerClient extends Client {
+
+        private final Client next;
+        private final LiveCaller caller;
+
+        private CallerClient(Client next, LiveCaller caller) {
+            // No protocol: no connector of its own
+            super(next.getContext(), List.of());
+            this.next = next;
+            this.caller = caller;
+        }
+
+        @Override
+        public boolean isStarted() {
+            return next.isStarted();
+        }
+
+        @Override
+        public synchronized void start() {
+            // next is the adapter's to start
+        }
+
+        @Override
+        public synchronized void stop() {
+            // next is the adapter's to stop
+        }
+
+        @Override
+        public void handle(Request request, Response response) {
+            LiveCaller.runAs(caller, () -> next.handle(request, response));
         }
     }
 
@@ -783,10 +855,10 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
                 .putConfig(HttpContext.HTTP_REQUEST_TIMEOUT, Duration.ofMillis(timeout)).build();
         String name = operation.shape().getId().getName();
         // The body is read after the head: the whole call, events included, on a virtual thread
-        // that keeps the trace context of the client span, is bounded by timeoutMs
+        // that keeps the trace context of the client span, and the caller, is bounded by timeoutMs
         Callable<JsonNode> dynamicCall = () -> call(dynamic, operation, input, override, streams);
         FutureTask<JsonNode> task = new FutureTask<>(
-                io.opentelemetry.context.Context.current().wrap(dynamicCall));
+                io.opentelemetry.context.Context.current().wrap(LiveCaller.carry(dynamicCall)));
         Thread.ofVirtual().name("ikanos-smithy-" + name).start(task);
         try {
             JsonNode output = task.get(timeout, TimeUnit.MILLISECONDS);

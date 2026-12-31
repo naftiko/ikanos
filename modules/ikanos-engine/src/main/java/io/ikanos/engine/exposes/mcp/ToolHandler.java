@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.restlet.Context;
 import org.restlet.data.Status;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.ikanos.engine.consumes.ConsumedCallerExposure;
 import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.exposes.CallerClaims;
@@ -814,9 +815,7 @@ public class ToolHandler {
         // the agent can tell an outage from a refusal; the API itself was never called
         TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
         if (unavailable != null) {
-            String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
-            return textResult(ErrorReference.withReference(unavailable.getMessage()
-                    + "; retry in " + unavailable.getRetryAfterSeconds() + " s", reference), true);
+            return textResult(McpErrors.tokenUnavailable(logContext, unavailable), true);
         }
         // The MCP server refused the adapter's token for a missing scope (#1220): name the
         // scopes it asked for, so the operator can grant them or declare them
@@ -997,7 +996,8 @@ public class ToolHandler {
         // instead, to a client that accepts download targets
         if (!isError && fileDownloads != null) {
             McpSchema.CallToolResult download = fileDownloads.hosted(toolSpec.getName(), bytes,
-                    mediaType, McpCallContext.principal());
+                    mediaType, McpCallContext.binding(ConsumedCallerExposure.reaches(capability,
+                            toolSpec.getRef(), toolSpec.getCall(), toolSpec.getSteps())));
             if (download != null) {
                 return download;
             }

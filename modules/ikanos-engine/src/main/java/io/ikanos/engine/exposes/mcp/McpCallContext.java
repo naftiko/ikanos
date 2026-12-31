@@ -14,6 +14,8 @@
 package io.ikanos.engine.exposes.mcp;
 
 import java.util.function.Supplier;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
+import io.ikanos.engine.exposes.CallerBinding;
 
 /**
  * The principal of the MCP request being dispatched, for state that must be bound to it: a
@@ -49,5 +51,20 @@ public final class McpCallContext {
     public static String principal() {
         String principal = PRINCIPAL.get();
         return principal != null ? principal : ANONYMOUS;
+    }
+
+    /** The binding of the current request to its caller's token: what it may come back for. */
+    public static String presented() {
+        return CallerBinding.of(principal(), LiveCaller.current());
+    }
+
+    /**
+     * What a call of the current request leaves behind is bound to.
+     *
+     * @param toToken whether the entry called reaches a consumed adapter with
+     *        {@code propagation: exchange} (#1631): bound to the token then, not to its owner only
+     */
+    public static String binding(boolean toToken) {
+        return toToken ? presented() : principal();
     }
 }

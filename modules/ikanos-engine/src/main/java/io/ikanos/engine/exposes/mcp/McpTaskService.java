@@ -655,7 +655,16 @@ public final class McpTaskService {
      */
     public InlineRounds.Round inRounds(String entry, String principal, JsonNode arguments,
             ExecutionId executionId, int round, JsonNode responses, Callable<JsonNode> work) {
-        return inline.run(entry, principal, arguments, executionId, round, responses, work);
+        return inRounds(entry, principal, principal, arguments, executionId, round, responses,
+                work);
+    }
+
+    /** {@link #inRounds} for a request whose own binding is {@code presented}. */
+    public InlineRounds.Round inRounds(String entry, String principal, String presented,
+            JsonNode arguments, ExecutionId executionId, int round, JsonNode responses,
+            Callable<JsonNode> work) {
+        return inline.run(entry, principal, presented, arguments, executionId, round, responses,
+                work);
     }
 
     /** Fails the inline calls left unanswered past their state's expiry. */

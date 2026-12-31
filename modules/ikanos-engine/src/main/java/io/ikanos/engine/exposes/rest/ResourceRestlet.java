@@ -31,6 +31,8 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.consumes.oauth2.CallerTokenException;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.Executions;
 import io.ikanos.engine.execution.InputDeclinedException;
@@ -165,6 +167,10 @@ public class ResourceRestlet extends Restlet {
 
     @Override
     public void handle(Request request, Response response) {
+        LiveCaller.runAs(LiveCaller.of(request), () -> serve(request, response));
+    }
+
+    private void serve(Request request, Response response) {
         // Extract W3C traceparent from inbound headers
         TelemetryBootstrap telemetry = TelemetryBootstrap.get();
         io.opentelemetry.context.Context extractedContext =
@@ -688,6 +694,18 @@ public class ResourceRestlet extends Restlet {
             // Inside a round, a 503 would be journaled as the operation's result and replayed
             // to every retry: fail the round instead, and RestInputRequests answers the 503
             throw unavailable;
+        }
+        if (unavailable instanceof CallerTokenException) {
+            // The caller's own token cannot be used for the API (#1631): waiting does not help
+            String reference = ErrorReference.record(Level.INFO, logContext, unavailable);
+            if (AccessControl.isAnonymous(response.getRequest())) {
+                AccessControl.requireCredential(response);
+                return;
+            }
+            response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+            response.setEntity(ErrorReference.withReference(unavailable.getMessage(), reference),
+                    MediaType.TEXT_PLAIN);
+            return;
         }
         if (unavailable != null) {
             String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);

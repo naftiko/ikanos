@@ -56,6 +56,7 @@ import io.ikanos.validation.RootSectionsValidator;
 import io.ikanos.engine.imports.SourceFileLoader;
 import io.ikanos.validation.BodyConditionValidator;
 import io.ikanos.engine.consumes.ClientAdapterRegistry;
+import io.ikanos.engine.consumes.ConsumedCallerExposure;
 import io.ikanos.engine.consumes.ConsumedReferenceValidator;
 import io.ikanos.engine.consumes.ConsumedWriteExposure;
 import io.ikanos.validation.ConsumedQueryParameterValidator;
@@ -399,6 +400,7 @@ public class Capability {
         if (!unsupportedAuthentication.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", unsupportedAuthentication));
         }
+        ConsumedCallerExposure.validate(spec, this);
         List<String> namespaceCredentials = ConsumedTemplateValidator.findNamespaceCredentials(
                 spec, this.bindings.get());
         if (!namespaceCredentials.isEmpty()) {

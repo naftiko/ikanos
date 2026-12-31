@@ -76,7 +76,7 @@ import io.ikanos.engine.consumes.contract.ContractResult;
 import io.ikanos.engine.consumes.contract.UnionChoices;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
-import io.ikanos.engine.consumes.oauth2.CallerKey;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.observability.OtelRestletBridge;
@@ -473,6 +473,8 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
         if (tokens == null) {
             return adapter.execute(document.text(), document.operationName(), variables);
         }
+        // The caller's, with propagation: exchange (#1631): its renewal is this caller's too
+        OAuth2TokenManager own = tokens.forCaller();
         ExecutionResult result = null;
         GraphqlTransportException failure = null;
         String refused;
@@ -490,7 +492,7 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
             refused = sentToken.get();
             sentToken.remove();
         }
-        String renewed = refused != null ? tokens.renew(CallerKey.SERVICE, refused) : null;
+        String renewed = refused != null ? own.renew(own.owner(), refused) : null;
         if (renewed == null) {
             if (failure != null) {
                 throw failure;
@@ -595,9 +597,11 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
         int timeout = operation.spec().timeoutMillis();
         // Restlet's GraphQL client has no per-call timeout: the call runs on a virtual thread,
         // interrupted when timeoutMs elapses. The call carries the caller's OpenTelemetry
-        // context, so that customize() sends its trace context
+        // context, so that customize() sends its trace context, and the caller itself, whose
+        // token propagation: exchange trades (#1631)
         Callable<ExecutionResult> call = () -> send(adapter, document, variables);
-        Future<ExecutionResult> future = CALLS.submit(Context.current().wrap(call));
+        Future<ExecutionResult> future = CALLS.submit(
+                Context.current().wrap(LiveCaller.carry(call)));
         try {
             ExecutionResult result = future.get(timeout, TimeUnit.MILLISECONDS);
             return toResult(operation, result);

@@ -1,0 +1,75 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Durability local with token exchange
+  description: Compliant fixture declaring the local durability mode without a sealing key while consumed adapters exchange their caller's token and so store nothing
+capability:
+  binds:
+    - namespace: secrets
+      description: "The client credentials of this capability."
+      location: "file:///./secrets.yaml"
+      keys:
+        CRM_CLIENT_SECRET: "crm-client-secret"
+  consumes:
+    - type: http
+      namespace: crm
+      description: "The customer API, called as the caller."
+      baseUri: https://crm.example.com/v1
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: https://login.example.com/token
+        clientId: support-desk
+        clientSecret: "{{secrets.CRM_CLIENT_SECRET}}"
+        tokenExchange:
+          audience: crm-api
+      resources:
+        customers:
+          path: /customers
+          operations:
+            list-customers:
+              method: GET
+    - type: mcp
+      namespace: billing
+      description: "A remote MCP server that sees each caller."
+      endpoint: https://billing.example.com/mcp
+      protocolVersion: modern
+      discovery: "off"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        issuer: https://login.example.com
+        clientId: support-desk
+        clientSecret: "{{secrets.CRM_CLIENT_SECRET}}"
+      tools:
+        get-invoice:
+          description: Retrieve one invoice
+          hints: { readOnly: true }
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9311
+    namespace: support-desk
+    description: Support desk operations
+    authentication:
+      type: oauth2
+      authorizationServerUri: https://login.example.com
+      resource: https://support.example.com/mcp
+      scopes: [ desk.use ]
+    tools:
+      list-customers:
+        description: List the customers the caller may see
+        hints: { readOnly: true }
+        call: crm.list-customers
+      get-invoice:
+        description: Get an invoice of the caller
+        hints: { readOnly: true }
+        call: billing.get-invoice
+  - type: control
+    address: localhost
+    port: 9312
+    durability:
+      mode: local
+      store:
+        type: h2
+        path: ./data/support-desk
+      retention: P7D

@@ -30,6 +30,7 @@ import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedTokenExchangeSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
@@ -54,6 +55,11 @@ public final class ConsumedOAuth2Checks {
 
     /** The field of a JWT bearer token request, never taken from a parameter either. */
     static final String RESERVED_JWT_BEARER_PARAMETER = "assertion";
+
+    /** Fields of the exchange of a caller's token, or that {@code tokenExchange} sets (#1631). */
+    static final Set<String> RESERVED_EXCHANGE_PARAMETERS = Set.of("subject_token",
+            "subject_token_type", "actor_token", "actor_token_type", "requested_token_type",
+            "requested_token_use", "assertion", "audience", "resource");
 
     /** Authorization request parameters {@code ikanos auth login} sends itself, or never sends. */
     static final Set<String> RESERVED_AUTHORIZATION_PARAMETERS = Set.of("response_type",
@@ -85,9 +91,21 @@ public final class ConsumedOAuth2Checks {
             return "this oauth2 authentication is the exposed form, which validates callers'"
                     + " tokens; a consumed adapter needs grant, tokenEndpoint and clientId";
         }
+        String propagation = oauth2.getPropagation();
+        boolean exchange = oauth2.exchangesCallerToken();
+        if (propagation != null && !exchange
+                && !ConsumedOAuth2AuthenticationSpec.PROPAGATION_SERVICE.equals(propagation)) {
+            return "unknown propagation '" + propagation + "': use service or exchange";
+        }
+        String exchangeProblem = exchange ? unsupportedExchange(client, oauth2)
+                : oauth2.getTokenExchange() != null
+                        ? "tokenExchange is only for propagation: exchange" : null;
+        if (exchangeProblem != null) {
+            return exchangeProblem;
+        }
         boolean login = oauth2.usesLogin();
         boolean identity = oauth2.exchangesIdentity();
-        if (isBlank(oauth2.getGrant()) || (!login && isBlank(oauth2.getClientId()))) {
+        if ((!exchange && isBlank(oauth2.getGrant())) || (!login && isBlank(oauth2.getClientId()))) {
             return "an oauth2 credential needs a grant and a clientId";
         }
         String loginProblem = login ? unsupportedLogin(oauth2, mcp) : onlyForLogin(oauth2);
@@ -112,7 +130,7 @@ public final class ConsumedOAuth2Checks {
         if (!refresh && !isBlank(oauth2.getRefreshToken())) {
             return "a refreshToken is only for the refreshToken grant";
         }
-        if (!refresh && !login && !identity
+        if (!refresh && !login && !identity && !exchange
                 && !ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(oauth2.getGrant())) {
             return "unknown oauth2 grant '" + oauth2.getGrant()
                     + "': use clientCredentials, refreshToken, authorizationCode or jwtBearer";
@@ -161,23 +179,20 @@ public final class ConsumedOAuth2Checks {
                     + " leave out tokenEndpoint, or the flag";
         }
         if (!mcp && oauth2.getResource() != null) {
-            return "resource is for consumes type mcp; send it through tokenRequestParameters";
+            return "resource is for consumes type mcp; send it through "
+                    + (exchange ? "tokenExchange" : "tokenRequestParameters");
         }
         if (oauth2.waitsForChallenge() && client instanceof ContractClientSpec
                 && !(client instanceof SmithyClientSpec)) {
             return "lazy is for consumes type http, mcp and smithy, whose API answers 401 to a"
                     + " call without a credential";
         }
-        if (oauth2.getPropagation() != null && !ConsumedOAuth2AuthenticationSpec
-                .PROPAGATION_SERVICE.equals(oauth2.getPropagation())) {
-            return "propagation '" + oauth2.getPropagation()
-                    + "' is not supported: only service, one token per adapter";
-        }
         if (oauth2.getTokenRequestParameters() != null) {
             for (String name : oauth2.getTokenRequestParameters().keySet()) {
                 if (RESERVED_PARAMETERS.contains(name) || (mcp && "resource".equals(name))
                         || (login && RESERVED_CODE_PARAMETERS.contains(name))
-                        || (identity && RESERVED_JWT_BEARER_PARAMETER.equals(name))) {
+                        || (identity && RESERVED_JWT_BEARER_PARAMETER.equals(name))
+                        || (exchange && RESERVED_EXCHANGE_PARAMETERS.contains(name))) {
                     return "tokenRequestParameters cannot set '" + name
                             + "', which the engine sends itself";
                 }
@@ -211,6 +226,55 @@ public final class ConsumedOAuth2Checks {
             if (scopes.stream().anyMatch(scope -> !BearerChallenge.isScope(scope))) {
                 return "the scopes of tool '" + tool.getKey() + "' must be scope tokens: printable"
                         + " ASCII without spaces, double quotes or backslashes";
+            }
+        }
+        return null;
+    }
+
+    /** What {@code propagation: exchange} (#1631) lacks or cannot take, or {@code null}. */
+    private static String unsupportedExchange(ClientSpec client,
+            ConsumedOAuth2AuthenticationSpec oauth2) {
+        if (oauth2.getGrant() != null) {
+            return "propagation: exchange takes no grant: the exchange of the caller's token is"
+                    + " the grant";
+        }
+        if (client instanceof McpClientSpec mcp) {
+            if (!McpClientSpec.PROTOCOL_MODERN.equals(mcp.protocol())) {
+                return "propagation: exchange needs protocolVersion: modern, since the session of"
+                        + " an earlier revision is shared by the callers";
+            }
+            if (mcp.isDiscoveryVerify()) {
+                return "propagation: exchange needs discovery: off, since there is no caller at"
+                        + " start-up to verify the tools for";
+            }
+        }
+        ConsumedTokenExchangeSpec exchange = oauth2.effectiveTokenExchange();
+        String type = exchange.getRequestedTokenType();
+        switch (exchange.effectiveProtocol()) {
+            case ConsumedTokenExchangeSpec.RFC_8693 -> {
+                if (client instanceof McpClientSpec && exchange.getResource() != null) {
+                    return "the resource of consumes type mcp is that of authentication, not of"
+                            + " tokenExchange";
+                }
+                if (type != null && !ConsumedTokenExchangeSpec.ACCESS_TOKEN.equals(type)
+                        && !ConsumedTokenExchangeSpec.JWT.equals(type)) {
+                    return "unknown requestedTokenType '" + type + "': use accessToken or jwt";
+                }
+            }
+            case ConsumedTokenExchangeSpec.ENTRA_ON_BEHALF_OF -> {
+                if (oauth2.getScopes() == null || oauth2.getScopes().isEmpty()) {
+                    return "tokenExchange protocol entraOnBehalfOf needs scopes, which name the"
+                            + " API";
+                }
+                if (exchange.getAudience() != null || exchange.getResource() != null
+                        || type != null || oauth2.getResource() != null) {
+                    return "tokenExchange protocol entraOnBehalfOf takes no audience, resource or"
+                            + " requestedTokenType: scopes name the API";
+                }
+            }
+            default -> {
+                return "unknown tokenExchange protocol '" + exchange.effectiveProtocol()
+                        + "': use rfc8693 or entraOnBehalfOf";
             }
         }
         return null;

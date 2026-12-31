@@ -50,29 +50,60 @@ public final class OAuth2Retry {
     /** Marks a request of a {@code lazy} adapter sent without a token, for {@link #handle}. */
     private static final String WITHOUT_TOKEN = "io.ikanos.oauth2.without-token";
 
+    /** Whose token a request carries, under {@code propagation: exchange}, for {@link #handle}. */
+    private static final String SENDER = "io.ikanos.oauth2.sender";
+
+    /** The manager of one caller's token, and that caller. */
+    private record Sender(OAuth2TokenManager tokens, LiveCaller caller) {
+    }
+
     private OAuth2Retry() {
     }
 
     /** Lets {@code request} go without a token, one being sent only if the API asks for it. */
-    public static void sendWithoutToken(Request request) {
+    private static void sendWithoutToken(Request request) {
         request.getAttributes().put(WITHOUT_TOKEN, Boolean.TRUE);
     }
 
     /**
+     * Puts the token of an adapter on {@code request}, or lets it go without one while a
+     * {@code lazy} adapter's API has not asked for it (#1611). Under {@code propagation: exchange}
+     * it is that of the caller of this thread, whom {@link #handle} renews it for.
+     *
+     * @throws TokenUnavailableException when no token can be obtained now
+     */
+    public static void authorize(Request request, OAuth2TokenManager tokens) {
+        OAuth2TokenManager own = tokens.forCaller();
+        if (own.exchangesCallerToken()) {
+            request.getAttributes().put(SENDER, new Sender(own, LiveCaller.current()));
+        }
+        if (own.awaitsChallenge()) {
+            sendWithoutToken(request);
+        } else {
+            attach(request, own.token(own.owner()));
+        }
+    }
+
+    /**
      * Sends {@code request} through {@code client} into {@code response}, retrying as the class
-     * says when {@code tokens} is not {@code null}. A retry goes into a new response,
+     * says when {@code adapter} is not {@code null}. A retry goes into a new response,
      * so nothing of the refused answer (a header the client appends, such as
      * {@code Cache-Control} or {@code Vary}) reaches the caller.
      *
      * @param client   the adapter's client
      * @param request  the request, already carrying the manager's bearer token
      * @param response the response to fill first
-     * @param tokens   the adapter's token manager, or {@code null} for another credential
+     * @param adapter  the adapter's token manager, or {@code null} for another credential
      * @return the response to read: {@code response}, or the last retry's
      * @throws TokenUnavailableException when the token cannot be renewed
      */
     public static Response handle(Restlet client, Request request, Response response,
-            OAuth2TokenManager tokens) {
+            OAuth2TokenManager adapter) {
+        // Only the caller this request was authorized for can have its token renewed
+        Sender sender = adapter != null && adapter.exchangesCallerToken()
+                && request.getAttributes().remove(SENDER) instanceof Sender found ? found : null;
+        OAuth2TokenManager tokens = sender != null ? sender.tokens()
+                : adapter == null || adapter.exchangesCallerToken() ? null : adapter;
         // Decided before sending: a streamed body reads as unavailable once it was sent
         boolean anonymous = tokens != null
                 && request.getAttributes().remove(WITHOUT_TOKEN) != null;
@@ -108,7 +139,10 @@ public final class OAuth2Retry {
             if (rejected ? renewed : steppedUp || !BearerChallenge.isInsufficientScope(answer)) {
                 break;
             }
-            String next = another(request, answer, tokens, rejected);
+            Response refusal = answer;
+            String next = sender == null ? another(request, refusal, tokens, rejected)
+                    : LiveCaller.runAs(sender.caller(),
+                            () -> another(request, refusal, tokens, rejected));
             if (next == null) {
                 break;
             }
@@ -145,8 +179,8 @@ public final class OAuth2Retry {
                 return tokens.tokenAfterChallenge();
             }
             String refused = request.getChallengeResponse().getRawValue();
-            return rejected ? tokens.renew(CallerKey.SERVICE, refused)
-                    : tokens.stepUp(CallerKey.SERVICE, refused, asked(answer));
+            return rejected ? tokens.renew(tokens.owner(), refused)
+                    : tokens.stepUp(tokens.owner(), refused, asked(answer));
         } catch (RuntimeException e) {
             // Released, so the connection returns to the pool even if no token can be had
             release(answer);

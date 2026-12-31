@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import io.ikanos.engine.exposes.CallerBinding;
 
 /**
  * A {@link DownloadStore} in process memory, bounded in files and bytes, and in both per caller.
@@ -118,19 +119,22 @@ public final class MemoryDownloadStore implements DownloadStore {
     public synchronized boolean put(String token, StoredDownload download, Instant now) {
         dropExpired(now);
         long size = download.bytes().length;
-        if (files.size() >= maxFiles || filesByCaller.getOrDefault(download.principal(), 0)
-                >= maxFilesPerCaller || !budget.acquire(download.principal(), size)) {
+        // The share is the owner's, whichever of its tokens a file is bound to
+        String owner = CallerBinding.owner(download.principal());
+        if (files.size() >= maxFiles || filesByCaller.getOrDefault(owner, 0)
+                >= maxFilesPerCaller || !budget.acquire(owner, size)) {
             return false;
         }
         files.put(token, download);
-        filesByCaller.merge(download.principal(), 1, Integer::sum);
+        filesByCaller.merge(owner, 1, Integer::sum);
         return true;
     }
 
     @Override
     public synchronized boolean callerShareFull(String principal, long size) {
-        return filesByCaller.getOrDefault(principal, 0) >= maxFilesPerCaller
-                || budget.callerShareFull(principal, size);
+        String owner = CallerBinding.owner(principal);
+        return filesByCaller.getOrDefault(owner, 0) >= maxFilesPerCaller
+                || budget.callerShareFull(owner, size);
     }
 
     @Override
@@ -138,7 +142,7 @@ public final class MemoryDownloadStore implements DownloadStore {
             Instant now) {
         dropExpired(now);
         StoredDownload download = files.get(token);
-        if (download == null || !download.principal().equals(principal)) {
+        if (download == null || !CallerBinding.admits(download.principal(), principal)) {
             return Optional.empty();
         }
         remove(token, download);
@@ -197,8 +201,9 @@ public final class MemoryDownloadStore implements DownloadStore {
     }
 
     private void release(StoredDownload download) {
-        budget.release(download.principal(), download.bytes().length);
-        filesByCaller.computeIfPresent(download.principal(),
+        String owner = CallerBinding.owner(download.principal());
+        budget.release(owner, download.bytes().length);
+        filesByCaller.computeIfPresent(owner,
                 (caller, held) -> held > 1 ? held - 1 : null);
     }
 }

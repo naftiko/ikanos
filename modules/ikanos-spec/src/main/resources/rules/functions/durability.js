@@ -25,7 +25,8 @@
  *                       `sealingKey`, so each replica would draw its own key and
  *                       could not open the state another replica sealed;
  *   - "local-sealing-key": the `local` mode declares no `sealingKey` while a
- *                       consumed MCP adapter, an `oauth2` authentication or an
+ *                       consumed MCP adapter or an `oauth2` authentication
+ *                       (except with `propagation: exchange`) or an
  *                       exposed MCP tool or resource with `cache` keeps state
  *                       in the store, which a random key would
  *                       leave unreadable after a restart;
@@ -158,9 +159,10 @@ function checkLocalSealingKey(capability, control) {
       continue;
     }
     const authentication = adapter.authentication;
-    if (adapter.type === "mcp"
-        || (authentication && typeof authentication === "object"
-          && authentication.type === "oauth2")) {
+    const oauth2 = authentication && typeof authentication === "object"
+      && authentication.type === "oauth2";
+    // Under propagation: exchange, what an adapter gets is its caller's, never stored.
+    if (oauth2 ? authentication.propagation !== "exchange" : adapter.type === "mcp") {
       keeping.push("'" + adapter.namespace + "'");
     }
   }

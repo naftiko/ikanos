@@ -43,6 +43,7 @@ import io.ikanos.engine.execution.ClientState;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.Digests;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedTokenExchangeSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
@@ -62,12 +63,24 @@ import tools.jackson.databind.node.ObjectNode;
  * without {@code expires_in}, it is kept until {@link #renew} is told it failed.</p>
  *
  * <p>After a failed token request, the next one waits 1 s, then 2, 4… up to 30 s, so a broken
- * endpoint is not flooded. While the current token has not expired, calls keep getting it: a
+ * endpoint is not flooded by an adapter with one identity (with {@code propagation: exchange},
+ * below, each caller has a wait of its own). While the current token has not expired, calls keep getting it: a
  * renewal that fails inside the refresh margin costs nothing. Once it has expired, calls in that
  * window fail at once with a {@link TokenUnavailableException} carrying the remaining wait.</p>
  *
+ * <p>With {@code propagation: exchange} (#1631), the manager of the adapter gets no token itself:
+ * {@link #forCaller} gives one manager per caller, or fails when there is none. Each is this class
+ * with its own token, lock, back-off and learnt scopes, so one caller neither gets nor waits for
+ * another's. An authorization server that is down thus gets up to one request per caller in each
+ * wait: a shared one would let the failure of one caller hold up the others. Its token is what the authorization server gives for the one the caller came with
+ * ({@link LiveCaller}), which it reads for the time of the exchange and never keeps. It stays in
+ * memory only, whatever the durability mode, until it or the caller's own expires, for the
+ * {@link #MAX_CALLERS} most recent callers. A caller dropped past that bound during its exchange
+ * gets another manager on its next call, so it may exchange its token twice at once; both results
+ * are its own. The managers share only what discovery found.</p>
+ *
  * <p>Credentials and every other field render from the capability's bindings only, never from call
- * parameters or the caller's claims: the token is shared by every caller of the adapter. Tokens and
+ * parameters or the caller's claims: they are the same for every caller of the adapter. Tokens and
  * secrets stay in memory, and are never logged, traced or written to an error. The endpoint's
  * response body is never logged either, since some providers echo the submitted secret in
  * {@code error_description}; only the RFC 6749 {@code error} code is.</p>
@@ -137,6 +150,27 @@ public final class OAuth2TokenManager {
     /** {@code client_assertion_type} of a JWT client assertion (RFC 7523 §2.2). */
     static final String JWT_BEARER_ASSERTION =
             "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+    private static final String GRANT_TOKEN_EXCHANGE =
+            "urn:ietf:params:oauth:grant-type:token-exchange";
+
+    /** The RFC 8693 §3 identifiers of the two kinds of token an exchange asks for and accepts. */
+    static final String ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
+
+    static final String JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt";
+
+    /** The error codes that refuse the caller's token, whatever the protocol of the exchange. */
+    private static final Set<String> CALLER_REFUSED = Set.of("invalid_grant", "access_denied",
+            "interaction_required", "consent_required", "login_required");
+
+    /** The most callers whose token is kept at once: past that, the least recent is dropped. */
+    static final int MAX_CALLERS = 1000;
+
+    /** How long a token is kept when neither it nor the caller's says when it expires. */
+    static final Duration UNDATED_EXCHANGE = Duration.ofMinutes(5);
+
+    /** How often the expired tokens of callers who do not come back are dropped, at most. */
+    private static final Duration PURGE_INTERVAL = Duration.ofSeconds(1);
 
     /** Lifetime of a client assertion, the SMART Backend Services maximum. */
     static final Duration ASSERTION_LIFETIME = Duration.ofMinutes(5);
@@ -285,6 +319,25 @@ public final class OAuth2TokenManager {
     private volatile boolean challenged;
     /** Written under {@link #lock}: the challenge that made a {@code lazy} adapter send tokens. */
     private volatile Map<String, String> challenge = Map.of();
+    /** Whose token this manager keeps; {@code null} for the one that has a manager per caller. */
+    private final CallerKey owner;
+    /** When the caller's own token expires, or {@code null}: not known, or no caller. */
+    private final Instant ownerExpiresAt;
+    /** The manager this caller's belongs to, or {@code null}. */
+    private final OAuth2TokenManager adapter;
+    /**
+     * Guarded by itself: the manager of each caller, least recently used first; {@code null} but
+     * for the adapter's manager under {@code propagation: exchange}.
+     */
+    private final Map<CallerKey, OAuth2TokenManager> callers;
+    /** Guarded by {@link #callers}: when expired tokens were last dropped. */
+    private Instant lastPurge = Instant.MIN;
+    /** What discovery found for any caller: the server's metadata, nothing of the caller's. */
+    private volatile Server server;
+    /** Guarded by {@link #lock}: the caller's token, only while it is being exchanged. */
+    private String subjectToken;
+    /** Guarded by {@link #lock}: the code of the last refusal of the caller's token, if any. */
+    private String callerRefusal;
     /** The digest the stored entries are keyed by, once computed; the same on every call. */
     private volatile String storeScope;
 
@@ -322,6 +375,24 @@ public final class OAuth2TokenManager {
     OAuth2TokenManager(String namespace, ConsumedOAuth2AuthenticationSpec spec,
             Map<String, Object> bindings, String resource, Restlet client, Clock clock,
             TokenEndpointDiscovery discovery) {
+        this(namespace, spec, bindings, resource, client, clock, discovery, null, null, null);
+    }
+
+    /** One caller's manager, of the adapter's under {@code propagation: exchange}. */
+    private OAuth2TokenManager(OAuth2TokenManager adapter, CallerKey owner,
+            Instant ownerExpiresAt) {
+        this(adapter.namespace, adapter.spec, adapter.bindings, adapter.resource, adapter.client,
+                adapter.clock, adapter.discovery, adapter, owner, ownerExpiresAt);
+    }
+
+    private OAuth2TokenManager(String namespace, ConsumedOAuth2AuthenticationSpec spec,
+            Map<String, Object> bindings, String resource, Restlet client, Clock clock,
+            TokenEndpointDiscovery discovery, OAuth2TokenManager adapter, CallerKey owner,
+            Instant ownerExpiresAt) {
+        this.adapter = adapter;
+        this.owner = spec.exchangesCallerToken() ? owner : CallerKey.SERVICE;
+        this.ownerExpiresAt = ownerExpiresAt;
+        this.callers = this.owner == null ? new LinkedHashMap<>(16, 0.75f, true) : null;
         this.discovery = discovery;
         this.namespace = namespace;
         this.spec = spec;
@@ -339,16 +410,105 @@ public final class OAuth2TokenManager {
         return namespace;
     }
 
+    /** @return whether each caller has its own token ({@code propagation: exchange}) */
+    public boolean exchangesCallerToken() {
+        return spec.exchangesCallerToken();
+    }
+
+    /** @return whose token this manager hands out; {@code null} when only {@link #forCaller} does */
+    public CallerKey owner() {
+        return owner;
+    }
+
+    /**
+     * The manager to ask for a token on this thread: this one under {@code propagation: service},
+     * and that of the caller being served ({@link LiveCaller#current}) under {@code exchange}.
+     *
+     * @throws CallerTokenException when no caller is being served, or its token cannot be used;
+     *                              the adapter's own identity is never used instead
+     */
+    public OAuth2TokenManager forCaller() {
+        if (!spec.exchangesCallerToken()) {
+            return this;
+        }
+        LiveCaller caller = liveCaller();
+        CallerKey key = caller.key(spec.getScopes());
+        if (callers == null) {
+            if (!key.equals(owner)) {
+                throw new CallerTokenException(namespace, CallerTokenException.NO_CALLER);
+            }
+            return this;
+        }
+        synchronized (callers) {
+            Instant now = clock.instant();
+            if (!now.isBefore(lastPurge.plus(PURGE_INTERVAL))) {
+                lastPurge = now;
+                callers.values().removeIf(held -> held.dropExpired(now));
+            }
+            OAuth2TokenManager own = callers.get(key);
+            if (own == null) {
+                own = new OAuth2TokenManager(this, key, caller.expiresAt());
+                callers.put(key, own);
+                if (callers.size() > MAX_CALLERS) {
+                    callers.remove(callers.keySet().iterator().next());
+                }
+            }
+            return own;
+        }
+    }
+
+    /** The caller being served, with a token that can be exchanged now. */
+    private LiveCaller liveCaller() {
+        LiveCaller caller = LiveCaller.current();
+        String reason = caller == null ? CallerTokenException.NO_CALLER
+                : !caller.isIdentified() ? CallerTokenException.NO_IDENTITY
+                : caller.isExpired(clock.instant()) ? CallerTokenException.EXPIRED : null;
+        if (reason != null) {
+            throw new CallerTokenException(namespace, reason);
+        }
+        return caller;
+    }
+
+    /**
+     * Forgets this caller's token once it expired.
+     *
+     * @return whether the caller's own expired, so nothing of this manager is of use any more
+     */
+    private boolean dropExpired(Instant now) {
+        if (ownerExpiresAt != null && !now.isBefore(ownerExpiresAt)) {
+            return true;
+        }
+        // Not when it is being replaced: that thread has it
+        if (current != null && !stillValid(now) && lock.tryLock()) {
+            try {
+                if (!stillValid(now)) {
+                    current = null;
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
+        return false;
+    }
+
+    /** @return how many callers have a manager, for tests */
+    int callerCount() {
+        synchronized (callers) {
+            return callers.size();
+        }
+    }
+
     /**
      * Keeps the tokens in {@code state} too: the access token, and the refresh token the server
      * rotates to. Called once by the adapter, before the first token request, under a durability
-     * mode; never under {@code none}.
+     * mode; never under {@code none}. Without effect under {@code propagation: exchange}: a
+     * caller's token never leaves the memory.
      *
      * @param state the adapter's client state, or {@code null} to keep everything in memory
      * @return this manager
      */
     public OAuth2TokenManager keepIn(ClientState state) {
-        this.state = state;
+        this.state = spec.exchangesCallerToken() ? null : state;
         return this;
     }
 
@@ -438,8 +598,8 @@ public final class OAuth2TokenManager {
         } finally {
             lock.unlock();
         }
-        require(CallerKey.SERVICE, awaited);
-        return token(CallerKey.SERVICE);
+        require(owner, awaited);
+        return token(owner);
     }
 
     /**
@@ -447,7 +607,8 @@ public final class OAuth2TokenManager {
      * refresh token, whose scopes the user granted (RFC 6749 §6): that takes the user again.
      */
     private boolean stepsUp() {
-        return ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(spec.getGrant())
+        return spec.exchangesCallerToken()
+                || ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(spec.getGrant())
                 || spec.exchangesIdentity();
     }
 
@@ -460,7 +621,7 @@ public final class OAuth2TokenManager {
      * again while that token holds, nor is one the authorization server refused, for
      * {@link #REFUSED_SCOPES_WAIT}. A refused step-up leaves the current token in use.</p>
      *
-     * @param key   whose token; only {@link CallerKey#SERVICE} today
+     * @param key   whose token: that of {@link #owner}
      * @param sent  the token the API found insufficient
      * @param asked the scopes of its challenge
      * @return the token to retry with, or {@code null} when there is none to be had, so the refusal
@@ -468,7 +629,7 @@ public final class OAuth2TokenManager {
      * @throws TokenUnavailableException when the call was cancelled meanwhile
      */
     public String stepUp(CallerKey key, String sent, List<String> asked) {
-        requireService(key);
+        requireOwner(key);
         if (asked.isEmpty() || !stepsUp()) {
             return null;
         }
@@ -493,7 +654,7 @@ public final class OAuth2TokenManager {
      * @throws TokenUnavailableException when the call was cancelled meanwhile
      */
     public void require(CallerKey key, List<String> scopes) {
-        requireService(key);
+        requireOwner(key);
         if (scopes == null || !stepsUp() || carries(scopes)) {
             return;
         }
@@ -614,12 +775,12 @@ public final class OAuth2TokenManager {
     /**
      * The access token to send for {@code key}, fetched or renewed when needed.
      *
-     * @param key whose token; only {@link CallerKey#SERVICE} today
+     * @param key whose token: that of {@link #owner}
      * @return the access token, never {@code null}
      * @throws TokenUnavailableException when no token can be obtained now
      */
     public String token(CallerKey key) {
-        requireService(key);
+        requireOwner(key);
         Token snapshot = current;
         Instant now = clock.instant();
         if (snapshot != null && now.isBefore(snapshot.renewAt())) {
@@ -683,14 +844,14 @@ public final class OAuth2TokenManager {
      * the interval, nothing is renewed and the result is {@code null}: the refusal is the
      * caller's to answer.</p>
      *
-     * @param key         whose token; only {@link CallerKey#SERVICE} today
+     * @param key         whose token: that of {@link #owner}
      * @param failedToken the token the API refused
      * @return the token to retry with, or {@code null} when a refusal renewed the token less than
      *         {@link #MIN_RENEWAL_INTERVAL} ago, so no retry should be made
      * @throws TokenUnavailableException when no token can be obtained now
      */
     public String renew(CallerKey key, String failedToken) {
-        requireService(key);
+        requireOwner(key);
         lock.lock();
         try {
             if (current != null && !current.value().equals(failedToken)) {
@@ -716,10 +877,10 @@ public final class OAuth2TokenManager {
         }
     }
 
-    private static void requireService(CallerKey key) {
-        if (key == null || !key.isService()) {
-            throw new IllegalArgumentException(
-                    "Only propagation: service is supported: one token per adapter");
+    private void requireOwner(CallerKey key) {
+        if (owner == null || !owner.equals(key)) {
+            throw new IllegalArgumentException("consumes '" + namespace
+                    + "': the token asked for belongs to another caller");
         }
     }
 
@@ -730,7 +891,19 @@ public final class OAuth2TokenManager {
      * @param refused the token the API refused, never taken from the store again, or {@code null}
      */
     private String obtain(Instant now, String refused) {
-        return uninterrupted(() -> state == null ? fetch(now) : obtainShared(now, refused));
+        if (!spec.exchangesCallerToken()) {
+            return uninterrupted(() -> state == null ? fetch(now) : obtainShared(now, refused));
+        }
+        LiveCaller caller = liveCaller();
+        if (!caller.key(spec.getScopes()).equals(owner)) {
+            throw new CallerTokenException(namespace, CallerTokenException.NO_CALLER);
+        }
+        subjectToken = caller.token();
+        try {
+            return uninterrupted(() -> fetch(now));
+        } finally {
+            subjectToken = null;
+        }
     }
 
     /**
@@ -905,7 +1078,7 @@ public final class OAuth2TokenManager {
                     + "an old one could revoke it");
         }
         TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
-                spec.getGrant(), "backoff");
+                grantLabel(), "backoff");
         throw new TokenUnavailableException(namespace, state.retryAfterSeconds());
     }
 
@@ -1076,7 +1249,7 @@ public final class OAuth2TokenManager {
 
     private TokenUnavailableException sharedTokenMissing() {
         TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
-                spec.getGrant(), "backoff");
+                grantLabel(), "backoff");
         return new TokenUnavailableException(namespace, 1);
     }
 
@@ -1347,14 +1520,16 @@ public final class OAuth2TokenManager {
             }
             // Counted only when the call fails: a call served the valid token made no request
             TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
-                    spec.getGrant(), "backoff");
-            throw new TokenUnavailableException(namespace, secondsUntil(now, retryAt));
+                    grantLabel(), "backoff");
+            throw callerRefusal != null ? new CallerTokenException(namespace, callerRefusal)
+                    : new TokenUnavailableException(namespace, secondsUntil(now, retryAt));
         }
         try {
             Token token = requestAllowed(now);
             current = token;
             share(token, now);
             failures = 0;
+            callerRefusal = null;
             retryAt = Instant.MIN;
             return token.value();
         } catch (TokenRequestFailure failure) {
@@ -1367,6 +1542,7 @@ public final class OAuth2TokenManager {
                 refused.initCause(failure);
                 throw refused;
             }
+            callerRefusal = failure.callerCode;
             failures++;
             long delay = Math.min(MAX_BACKOFF.toSeconds(), 1L << Math.min(failures - 1, 5));
             retryAt = now.plusSeconds(delay);
@@ -1375,8 +1551,9 @@ public final class OAuth2TokenManager {
             if (servesCurrent(now)) {
                 return current.value();
             }
-            TokenUnavailableException unavailable =
-                    new TokenUnavailableException(namespace, delay);
+            TokenUnavailableException unavailable = callerRefusal != null
+                    ? new CallerTokenException(namespace, callerRefusal)
+                    : new TokenUnavailableException(namespace, delay);
             unavailable.initCause(failure);
             throw unavailable;
         }
@@ -1446,7 +1623,7 @@ public final class OAuth2TokenManager {
                     "the token request failed (" + e.getClass().getSimpleName() + ")");
         } finally {
             TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
-                    spec.getGrant(), outcome);
+                    grantLabel(), outcome);
         }
     }
 
@@ -1469,7 +1646,7 @@ public final class OAuth2TokenManager {
             IdentityProvider.Answer<T> read) throws TokenRequestFailure {
         TelemetryBootstrap telemetry = TelemetryBootstrap.get();
         Span span = telemetry.startClientSpan("POST", endpoint, namespace);
-        span.setAttribute("ikanos.oauth2.grant", spec.getGrant());
+        span.setAttribute("ikanos.oauth2.grant", grantLabel());
         try {
             Request request = build.get();
             if (refreshLease != null && !refreshLease.held()) {
@@ -1500,16 +1677,55 @@ public final class OAuth2TokenManager {
         }
     }
 
+    /** The grant as metrics and spans name it. */
+    private String grantLabel() {
+        return !spec.exchangesCallerToken() ? spec.getGrant()
+                : onBehalfOf() ? "onBehalfOf" : "tokenExchange";
+    }
+
+    /** Whether the caller's token is exchanged by the flow of Microsoft Entra ID. */
+    private boolean onBehalfOf() {
+        return spec.exchangesCallerToken() && ConsumedTokenExchangeSpec.ENTRA_ON_BEHALF_OF
+                .equals(spec.effectiveTokenExchange().effectiveProtocol());
+    }
+
+    /**
+     * The fields that trade the caller's token: RFC 8693 §2.1, or those of the on-behalf-of flow
+     * of Microsoft Entra ID, which are RFC 7523's with {@code requested_token_use}.
+     */
+    private void addSubject(Form form) {
+        if (subjectToken == null) {
+            throw new IllegalStateException("no caller to exchange the token of");
+        }
+        if (onBehalfOf()) {
+            form.add("assertion", subjectToken);
+            form.add("requested_token_use", "on_behalf_of");
+            return;
+        }
+        ConsumedTokenExchangeSpec exchange = spec.effectiveTokenExchange();
+        form.add("subject_token", subjectToken);
+        form.add("subject_token_type", ACCESS_TOKEN_TYPE);
+        form.add("requested_token_type", ConsumedTokenExchangeSpec.JWT
+                .equals(exchange.getRequestedTokenType()) ? JWT_TOKEN_TYPE : ACCESS_TOKEN_TYPE);
+        if (exchange.getAudience() != null) {
+            form.add("audience", render(exchange.getAudience(), "token exchange audience"));
+        }
+    }
+
     private Request buildRequest(String endpoint, IdentityProvider.Grant grant, Instant now) {
         String clientId = clientId();
         String method = discoveredMethod != null ? discoveredMethod
                 : spec.effectiveClientAuthentication();
         Form form = new Form();
         boolean refresh = grant == null && isRefreshGrant();
-        form.add("grant_type", grant != null ? GRANT_JWT_BEARER
+        form.add("grant_type", grant != null || onBehalfOf() ? GRANT_JWT_BEARER
+                : spec.exchangesCallerToken() ? GRANT_TOKEN_EXCHANGE
                 : refresh ? GRANT_REFRESH_TOKEN : GRANT_CLIENT_CREDENTIALS);
         if (grant != null) {
             form.add("assertion", grant.assertion());
+        }
+        if (spec.exchangesCallerToken()) {
+            addSubject(form);
         }
         if (refresh) {
             form.add("refresh_token", rotatedRefreshToken != null ? rotatedRefreshToken
@@ -1572,6 +1788,15 @@ public final class OAuth2TokenManager {
      * origin when the server's metadata names that; else the endpoint's canonical URI.
      */
     private String resource() {
+        if (onBehalfOf()) {
+            // The scopes name the API
+            return null;
+        }
+        String target = spec.exchangesCallerToken() ? spec.effectiveTokenExchange().getResource()
+                : null;
+        if (target != null) {
+            return render(target, "token exchange resource");
+        }
         if (spec.getResource() != null) {
             return resource;
         }
@@ -1624,6 +1849,13 @@ public final class OAuth2TokenManager {
             throw new TokenRequestFailure(Level.SEVERE,
                     "the adapter declares no tokenEndpoint and cannot discover one");
         }
+        // Not with the challenge of a call: it may name the scopes that one call needs
+        boolean common = adapter != null && challenge.isEmpty();
+        Server known = discovered == null && common ? adapter.server : null;
+        if (known != null) {
+            discoveredMethod = known.authentication();
+            discovered = known.metadata();
+        }
         if (discovered == null) {
             TokenEndpointDiscovery.Discovered found;
             try {
@@ -1649,6 +1881,9 @@ public final class OAuth2TokenManager {
             }
             discoveredMethod = chooseMethod(found);
             discovered = found;
+            if (common) {
+                adapter.server = new Server(found, discoveredMethod);
+            }
         }
         return discovered.tokenEndpoint();
     }
@@ -1716,6 +1951,11 @@ public final class OAuth2TokenManager {
             return failure.because("the authorization server does not take the grant of the"
                     + " identity provider: it must trust that issuer, and know this client under"
                     + " the ID the provider writes in the grant", false);
+        }
+        // RFC 8693 §2.2.2: invalid_request is how a server refuses the subject token
+        if (spec.exchangesCallerToken() && error != null && (CALLER_REFUSED.contains(error)
+                || !onBehalfOf() && "invalid_request".equals(error))) {
+            return failure.ofCaller(error);
         }
         if (isRefreshGrant() && "invalid_grant".equals(error)) {
             return new TokenRequestFailure(failure.level, failure.getMessage()
@@ -1792,6 +2032,9 @@ public final class OAuth2TokenManager {
                             + "than Bearer")
                     + ", which this adapter cannot send");
         }
+        if (spec.exchangesCallerToken()) {
+            requireAccessToken(node.path("issued_token_type").asString(null));
+        }
         Long expiresIn = expiresIn(node.get("expires_in"));
         Instant renewAt = Instant.MAX;
         Instant expiresAt = Instant.MAX;
@@ -1800,10 +2043,32 @@ public final class OAuth2TokenManager {
             renewAt = now.plusSeconds(expiresIn - margin);
             expiresAt = now.plusSeconds(expiresIn);
         }
+        if (spec.exchangesCallerToken()) {
+            // Never beyond the caller's own token, nor for ever when neither says
+            Instant end = ownerExpiresAt != null ? ownerExpiresAt
+                    : expiresIn == null ? now.plus(UNDATED_EXCHANGE) : expiresAt;
+            expiresAt = end.isBefore(expiresAt) ? end : expiresAt;
+            renewAt = expiresAt.isBefore(renewAt) ? expiresAt : renewAt;
+        }
         if (requestedScopes().isEmpty()) {
             defaultScopes = BearerChallenge.scopes(node.path("scope").asString(null));
         }
         return new Token(accessToken, renewAt, expiresAt, learntScopes, defaultScopes);
+    }
+
+    /**
+     * Refuses an exchange that issued something else than a token for an API, such as a refresh
+     * token or an ID token (RFC 8693 §2.2.1). Microsoft Entra ID does not say.
+     */
+    private void requireAccessToken(String issued) throws TokenRequestFailure {
+        if (ACCESS_TOKEN_TYPE.equals(issued) || JWT_TOKEN_TYPE.equals(issued)
+                || (issued == null && onBehalfOf())) {
+            return;
+        }
+        throw new TokenRequestFailure(Level.SEVERE, "the token endpoint's answer to the exchange "
+                + (issued == null ? "has no issued_token_type"
+                        : "is neither an access token nor a JWT")
+                + ", so this adapter cannot send it");
     }
 
     /**
@@ -1897,6 +2162,10 @@ public final class OAuth2TokenManager {
         }
     }
 
+    /** The authorization server discovery found, and how the client authenticates to it. */
+    private record Server(TokenEndpointDiscovery.Discovered metadata, String authentication) {
+    }
+
     /**
      * A rotated refresh token the store has not taken, with the digests of the ones it replaced:
      * what the writing thread needs, without {@link #lock}.
@@ -1917,15 +2186,28 @@ public final class OAuth2TokenManager {
         private final transient Level level;
         /** Whether an OAuth error refuses neither the client nor its grant: maybe the scopes. */
         private final boolean refusesScopes;
+        /** The error code when it refuses the caller's token (#1631), else {@code null}. */
+        private final String callerCode;
 
         TokenRequestFailure(Level level, String message) {
             this(level, message, false);
         }
 
         TokenRequestFailure(Level level, String message, boolean refusesScopes) {
+            this(level, message, refusesScopes, null);
+        }
+
+        private TokenRequestFailure(Level level, String message, boolean refusesScopes,
+                String callerCode) {
             super(message, null, false, false);
             this.level = level;
             this.refusesScopes = refusesScopes;
+            this.callerCode = callerCode;
+        }
+
+        /** This failure, which is the caller's to solve: nothing is wrong with the adapter. */
+        TokenRequestFailure ofCaller(String code) {
+            return new TokenRequestFailure(Level.INFO, getMessage(), refusesScopes, code);
         }
 
         /** This failure, of a request that named no scope. */

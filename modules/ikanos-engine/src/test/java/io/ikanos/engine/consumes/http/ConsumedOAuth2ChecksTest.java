@@ -17,17 +17,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import io.ikanos.validation.ConsumedTemplateValidator;
 import io.ikanos.engine.consumes.oauth2.TestKeys;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
 import io.ikanos.spec.consumes.http.ConsumedIdentityProviderSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedTokenExchangeSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
@@ -178,10 +182,98 @@ class ConsumedOAuth2ChecksTest {
     }
 
     @Test
-    void unsupportedShouldRefuseAPropagationOtherThanService() {
-        ConsumedOAuth2AuthenticationSpec exchange = valid();
-        exchange.setPropagation("exchange");
-        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, exchange).contains("exchange"));
+    void unsupportedShouldRefuseAnUnknownPropagation() {
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        spec.setPropagation("impersonate");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, spec).contains("impersonate"));
+        spec.setPropagation("service");
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, spec));
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec exchange(String protocol) {
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        spec.setGrant(null);
+        spec.setPropagation("exchange");
+        ConsumedTokenExchangeSpec exchange = new ConsumedTokenExchangeSpec();
+        exchange.setProtocol(protocol);
+        spec.setTokenExchange(exchange);
+        return spec;
+    }
+
+    private static McpClientSpec modernMcp() {
+        McpClientSpec mcp = mcp();
+        mcp.setProtocolVersion("modern");
+        mcp.setDiscovery("off");
+        return mcp;
+    }
+
+    @Test
+    void unsupportedShouldAcceptTheExchangeOnEveryAdapterThatTakesOAuth2() {
+        ConsumedOAuth2AuthenticationSpec entra = exchange("entraOnBehalfOf");
+        entra.setScopes(List.of("api://crm/.default"));
+        List<ClientSpec> clients = new ArrayList<>(contractClients());
+        clients.add(HTTP);
+        clients.add(modernMcp());
+        for (ClientSpec client : clients) {
+            assertNull(ConsumedOAuth2Checks.unsupported(client, exchange(null)), client.getType());
+            assertNull(ConsumedOAuth2Checks.unsupported(client, entra), client.getType());
+        }
+    }
+
+    private static void assertRefused(ClientSpec client, ConsumedOAuth2AuthenticationSpec spec,
+            Consumer<ConsumedOAuth2AuthenticationSpec> change, String word) {
+        change.accept(spec);
+        String problem = ConsumedOAuth2Checks.unsupported(client, spec);
+        assertTrue(problem != null && problem.contains(word), word + ": " + problem);
+    }
+
+    @Test
+    void unsupportedShouldRefuseWhatDoesNotGoWithTheExchange() {
+        assertRefused(HTTP, exchange(null), s -> s.setGrant("clientCredentials"), "no grant");
+        assertRefused(HTTP, exchange(null), s -> s.setPropagation(null), "tokenExchange");
+        assertRefused(HTTP, exchange(null), s -> s.setClientId(null), "clientId");
+        assertRefused(HTTP, exchange(null), s -> s.setRefreshToken("{{R}}"), "refreshToken");
+        assertRefused(HTTP, exchange(null), s -> s.setLogin("{{L}}"), "login");
+        assertRefused(HTTP, exchange(null), s -> s.setIdentityProvider(
+                new ConsumedIdentityProviderSpec()), "identityProvider");
+        assertRefused(HTTP, exchange(null), s -> {
+            s.setClientSecret(null);
+            s.setClientAuthentication("none");
+        }, "clientAuthentication none");
+        for (String name : List.of("subject_token", "audience", "resource", "assertion",
+                "requested_token_use", "actor_token")) {
+            assertRefused(HTTP, exchange(null), s -> s.setTokenRequestParameters(
+                    Map.of(name, "x")), name);
+        }
+        assertRefused(HTTP, exchange("kerberos"), s -> { }, "kerberos");
+        assertRefused(HTTP, exchange(null), s -> s.getTokenExchange()
+                .setRequestedTokenType("refreshToken"), "refreshToken");
+    }
+
+    @Test
+    void unsupportedShouldRefuseWhatDoesNotGoWithTheEntraFlow() {
+        assertRefused(HTTP, exchange("entraOnBehalfOf"), s -> { }, "needs scopes");
+        List<Consumer<ConsumedTokenExchangeSpec>> fields = List.of(e -> e.setAudience("crm"),
+                e -> e.setResource("https://crm.example.com"),
+                e -> e.setRequestedTokenType("jwt"));
+        for (Consumer<ConsumedTokenExchangeSpec> field : fields) {
+            assertRefused(HTTP, exchange("entraOnBehalfOf"), s -> {
+                s.setScopes(List.of("api://crm/.default"));
+                field.accept(s.getTokenExchange());
+            }, "takes no audience");
+        }
+    }
+
+    @Test
+    void unsupportedShouldRefuseTheExchangeOnAnMcpAdapterWithSharedState() {
+        McpClientSpec auto = modernMcp();
+        auto.setProtocolVersion(null);
+        assertRefused(auto, exchange(null), s -> { }, "protocolVersion: modern");
+        McpClientSpec verify = modernMcp();
+        verify.setDiscovery(null);
+        assertRefused(verify, exchange(null), s -> { }, "discovery: off");
+        assertRefused(modernMcp(), exchange(null), s -> s.getTokenExchange()
+                .setResource("https://billing.example.com/mcp"), "resource");
     }
 
     @Test

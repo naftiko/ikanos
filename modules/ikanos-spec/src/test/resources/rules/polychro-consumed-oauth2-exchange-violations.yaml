@@ -1,0 +1,205 @@
+# Polychro fixture (#1631) — MUST FIRE:
+#   - ikanos-consumed-oauth2-token-exchange on each adapter of the first group (10 findings:
+#     `entra-fields` has three)
+#   - ikanos-consumed-oauth2-reserved-parameters once, on `reserved-subject-token`
+#   - ikanos-consumed-oauth2-binds-reference once, on `unbound-audience`
+ikanos: "1.0.0-beta12"
+info:
+  title: "Consumed oauth2 token exchange rule — violations"
+  description: "Fixture that violates each rule of propagation: exchange."
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "The credentials of this capability."
+      location: "file:///./secrets.yaml"
+      keys:
+        CLIENT_SECRET: "client-secret"
+  consumes:
+    - type: http
+      namespace: block-without-exchange
+      description: "tokenExchange with the identity of the capability."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        tokenExchange:
+          audience: "crm"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: grant-with-exchange
+      description: "A grant next to the exchange."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        grant: clientCredentials
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: mcp
+      namespace: mcp-legacy
+      description: "A session shared by the callers."
+      endpoint: "https://mcp.example.com/mcp"
+      discovery: "off"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: mcp-discovery
+      description: "A start-up listing without a caller."
+      endpoint: "https://mcp.example.com/mcp"
+      protocolVersion: modern
+      authentication:
+        type: oauth2
+        propagation: exchange
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: mcp-exchange-resource
+      description: "The resource is that of authentication."
+      endpoint: "https://mcp.example.com/mcp"
+      protocolVersion: modern
+      discovery: "off"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        issuer: "https://idp.example.com"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        tokenExchange:
+          resource: "https://mcp.example.com/mcp"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: http
+      namespace: entra-without-scopes
+      description: "Scopes name the API."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        tokenExchange:
+          protocol: entraOnBehalfOf
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: entra-fields
+      description: "Fields of RFC 8693 only."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        scopes: [ "api://crm/.default" ]
+        tokenExchange:
+          protocol: entraOnBehalfOf
+          audience: "crm"
+          resource: "https://crm.example.com"
+          requestedTokenType: "urn:ietf:params:oauth:token-type:jwt"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: entra-resource
+      description: "resource with Entra."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        scopes: [ "api://crm/.default" ]
+        resource: "https://crm.example.com"
+        tokenExchange:
+          protocol: entraOnBehalfOf
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: reserved-subject-token
+      description: "A parameter the engine sends itself."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        tokenRequestParameters:
+          subject_token: x
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: unbound-audience
+      description: "An audience no binding gives."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        propagation: exchange
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "crm-client"
+        clientSecret: "{{CLIENT_SECRET}}"
+        tokenExchange:
+          audience: "{{NOWHERE}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: assistant
+      port: 3001
+      tools:
+        list-items:
+          description: Retrieve items
+          hints: { readOnly: true }
+          call: reserved-subject-token.list-items

@@ -32,6 +32,8 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.consumes.ConsumedCallerExposure;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.consumes.mcp.UpstreamTasks;
 import io.ikanos.engine.execution.Durability;
@@ -39,6 +41,7 @@ import io.ikanos.engine.execution.Elicitation;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.CallerBinding;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.AgentIdentityResolver;
 import io.ikanos.engine.exposes.mcp.InlineRounds;
@@ -128,7 +131,9 @@ public final class RestInputRequests {
     /** Runs the first round of an operation that may ask. */
     void first(ResourceRestlet restlet, RestServerOperationSpec operation, Request request,
             Response response, Map<String, Object> parameters) {
-        String principal = principal(request);
+        String principal = ConsumedCallerExposure.reaches(capability, operation.getRef(),
+                operation.getCall(), operation.getSteps()) ? presented(request)
+                        : principal(request);
         ObjectNode bound = bound(restlet, operation);
         // The caller's claims (#998) are never written into the handle or the journal: an answer
         // rebuilds them from its own validated token
@@ -136,9 +141,9 @@ public final class RestInputRequests {
         try {
             if (inline != null) {
                 InlineRounds.Round round = inline.run(entry(restlet, operation), principal,
-                        arguments, null, 0, null,
+                        presented(request), arguments, null, 0, null,
                         () -> restlet.runForRounds(operation, parameters));
-                render(round, principal, bound, response);
+                render(round, bound, response);
             } else {
                 bound.set("parameters", arguments);
                 replay(restlet, operation, parameters, MAPPER.createObjectNode(),
@@ -165,7 +170,8 @@ public final class RestInputRequests {
             @Override
             public void handle(Request request, Response response) {
                 Object handle = request.getAttributes().get("handle");
-                answer(request, response, handle != null ? handle.toString() : "");
+                LiveCaller.runAs(LiveCaller.of(request), () -> answer(request, response,
+                        handle != null ? handle.toString() : ""));
                 // Every answer on a handle is this caller's: its questions or what its answers
                 // completed, never to be served to another caller from a cache
                 RestCacheControl.noStore(response);
@@ -174,14 +180,15 @@ public final class RestInputRequests {
     }
 
     void answer(Request request, Response response, String handle) {
-        String principal = principal(request);
+        String presented = presented(request);
         McpRequestState.Content state;
         try {
-            state = requestState.open(handle, principal, DIGEST);
+            state = requestState.open(handle, presented, DIGEST);
         } catch (IllegalArgumentException e) {
             gone(response);
             return;
         }
+        String principal = state.principal();
         JsonNode bound = state.bound();
         // Adapters of one capability share the sealing key: a handle of another adapter, which
         // may serve the same path and method with other work, is not this adapter's.
@@ -222,8 +229,9 @@ public final class RestInputRequests {
             Map<String, Object> parameters =
                     MAPPER.convertValue(bound.path("parameters"), Map.class);
             CallerClaims.putInto(parameters, CallerClaims.of(request));
-            replay(restlet, operation, parameters, answers, state.carried().deepCopy(), principal,
-                    (ObjectNode) bound, response);
+            // An answer that comes with more scopes raises what the operation is bound to
+            replay(restlet, operation, parameters, answers, state.carried().deepCopy(),
+                    CallerBinding.raise(principal, presented), (ObjectNode) bound, response);
             return;
         }
         ExecutionId id = new ExecutionId(state.executionId());
@@ -231,19 +239,29 @@ public final class RestInputRequests {
                 : inline.find(id, principal)
                         .filter(found -> entry(restlet, operation).equals(found.entry()))
                         .orElse(null);
-        if (record == null) {
+        // The journal knows what the operation is bound to now: maybe more than this handle
+        if (record == null || inline.admitted(id, principal, presented).isEmpty()) {
             gone(response);
             return;
         }
         if (Method.GET.equals(method)) {
-            InlineRounds.Round waiting = record.status() == ExecutionStatus.SUSPENDED
-                    ? inline.waiting(id) : null;
+            InlineRounds.Round waiting = null;
+            if (record.status() == ExecutionStatus.SUSPENDED) {
+                Optional<InlineRounds.Round> round = inline.waiting(id, principal, presented);
+                if (round.isEmpty()) {
+                    gone(response);
+                    return;
+                }
+                waiting = round.get();
+            }
             if (waiting != null && waiting.questions() != null) {
                 // Sealed for the round that asked them: once the operation asked again, the
                 // handle of an earlier round would answer nothing.
-                render(waiting, principal, (ObjectNode) bound, response);
+                render(waiting, (ObjectNode) bound, response);
             } else {
-                inline.result(id).ifPresentOrElse(outcome -> write(outcome, response),
+                // Admitted again once read: a wider answer may have completed it meanwhile
+                inline.result(id).filter(outcome -> inline.admitted(id, principal, presented)
+                        .isPresent()).ifPresentOrElse(outcome -> write(outcome, response),
                         () -> gone(response));
             }
             return;
@@ -273,13 +291,16 @@ public final class RestInputRequests {
         CallerClaims.putInto(parameters, CallerClaims.of(request));
         InlineRounds.Round round;
         try {
-            round = inline.run(entry(restlet, operation), principal, null, id, state.round(),
-                    responses, () -> restlet.runForRounds(operation, parameters));
+            round = inline.run(entry(restlet, operation), principal, presented, null, id,
+                    state.round(), responses, () -> restlet.runForRounds(operation, parameters));
         } catch (TokenUnavailableException e) {
             noToken(restlet, response, e);
             return;
+        } catch (InlineRounds.NotAdmittedException e) {
+            gone(response);
+            return;
         }
-        render(round, principal, (ObjectNode) bound, response);
+        render(round, (ObjectNode) bound, response);
     }
 
     /**
@@ -339,15 +360,14 @@ public final class RestInputRequests {
         }
     }
 
-    private void render(InlineRounds.Round round, String principal, ObjectNode bound,
-            Response response) {
+    private void render(InlineRounds.Round round, ObjectNode bound, Response response) {
         if (round.result() != null) {
             write(round.result(), response);
             return;
         }
         List<String> pending = new ArrayList<>();
         round.questions().propertyNames().forEach(pending::add);
-        String handle = requestState.seal(principal, DIGEST, MAPPER.createObjectNode(), pending,
+        String handle = requestState.seal(round.binding(), DIGEST, MAPPER.createObjectNode(), pending,
                 round.executionId().value(), round.round(), bound, round.expiresAt());
         accepted(response, handle, round.questions());
     }
@@ -393,11 +413,21 @@ public final class RestInputRequests {
     /**
      * Who the input request is bound to: the owner MCP binds its tasks and {@code requestState}
      * to ({@link AgentIdentityResolver#ownerOf}). Under {@code oauth2} it is the token's issuer
-     * and subject, so a token refreshed while a person answers still answers; otherwise nobody in
-     * particular, and the handle itself is the capability.
+     * and subject, so a token refreshed while a person answers still answers (see
+     * {@link #presented} for more); otherwise nobody in particular, and the handle itself is the
+     * capability.
      */
     String principal(Request request) {
         return AgentIdentityResolver.ownerOf(namespace, request, Optional.empty());
+    }
+
+    /**
+     * The binding of a request to its caller's token: what an input request of an operation that
+     * reaches a consumed adapter with {@code propagation: exchange} is bound to (#1631), so a
+     * token of another client, or with fewer scopes, does not answer it.
+     */
+    private String presented(Request request) {
+        return CallerBinding.of(principal(request), LiveCaller.of(request));
     }
 
     /**

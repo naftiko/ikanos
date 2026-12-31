@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CacheScopes;
 import io.ikanos.engine.exposes.CallerClaims;
@@ -990,10 +991,11 @@ final class RestletMcpServer {
         Request http = Request.getCurrent();
         // The caller's validated claims, for {{auth.claims...}} templates (#998), as the default
         // server binds them around its dispatch
-        return CallerClaims.runAs(CallerClaims.of(http), AccessControl.isAnonymous(http),
+        return LiveCaller.runAs(LiveCaller.of(http), () -> CallerClaims.runAs(
+                CallerClaims.of(http), AccessControl.isAnonymous(http),
                 () -> dispatcher.traced(body, http, context -> handler.handle(body, context), e -> {
                     throw new McpException(INVALID_REQUEST, "Invalid Request: " + e.getMessage());
-                }));
+                })));
     }
 
     /**

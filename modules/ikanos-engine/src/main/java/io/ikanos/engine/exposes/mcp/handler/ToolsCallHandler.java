@@ -138,7 +138,7 @@ public class ToolsCallHandler extends McpCallHandler {
             McpFileUploads uploads = adapter.getFileUploads();
             if (uploads != null && uploads.takesUploads(toolName)) {
                 HandlerResult uploadRound = uploadRound(uploads, idNode, params, toolName,
-                        argumentsNode, arguments, capabilities, principal);
+                        argumentsNode, arguments, capabilities);
                 if (uploadRound != null) {
                     return uploadRound;
                 }
@@ -237,7 +237,7 @@ public class ToolsCallHandler extends McpCallHandler {
      */
     private HandlerResult uploadRound(McpFileUploads uploads, JsonNode idNode, JsonNode params,
             String toolName, JsonNode argumentsNode, Map<String, Object> arguments,
-            RequestClientCapabilities capabilities, String principal) throws Exception {
+            RequestClientCapabilities capabilities) throws Exception {
         String digest = McpRequestState.digest(METHOD_NAME, toolName, argumentsNode);
         String token = params.path("requestState").asString(null);
         if (token != null && !token.isEmpty()) {
@@ -246,7 +246,7 @@ public class ToolsCallHandler extends McpCallHandler {
             boolean claimed = token.startsWith(McpFileUploads.UPLOAD_STATE_PREFIX);
             McpRequestState.Content state = adapter.getRequestState().open(
                     claimed ? token.substring(McpFileUploads.UPLOAD_STATE_PREFIX.length()) : token,
-                    principal, digest);
+                    McpCallContext.presented(), digest);
             if (state.uploads() == null) {
                 if (claimed) {
                     // Claimed from the codec as an upload state, so no other round can take it
@@ -264,7 +264,8 @@ public class ToolsCallHandler extends McpCallHandler {
             }
             Map<String, FileInputs.Uploaded> confirmed;
             try {
-                confirmed = uploads.confirm(toolName, state.uploads(), arguments, principal);
+                confirmed = uploads.confirm(toolName, state.uploads(), arguments,
+                        McpCallContext.presented());
             } catch (FileInputs.InvalidFileException e) {
                 return new HandlerSuccessResult(toolError(e.getMessage()));
             }
@@ -301,7 +302,8 @@ public class ToolsCallHandler extends McpCallHandler {
         }
         try {
             return new HandlerSuccessResult(
-                    uploads.uploadRequired(toolName, arguments, pending, principal, digest));
+                    uploads.uploadRequired(toolName, arguments, pending,
+                            McpCallContext.binding(bindsToToken(toolName)), digest));
         } catch (FileInputs.InvalidFileException e) {
             return new HandlerSuccessResult(toolError(e.getMessage()));
         }
@@ -680,6 +682,11 @@ public class ToolsCallHandler extends McpCallHandler {
         result.put("isError", true);
         result.put("resultType", "complete");
         return result;
+    }
+
+    @Override
+    protected boolean bindsToToken(String toolName) {
+        return adapter.bindsToolToToken(toolName);
     }
 
     @Override

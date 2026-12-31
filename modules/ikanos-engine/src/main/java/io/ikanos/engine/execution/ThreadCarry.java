@@ -18,12 +18,14 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import org.slf4j.MDC;
 import io.ikanos.engine.aggregates.AggregateFlow;
+import io.ikanos.engine.consumes.oauth2.LiveCaller;
 import io.ikanos.engine.util.OperationStepExecutor;
 
 /**
  * The per-thread state of a request that steps run on another thread must keep: whether failed
  * steps keep the upstream error body (an MCP tool), the chain of flows being called (for
- * {@code maxCallDepth}), and the logging context ({@code trace_id}, {@code agent_id}). It is
+ * {@code maxCallDepth}), the caller whose token a consumed call may exchange ({@link LiveCaller},
+ * #1631), and the logging context ({@code trace_id}, {@code agent_id}). It is
  * captured on the thread that starts the steps and restored around them on the other thread.
  * The OpenTelemetry context, the caller's answers and the durable scope are carried by their
  * own owners.
@@ -33,18 +35,21 @@ final class ThreadCarry {
     private final boolean keepErrorBodies;
     private final List<String> callChain;
     private final Map<String, String> logContext;
+    private final LiveCaller caller;
 
     private ThreadCarry(boolean keepErrorBodies, List<String> callChain,
-            Map<String, String> logContext) {
+            Map<String, String> logContext, LiveCaller caller) {
         this.keepErrorBodies = keepErrorBodies;
         this.callChain = callChain;
         this.logContext = logContext;
+        this.caller = caller;
     }
 
     /** The state of the current thread. */
     static ThreadCarry capture() {
         return new ThreadCarry(OperationStepExecutor.keepsUpstreamErrorBodies(),
-                AggregateFlow.callChain(), MDC.getCopyOfContextMap());
+                AggregateFlow.callChain(), MDC.getCopyOfContextMap(),
+                LiveCaller.current());
     }
 
     /** Runs {@code work} on the current thread with the captured state, then restores its own. */
@@ -54,7 +59,8 @@ final class ThreadCarry {
             MDC.setContextMap(logContext);
         }
         try {
-            Callable<T> inChain = () -> AggregateFlow.withCallChain(callChain, work);
+            Callable<T> inChain = () -> AggregateFlow.withCallChain(callChain,
+                    LiveCaller.carry(caller, work));
             if (keepErrorBodies) {
                 try (OperationStepExecutor.UpstreamErrorBodies keep =
                         OperationStepExecutor.keepUpstreamErrorBodies()) {

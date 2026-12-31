@@ -87,7 +87,7 @@ public class McpFilesResource extends ServerResource {
             return new StringRepresentation("Only GET serves a download link",
                     MediaType.TEXT_PLAIN);
         }
-        return download(downloads, token, dispatcher.ownerOf(getRequest()));
+        return download(downloads, token, dispatcher.bindingOf(getRequest()));
     }
 
     /**
@@ -124,7 +124,7 @@ public class McpFilesResource extends ServerResource {
             setStatus(Status.CLIENT_ERROR_METHOD_NOT_ALLOWED);
             return new StringRepresentation("PUT not supported", MediaType.TEXT_PLAIN);
         }
-        return upload(hosted, token, dispatcher.ownerOf(getRequest()), entity);
+        return upload(hosted, token, dispatcher.bindingOf(getRequest()), entity);
     }
 
     /**

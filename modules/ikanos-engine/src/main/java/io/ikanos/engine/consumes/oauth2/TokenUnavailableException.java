@@ -49,6 +49,13 @@ public class TokenUnavailableException extends IllegalArgumentException {
         this.retryAfterSeconds = Math.max(1, retryAfterSeconds);
     }
 
+    /** For a failure that waiting does not solve ({@link CallerTokenException}). */
+    TokenUnavailableException(String message, String namespace) {
+        super(message);
+        this.namespace = namespace;
+        this.retryAfterSeconds = 1;
+    }
+
     /** @return the consumed adapter's namespace */
     public String getNamespace() {
         return namespace;
@@ -86,7 +93,11 @@ public class TokenUnavailableException extends IllegalArgumentException {
                 namespace = record.substring(colon + 1);
             }
         }
-        return new TokenUnavailableException(namespace, seconds);
+        // No namespace has a space
+        int space = namespace.indexOf(' ');
+        return space < 0 ? new TokenUnavailableException(namespace, seconds)
+                : new CallerTokenException(namespace.substring(0, space),
+                        namespace.substring(space + 1));
     }
 
     /**

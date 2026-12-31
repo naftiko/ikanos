@@ -731,7 +731,8 @@ rules:
       authentication keeps its state (tokens, rotated refresh tokens, upstream
       listings, reads and sessions) in the store, sealed with
       `durability.sealingKey`, and so does an exposed MCP tool or resource that
-      declares `cache` (its answers).
+      declares `cache` (its answers). An adapter with `propagation: exchange`
+      keeps nothing there: what it gets is its caller's, in memory only.
       Without one, the engine draws a random key at each start and cannot open
       that state after a restart. Declare a key referenced from
       `capability.binds`.
@@ -1300,7 +1301,8 @@ rules:
       field the grant or the client authentication sends itself (`grant_type`,
       `client_id`, `client_secret`, `client_assertion`, `client_assertion_type`, `scope`,
       `refresh_token`, with `grant: authorizationCode` `code`, `code_verifier` and
-      `redirect_uri`, and with `grant: jwtBearer` `assertion`), nor `resource` on a consumed MCP adapter, which has its own
+      `redirect_uri`, with `grant: jwtBearer` `assertion`, and with `propagation: exchange` those of
+      the exchange, such as `subject_token` and `audience`), nor `resource` on a consumed MCP adapter, which has its own
       `resource` field. `authorizationRequestParameters` cannot name a parameter
       `ikanos auth login` sends itself, such as `state` or `code_challenge`.
     severity: error
@@ -1363,6 +1365,24 @@ rules:
       function: consumed-oauth2
       functionOptions:
         check: identity-provider
+
+  ikanos-consumed-oauth2-token-exchange:
+    message: "{{error}}"
+    description: >
+      With `propagation: exchange`, the engine trades the token of each caller for one of the
+      API, so the authentication takes no `grant`. `tokenExchange` goes with it only; its
+      `protocol: entraOnBehalfOf` needs `scopes` and takes no `audience`, `resource` or
+      `requestedTokenType`. A consumed MCP adapter also needs `protocolVersion: modern` and
+      `discovery: off`: a legacy session and a start-up listing belong to no single caller.
+      Which exposed adapters may reach such an upstream is checked by the engine when the
+      capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: token-exchange
 
   ikanos-consumed-mcp-tool-scopes:
     message: "{{error}}"

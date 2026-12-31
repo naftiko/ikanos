@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes.mcp;
 
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.ConsumedCallerExposure;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.spec.exposes.AuthorizationSpec;
@@ -666,6 +667,44 @@ public class McpServerAdapter extends ServerAdapter {
         io.ikanos.spec.exposes.mcp.McpServerPromptSpec prompt = promptHandler.find(name);
         return prompt == null ? java.util.Set.of()
                 : Elicitation.modes(getCapability(), null, null, prompt.getSteps());
+    }
+
+    /**
+     * Whether the tool reaches a consumed adapter with {@code propagation: exchange} (#1631), so
+     * what a call of it leaves behind is bound to its caller's token.
+     */
+    public boolean bindsToolToToken(String toolName) {
+        McpServerToolSpec tool = getMcpServerSpec().getTools().get(toolName);
+        return tool != null && ConsumedCallerExposure.reaches(getCapability(), tool.getRef(),
+                tool.getCall(), tool.getSteps());
+    }
+
+    /** {@link #bindsToolToToken} for the resource that serves {@code uri}. */
+    public boolean bindsResourceToToken(String uri) {
+        for (McpServerResourceSpec resource : getMcpServerSpec().getResources().values()) {
+            if (resource.isStatic() ? ResourceHandler.matchesStatic(resource.getUri(), uri)
+                    : ResourceHandler.matchTemplate(resource.getUri(), uri) != null) {
+                return ConsumedCallerExposure.reaches(getCapability(), resource.getRef(),
+                        resource.getCall(), resource.getSteps());
+            }
+        }
+        return false;
+    }
+
+    /** {@link #bindsToolToToken} for a prompt, the resources it embeds included. */
+    public boolean bindsPromptToToken(String name) {
+        io.ikanos.spec.exposes.mcp.McpServerPromptSpec prompt = promptHandler.find(name);
+        if (prompt == null) {
+            return false;
+        }
+        if (ConsumedCallerExposure.promptReaches(getCapability(), prompt)) {
+            return true;
+        }
+        // A URI may hold arguments: any resource of the adapter may be the one embedded
+        return prompt.getTemplate().stream().anyMatch(message -> message.getResource() != null)
+                && getMcpServerSpec().getResources().values().stream()
+                        .anyMatch(resource -> ConsumedCallerExposure.reaches(getCapability(),
+                                resource.getRef(), resource.getCall(), resource.getSteps()));
     }
 
     /**

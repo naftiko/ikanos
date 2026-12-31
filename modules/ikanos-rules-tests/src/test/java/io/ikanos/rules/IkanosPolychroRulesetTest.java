@@ -1731,6 +1731,21 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void consumedOAuth2TokenExchangeRuleShouldFireOnEachMisuse() {
+        String fixture = "rules/polychro-consumed-oauth2-exchange-violations.yaml";
+        assertEquals(10, countFindings(fixture, "ikanos-consumed-oauth2-token-exchange"));
+        assertEquals(1, countFindings(fixture, "ikanos-consumed-oauth2-reserved-parameters"));
+        assertEquals(1, countFindings(fixture, "ikanos-consumed-oauth2-binds-reference"));
+    }
+
+    @Test
+    public void consumedOAuth2TokenExchangeRuleShouldNotFireOnCompliantAdapters() {
+        String output = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
+            "info").output();
+        assertFalse(output.contains("ikanos-consumed-oauth2-token-exchange"), output);
+    }
+
+    @Test
     public void consumedOAuth2IdentityToolScopesAndLazyRulesShouldNotFireOnCompliantAdapters() {
         String output = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
             "info").output();
@@ -3021,6 +3036,13 @@ public class IkanosPolychroRulesetTest {
         String output = lintFixture("rules/polychro-durability-local.yaml").output();
         assertTrue(!output.contains("ikanos-local-client-state-requires-sealing-key"),
             "Expected no sealing key finding without consumed client state.\n" + output);
+    }
+
+    @Test
+    public void localSealingKeyRuleShouldNotFireWhenAdaptersExchangeTheCallerToken() {
+        String output = lintFixture("rules/polychro-durability-local-token-exchange.yaml").output();
+        assertTrue(!output.contains("ikanos-local-client-state-requires-sealing-key"),
+            "Expected no sealing key finding for adapters that store nothing.\n" + output);
     }
 
     @Test

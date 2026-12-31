@@ -80,6 +80,9 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
     /** {@code propagation: service}, the default. */
     public static final String PROPAGATION_SERVICE = "service";
 
+    /** {@code propagation: exchange} (#1631): a token per caller, for the caller's own. */
+    public static final String PROPAGATION_EXCHANGE = "exchange";
+
     /** Seconds before expiry at which the token is renewed, when not declared. */
     public static final int DEFAULT_REFRESH_BEFORE_EXPIRY = 60;
 
@@ -107,6 +110,8 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
             new AtomicReference<>();
     private final AtomicReference<Integer> refreshBeforeExpiry = new AtomicReference<>();
     private final AtomicReference<String> propagation = new AtomicReference<>();
+    private final AtomicReference<ConsumedTokenExchangeSpec> tokenExchange =
+            new AtomicReference<>();
     private final AtomicReference<Boolean> lazy = new AtomicReference<>();
     private final AtomicReference<ConsumedIdentityProviderSpec> identityProvider =
             new AtomicReference<>();
@@ -117,8 +122,9 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     /**
      * @return {@code clientCredentials}, {@code refreshToken}, {@code authorizationCode} or
-     *         {@code jwtBearer}
+     *         {@code jwtBearer}; {@code null} with {@code propagation: exchange}, which is one
      */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getGrant() {
         return grant.get();
     }
@@ -417,6 +423,30 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
         this.propagation.set(propagation);
     }
 
+    /**
+     * @return whether each caller's token is exchanged for one of the API
+     *         ({@code propagation: exchange}), rather than one token shared by every caller
+     */
+    public boolean exchangesCallerToken() {
+        return PROPAGATION_EXCHANGE.equals(propagation.get());
+    }
+
+    /** @return how the caller's token is exchanged, as declared, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ConsumedTokenExchangeSpec getTokenExchange() {
+        return tokenExchange.get();
+    }
+
+    public void setTokenExchange(ConsumedTokenExchangeSpec tokenExchange) {
+        this.tokenExchange.set(tokenExchange);
+    }
+
+    /** @return how the caller's token is exchanged, with the defaults of a block left out */
+    public ConsumedTokenExchangeSpec effectiveTokenExchange() {
+        ConsumedTokenExchangeSpec declared = tokenExchange.get();
+        return declared != null ? declared : new ConsumedTokenExchangeSpec();
+    }
+
     /** @return whether the token waits for a {@code 401} (#1611), as declared, or {@code null} */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public Boolean getLazy() {
@@ -435,7 +465,8 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
     /** Names the grant and the endpoint, never a secret or a {@code binds} reference to one. */
     @Override
     public String toString() {
-        return "ConsumedOAuth2AuthenticationSpec[grant=" + grant.get() + ", tokenEndpoint="
+        return "ConsumedOAuth2AuthenticationSpec[grant=" + grant.get() + ", propagation="
+                + propagation.get() + ", tokenEndpoint="
                 + tokenEndpoint.get() + ", clientAuthentication="
                 + effectiveClientAuthentication() + "]";
     }

@@ -23,7 +23,6 @@ import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.data.ChallengeResponse;
 import org.restlet.data.ChallengeScheme;
-import io.ikanos.engine.consumes.oauth2.CallerKey;
 import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import org.restlet.ext.crypto.internal.HttpAwsSigV4Helper;
@@ -197,14 +196,7 @@ public final class ConsumedAuthentication {
                     throw new IllegalArgumentException(
                             "A consumed oauth2 credential needs the adapter's token manager");
                 }
-                if (tokens.awaitsChallenge()) {
-                    // lazy (#1611): the API has not asked for a credential yet
-                    OAuth2Retry.sendWithoutToken(clientRequest);
-                    break;
-                }
-                challengeResponse = new ChallengeResponse(ChallengeScheme.HTTP_OAUTH_BEARER);
-                challengeResponse.setRawValue(tokens.token(CallerKey.SERVICE));
-                clientRequest.setChallengeResponse(challengeResponse);
+                OAuth2Retry.authorize(clientRequest, tokens);
                 break;
 
             default:
@@ -400,7 +392,7 @@ public final class ConsumedAuthentication {
      * @return the consumed adapters of a standalone {@code consumes} document and of its
      *         capability, in that order
      */
-    static List<ClientSpec> consumedClients(IkanosSpec spec) {
+    public static List<ClientSpec> consumedClients(IkanosSpec spec) {
         List<ClientSpec> clients = new ArrayList<>();
         if (spec == null) {
             return clients;

@@ -275,7 +275,7 @@
                     </environmentVariables>
                 </configuration>
             </plugin>
-            <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint of the client modules' oauth2 tests -->
+            <!-- What the oauth2 tests of the client modules share: loopback token endpoints, callers -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
@@ -287,6 +287,8 @@
                         <configuration>
                             <includes>
                                 <include>io/ikanos/engine/consumes/oauth2/TokenEndpoint*.class</include>
+                                <include>io/ikanos/engine/consumes/oauth2/ExchangeEndpoint*.class</include>
+                                <include>io/ikanos/engine/consumes/oauth2/LiveCallers*.class</include>
                             </includes>
                         </configuration>
                     </execution>

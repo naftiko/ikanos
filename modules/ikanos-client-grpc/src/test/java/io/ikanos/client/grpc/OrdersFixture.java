@@ -56,6 +56,9 @@ final class OrdersFixture {
     final FileDescriptor file;
     final ServiceDescriptor service;
     final AtomicReference<Metadata> lastHeaders = new AtomicReference<>();
+    /** The headers of the call being served: calls may run side by side. */
+    private static final io.grpc.Context.Key<Metadata> HEADERS =
+            io.grpc.Context.key("headers");
     final AtomicReference<String> lastAuthority = new AtomicReference<>();
     final AtomicReference<DynamicMessage> lastCancel = new AtomicReference<>();
 
@@ -220,7 +223,7 @@ final class OrdersFixture {
                     }
                     Descriptor order = get.getOutputType();
                     Descriptor money = order.findFieldByName("total").getMessageType();
-                    Metadata headers = lastHeaders.get();
+                    Metadata headers = HEADERS.get();
                     String status = "headers".equals(id) && headers != null
                             ? "authorization=" + headers.get(key("authorization")) + ";tenant="
                                     + headers.get(key("x-tenant"))
@@ -272,7 +275,9 @@ final class OrdersFixture {
                     return new ServerCall.Listener<>() {
                     };
                 }
-                return Contexts.interceptCall(io.grpc.Context.current(), call, headers, next);
+                return Contexts.interceptCall(
+                        io.grpc.Context.current().withValue(HEADERS, headers), call, headers,
+                        next);
             }
         };
         NettyServerBuilder builder = NettyServerBuilder.forPort(0).addService(definition)
