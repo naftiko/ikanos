@@ -163,6 +163,35 @@ class EventsValidatorKafkaTest {
     }
 
     @Test
+    void theInputsMarkerShouldBeRefusedInTheValueOfAPublication() {
+        assertOneError(valueErrors("{ $inputs: [order] }"),
+                "orders.publish value /: $inputs is not supported in a Kafka value");
+        assertOneError(valueErrors("{ order: { $inputs: [order] } }"),
+                "orders.publish value /order: $inputs");
+        assertOneError(valueErrors("[{ $first: [{ id: 1, $inputs: [order] }] }]"),
+                "orders.publish value /0/$first/0: $inputs");
+        // Refused whatever it holds, and sent as data when escaped
+        assertOneError(valueErrors("{ $inputs: order }"), "value /: $inputs is not supported");
+        assertTrue(valueErrors("{ $$inputs: [order], inputs: 1 }").isEmpty());
+        assertTrue(valueErrors("'{\"$inputs\": [1]}'").isEmpty());
+    }
+
+    private static List<String> valueErrors(String value) {
+        String yaml = DOCUMENT.replace("""
+                  bootstrapServers: "{{KAFKA_BROKERS}}"
+            """, """
+                  bootstrapServers: "{{KAFKA_BROKERS}}"
+                  operations:
+                    publish:
+                      description: Publishes
+                      topic: shop.shipped
+                      value: %s
+            """.formatted(value));
+        assertTrue(yaml.contains("operations:"), yaml);
+        return ConsumedTemplateValidator.findErrors(spec(yaml));
+    }
+
+    @Test
     void checkShouldRefuseSaslPlainWithoutTls() {
         String plain = """
                   bootstrapServers: "{{KAFKA_BROKERS}}"

@@ -205,6 +205,14 @@ class KafkaPublishTest {
     }
 
     @Test
+    void anEscapedInputsMarkerShouldBePublishedAsAMember() throws Exception {
+        withFields("value: { $$inputs: ['{{id}}'] }\n").prepare("publish", Map.of("id", "o1"))
+                .invoke();
+        assertEquals("{\"$inputs\":[\"o1\"]}",
+                new String(published().value(), StandardCharsets.UTF_8));
+    }
+
+    @Test
     void aTombstoneShouldPublishANullValueForItsKey() throws Exception {
         withFields("key: '{{id}}'\ntombstone: true\n")
                 .prepare("publish", Map.of("id", "o1")).invoke();

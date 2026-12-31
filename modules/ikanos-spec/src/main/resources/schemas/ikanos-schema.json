@@ -8397,7 +8397,7 @@
             "object",
             "array"
           ],
-          "description": "The record's value. An object or a list is built as structured JSON data, as the body of a consumed HTTP operation is: a string that is one placeholder takes the input's JSON type, a member whose input is absent is left out, and the `$onlyIf`, `$first` and `$keep` markers apply. A string is a JSON template, whose values are JSON-escaped, or a text template with `valueFormat: string`; every input it uses outside a `{{#section}}` must have a value."
+          "description": "The record's value. An object or a list is built as structured JSON data, as the body of a consumed HTTP operation is: a string that is one placeholder takes the input's JSON type, a member whose input is absent is left out, and the `$onlyIf`, `$first` and `$keep` markers apply; `$inputs` is refused. A string is a JSON template, whose values are JSON-escaped, or a text template with `valueFormat: string`; every input it uses outside a `{{#section}}` must have a value."
         },
         "valueFormat": {
           "type": "string",

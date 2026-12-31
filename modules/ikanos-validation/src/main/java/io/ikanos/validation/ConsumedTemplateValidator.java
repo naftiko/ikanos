@@ -50,6 +50,9 @@ import io.ikanos.spec.consumes.mcp.McpClientSpec;
  */
 public final class ConsumedTemplateValidator {
 
+    /** The body marker of #1511, which a Kafka value does not support. */
+    private static final String INPUTS_MARKER = "$inputs";
+
     private ConsumedTemplateValidator() {
     }
 
@@ -139,6 +142,31 @@ public final class ConsumedTemplateValidator {
                 for (String error : JsonBodyMarkers.findErrors(value)) {
                     errors.add(where + " value " + error);
                 }
+                checkNoInputsMarker(value, "", where + " value ", errors);
+            }
+        }
+    }
+
+    /**
+     * Refuses {@code $inputs} in a Kafka value (#1607). It is expanded in the body of a consumed
+     * HTTP operation only, so here the members it lists would be missing from the record.
+     */
+    private static void checkNoInputsMarker(Object value, String path, String where,
+            List<String> errors) {
+        if (value instanceof Map<?, ?> object) {
+            object.forEach((name, member) -> {
+                if (INPUTS_MARKER.equals(name)) {
+                    errors.add(where + (path.isEmpty() ? "/" : path) + ": $inputs is not supported"
+                            + " in a Kafka value; write one member per input, or $$inputs to send"
+                            + " a member named $inputs");
+                } else {
+                    checkNoInputsMarker(member, path + "/" + name, where, errors);
+                }
+            });
+        } else if (value instanceof Collection<?> items) {
+            int index = 0;
+            for (Object item : items) {
+                checkNoInputsMarker(item, path + "/" + index++, where, errors);
             }
         }
     }
