@@ -304,7 +304,8 @@ enum SqlTokenDriver {
 
     /**
      * The manifest must be the vendor's: an application that merges its libraries in one jar has
-     * its own there, with its own version.
+     * its own there, with its own version. Such a merge may also keep the vendor's and write its
+     * {@code Implementation-Version} over it, so only {@code Bundle-Version} is read.
      *
      * @return the version in the manifest of the jar a class comes from, or {@code null}
      */
@@ -323,11 +324,8 @@ enum SqlTokenDriver {
             connection.setUseCaches(false);
             try (InputStream in = connection.getInputStream()) {
                 Attributes attributes = new Manifest(in).getMainAttributes();
-                if (!bundle.equals(attributes.getValue("Bundle-SymbolicName"))) {
-                    return null;
-                }
-                String version = attributes.getValue(Attributes.Name.IMPLEMENTATION_VERSION);
-                return version != null ? version : attributes.getValue("Bundle-Version");
+                return bundle.equals(attributes.getValue("Bundle-SymbolicName"))
+                        ? attributes.getValue("Bundle-Version") : null;
             }
         } catch (IOException | RuntimeException unreadable) {
             return null;

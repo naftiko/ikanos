@@ -184,6 +184,23 @@ class SqlTokenDriverTest {
                 + ", and its jar gives no full version, so it gets no token: "), message);
     }
 
+    /** A merge that keeps the manifest of the vendor, and writes the version of the application. */
+    @ParameterizedTest
+    @CsvSource({"mysql,8.0.12,8.0.40", "mariadb,3.5.8,3.5.20", "sqlserver,13.2.0,13.2.5"})
+    void checkedShouldReadTheVersionOfTheDriverWhenAnApplicationWroteItsOwnBesideIt(String name,
+            String old, String application, @TempDir Path directory) throws Exception {
+        Manifest manifest;
+        try (JarFile vendor = new JarFile("target/minimum-sql-drivers/" + name + "-too-old.jar")) {
+            manifest = new Manifest(vendor.getManifest());
+        }
+        manifest.getMainAttributes().put(Attributes.Name.IMPLEMENTATION_VERSION, application);
+
+        String message = refusalOfMerged(directory, name, name + "-too-old", manifest);
+
+        assertTrue(message.startsWith("the " + name + " driver " + old
+                + " is too old to get a token: "), message);
+    }
+
     /** @return why the driver of a vendor jar gets no token once merged with other files */
     private static String refusalOfMerged(Path directory, String name, String file,
             Manifest manifest) throws Exception {
