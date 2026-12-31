@@ -49,7 +49,7 @@ enum SqlTokenDriver {
      * 42.2.5 is the first to check the host name whatever the socket factory (CVE-2018-10936), and
      * the first with the factory that trusts what the JVM trusts.
      */
-    POSTGRESQL("postgresql", 5432, List.of("org.postgresql.Driver"),
+    POSTGRESQL("postgresql", 5432, List.of("org.postgresql.Driver"), null,
             new Version(42, 2, 5),
             List.of("sslmode", "sslrootcert", "sslcert", "sslkey", "ApplicationName",
                     "connectTimeout", "loginTimeout", "socketTimeout", "tcpKeepAlive",
@@ -58,6 +58,7 @@ enum SqlTokenDriver {
 
     /** 8.0.13 brought {@code sslMode}. An older one ignores it, and any server gets the token. */
     MYSQL("mysql", 3306, List.of("com.mysql.cj.jdbc.Driver", "com.mysql.jdbc.Driver"),
+            "com.mysql.cj",
             new Version(8, 0, 13),
             List.of("sslMode", "trustCertificateKeyStoreUrl", "trustCertificateKeyStoreType",
                     "trustCertificateKeyStorePassword", "clientCertificateKeyStoreUrl",
@@ -71,7 +72,7 @@ enum SqlTokenDriver {
      * named, and checks it against the password later. 3.5.9 is the first that never sends the
      * password in clear to such a server. Before 3.4.0, it ignores {@code trustStore}.
      */
-    MARIADB("mariadb", 3306, List.of("org.mariadb.jdbc.Driver"),
+    MARIADB("mariadb", 3306, List.of("org.mariadb.jdbc.Driver"), "mariadb-java-client",
             new Version(3, 5, 9),
             List.of("sslMode", "serverSslCert", "trustStore", "trustStoreType",
                     "trustStorePassword", "keyStore", "keyStoreType", "keyStorePassword",
@@ -85,6 +86,7 @@ enum SqlTokenDriver {
      * authority with {@code encrypt=strict}.
      */
     SQLSERVER("sqlserver", 1433, List.of("com.microsoft.sqlserver.jdbc.SQLServerDriver"),
+            "com.microsoft.sqlserver.mssql-jdbc",
             new Version(13, 2, 1),
             List.of("encrypt", "trustServerCertificate", "trustStore", "trustStoreType",
                     "trustStorePassword", "databaseName", "applicationName", "loginTimeout",
@@ -112,21 +114,26 @@ enum SqlTokenDriver {
     private final String subprotocol;
     private final int defaultPort;
     private final List<String> classes;
+    /** What names the vendor's jar in its manifest, or {@code null} when that is not read. */
+    private final String bundle;
     private final Version minimum;
     private final List<String> settings;
     /** What the driver reads as a setting, to the name it is handed under. */
     private final Map<String, String> names;
 
     /**
+     * @param bundle the {@code Bundle-SymbolicName} of every jar the vendor published from the
+     *     minimum on
      * @param minimum the first version that gets a token
      * @param settings the settings accepted, as the driver writes them
      * @param synonyms other names the driver reads for them
      */
-    SqlTokenDriver(String subprotocol, int defaultPort, List<String> classes,
+    SqlTokenDriver(String subprotocol, int defaultPort, List<String> classes, String bundle,
             Version minimum, List<String> settings, Map<String, String> synonyms) {
         this.subprotocol = subprotocol;
         this.defaultPort = defaultPort;
         this.classes = classes;
+        this.bundle = bundle;
         this.minimum = minimum;
         this.settings = settings;
         // pgjdbc compares its settings by exact case, the others do not
@@ -295,9 +302,14 @@ enum SqlTokenDriver {
         }
     }
 
-    /** @return the version in the manifest of the jar a class comes from, or {@code null} */
+    /**
+     * The manifest must be the vendor's: an application that merges its libraries in one jar has
+     * its own there, with its own version.
+     *
+     * @return the version in the manifest of the jar a class comes from, or {@code null}
+     */
     @SuppressWarnings("deprecation") // the constructor that keeps the protocol handler of a URL
-    static String manifestVersion(Class<?> type) {
+    private String manifestVersion(Class<?> type) {
         URL source = location(type);
         if (source == null) {
             return null;
@@ -311,6 +323,9 @@ enum SqlTokenDriver {
             connection.setUseCaches(false);
             try (InputStream in = connection.getInputStream()) {
                 Attributes attributes = new Manifest(in).getMainAttributes();
+                if (!bundle.equals(attributes.getValue("Bundle-SymbolicName"))) {
+                    return null;
+                }
                 String version = attributes.getValue(Attributes.Name.IMPLEMENTATION_VERSION);
                 return version != null ? version : attributes.getValue("Bundle-Version");
             }

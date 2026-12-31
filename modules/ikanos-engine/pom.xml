@@ -323,6 +323,25 @@
                                     <version>13.2.1.jre11</version>
                                     <destFileName>sqlserver.jar</destFileName>
                                 </artifactItem>
+                                <!-- The last ones refused, for SqlTokenDriverTest -->
+                                <artifactItem>
+                                    <groupId>mysql</groupId>
+                                    <artifactId>mysql-connector-java</artifactId>
+                                    <version>8.0.12</version>
+                                    <destFileName>mysql-too-old.jar</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>org.mariadb.jdbc</groupId>
+                                    <artifactId>mariadb-java-client</artifactId>
+                                    <version>3.5.8</version>
+                                    <destFileName>mariadb-too-old.jar</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>com.microsoft.sqlserver</groupId>
+                                    <artifactId>mssql-jdbc</artifactId>
+                                    <version>13.2.0.jre11</version>
+                                    <destFileName>sqlserver-too-old.jar</destFileName>
+                                </artifactItem>
                             </artifactItems>
                         </configuration>
                     </execution>

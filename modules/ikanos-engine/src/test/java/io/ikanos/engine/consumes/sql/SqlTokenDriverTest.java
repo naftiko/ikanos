@@ -33,9 +33,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.ServiceLoader;
+import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -106,15 +108,15 @@ class SqlTokenDriverTest {
     void findShouldAcceptTheDriversOfTheseTests(String name, String url) {
         Driver driver = SqlTokenDriver.of(name).find(url, null);
 
-        assertTrue(SqlTokenDriver.manifestVersion(driver.getClass()).startsWith(
+        assertTrue(SqlTokenDriver.of(name).fullVersion(driver.getClass()).startsWith(
                 driver.getMajorVersion() + "." + driver.getMinorVersion() + "."));
         assertNotNull(SqlTokenDriver.of(name).find(url, driver.getClass().getName()));
     }
 
     @Test
-    void manifestVersionShouldBeAbsentOutsideAJar() {
-        assertNull(SqlTokenDriver.manifestVersion(SqlTokenDriver.class));
-        assertNull(SqlTokenDriver.manifestVersion(String.class));
+    void fullVersionShouldBeAbsentOutsideAJar() {
+        assertNull(SqlTokenDriver.MYSQL.fullVersion(SqlTokenDriver.class));
+        assertNull(SqlTokenDriver.MYSQL.fullVersion(String.class));
     }
 
     /** In an executable Spring Boot jar, a driver comes from a jar inside a jar. */
@@ -160,11 +162,42 @@ class SqlTokenDriverTest {
     @Test
     void checkedShouldNameTheFileOfADriverWithoutItsManifest(@TempDir Path directory)
             throws Exception {
+        assertEquals("the mariadb driver says it is version 3.5, and its jar gives no full version,"
+                + " so it gets no token: use the jar of its vendor, in version 3.5.9 or later. The"
+                + " driver in use comes from merged-app.jar: of two copies, the first on the class"
+                + " path is used", refusalOfMerged(directory, "mariadb", "mariadb", null));
+    }
+
+    /** The version of the application agrees with the one of the driver by coincidence. */
+    @ParameterizedTest
+    @CsvSource({"mysql,8.0,8.0.40", "mariadb,3.5,3.5.20", "sqlserver,13.2,13.2.5"})
+    void checkedShouldNotTakeTheVersionOfAnApplicationForTheOneOfItsDriver(String name,
+            String told, String application, @TempDir Path directory) throws Exception {
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().put(Attributes.Name.IMPLEMENTATION_TITLE, "app");
+        manifest.getMainAttributes().put(Attributes.Name.IMPLEMENTATION_VERSION, application);
+
+        String message = refusalOfMerged(directory, name, name + "-too-old", manifest);
+
+        assertTrue(message.startsWith("the " + name + " driver says it is version " + told
+                + ", and its jar gives no full version, so it gets no token: "), message);
+    }
+
+    /** @return why the driver of a vendor jar gets no token once merged with other files */
+    private static String refusalOfMerged(Path directory, String name, String file,
+            Manifest manifest) throws Exception {
         Path merged = directory.resolve("merged-app.jar");
-        try (JarFile vendor = new JarFile("target/minimum-sql-drivers/mariadb.jar");
+        try (JarFile vendor = new JarFile("target/minimum-sql-drivers/" + file + ".jar");
                 JarOutputStream out = new JarOutputStream(Files.newOutputStream(merged))) {
+            if (manifest != null) {
+                out.putNextEntry(new JarEntry(JarFile.MANIFEST_NAME));
+                manifest.write(out);
+            }
             for (JarEntry entry : vendor.stream().toList()) {
-                if (!entry.getName().equals(JarFile.MANIFEST_NAME)) {
+                // A merge drops the signature of a signed jar too: it no longer holds
+                if (!entry.getName().equals(JarFile.MANIFEST_NAME)
+                        && !entry.getName().endsWith(".SF")) {
                     out.putNextEntry(new JarEntry(entry.getName()));
                     vendor.getInputStream(entry).transferTo(out);
                 }
@@ -175,12 +208,8 @@ class SqlTokenDriverTest {
             Driver driver = ServiceLoader.load(Driver.class, loader).stream()
                     .filter(provider -> provider.type().getClassLoader() == loader)
                     .map(ServiceLoader.Provider::get).findFirst().orElseThrow();
-
-            assertEquals("the mariadb driver says it is version 3.5, and its jar gives no full"
-                    + " version, so it gets no token: use the jar of its vendor, in version 3.5.9"
-                    + " or later. The driver in use comes from merged-app.jar: of two copies, the"
-                    + " first on the class path is used", assertThrows(IllegalStateException.class,
-                            () -> SqlTokenDriver.MARIADB.checked(driver)).getMessage());
+            return assertThrows(IllegalStateException.class,
+                    () -> SqlTokenDriver.of(name).checked(driver)).getMessage();
         }
     }
 

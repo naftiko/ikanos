@@ -43,7 +43,7 @@ final class NestedDriverProbe {
                 String result;
                 try {
                     driver.checked(found);
-                    result = SqlTokenDriver.manifestVersion(found.getClass());
+                    result = driver.fullVersion(found.getClass());
                 } catch (IllegalStateException refused) {
                     result = refused.getMessage();
                 }
