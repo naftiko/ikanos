@@ -70,6 +70,12 @@ final class SqlInvocation extends ConsumedInvocation {
         return procedure.view();
     }
 
+    /** Only when the procedure declares it: a read may still have an effect the engine ignores. */
+    @Override
+    public boolean idempotent() {
+        return Boolean.TRUE.equals(procedure.spec().getIdempotent());
+    }
+
     @Override
     protected ClientSpanDescriptor spanDescriptor() {
         return new ClientSpanDescriptor(procedure.operation(), adapter.jdbcUrl().spanTarget());

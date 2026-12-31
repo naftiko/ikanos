@@ -275,7 +275,8 @@
                     </environmentVariables>
                 </configuration>
             </plugin>
-            <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint of the client modules' oauth2 tests -->
+            <!-- For the client modules' tests: TokenEndpoint, a loopback OAuth 2.0 token endpoint, and
+                 FakeRetryTiming, the clock of a retry -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
@@ -287,6 +288,7 @@
                         <configuration>
                             <includes>
                                 <include>io/ikanos/engine/consumes/oauth2/TokenEndpoint*.class</include>
+                                <include>io/ikanos/engine/consumes/FakeRetryTiming*.class</include>
                             </includes>
                         </configuration>
                     </execution>

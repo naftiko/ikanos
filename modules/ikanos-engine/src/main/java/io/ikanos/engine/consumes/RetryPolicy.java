@@ -227,9 +227,12 @@ public final class RetryPolicy {
      */
     static boolean covers(Answer answer) {
         int status = answer.status();
+        if (failedInHandshake(answer.cause())) {
+            // Whatever the status: gRPC reports it as UNAVAILABLE, 503
+            return false;
+        }
         if (ConsumedResult.noResponseReceived(status)) {
-            return status != Status.CONNECTOR_ERROR_INTERNAL.getCode()
-                    && !failedInHandshake(answer.cause());
+            return status != Status.CONNECTOR_ERROR_INTERNAL.getCode();
         }
         return status == 429 || status == 502 || status == 503 || status == 504;
     }

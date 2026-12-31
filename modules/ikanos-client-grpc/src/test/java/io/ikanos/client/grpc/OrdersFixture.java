@@ -67,6 +67,13 @@ final class OrdersFixture {
 
     /** The calls answered {@code UNAUTHENTICATED} because of {@link #requiredToken}. */
     final AtomicInteger refused = new AtomicInteger();
+
+    /** Statuses the next calls are answered with, before the service sees them. */
+    final java.util.Queue<Status> failures = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    /** The {@code Retry-After} the {@link #failures} carry, or {@code null}. */
+    volatile String retryAfter;
+    /** The calls received, those of {@link #failures} included. */
+    final AtomicInteger received = new AtomicInteger();
     private Server server;
 
     /** The well-known files orders.proto imports, left out of its descriptor set. */
@@ -151,6 +158,11 @@ final class OrdersFixture {
                         .addMethod(MethodDescriptorProto.newBuilder().setName("CancelOrder")
                                 .setInputType(".test.orders.CancelOrderRequest")
                                 .setOutputType(".test.orders.CancelOrderResponse"))
+                        .addMethod(MethodDescriptorProto.newBuilder().setName("HoldOrder")
+                                .setInputType(".test.orders.GetOrderRequest")
+                                .setOutputType(".test.orders.Order")
+                                .setOptions(MethodOptions.newBuilder().setIdempotencyLevel(
+                                        MethodOptions.IdempotencyLevel.IDEMPOTENT)))
                         .addMethod(MethodDescriptorProto.newBuilder().setName("Watch")
                                 .setInputType(".test.orders.GetOrderRequest")
                                 .setOutputType(".test.orders.Order")
@@ -263,6 +275,17 @@ final class OrdersFixture {
                     Metadata headers, ServerCallHandler<Q, S> next) {
                 lastHeaders.set(headers);
                 lastAuthority.set(call.getAuthority());
+                received.incrementAndGet();
+                Status failure = failures.poll();
+                if (failure != null) {
+                    Metadata trailers = new Metadata();
+                    if (retryAfter != null) {
+                        trailers.put(key("retry-after"), retryAfter);
+                    }
+                    call.close(failure, trailers);
+                    return new ServerCall.Listener<>() {
+                    };
+                }
                 String required = requiredToken.get();
                 if (required != null
                         && !("Bearer " + required).equals(headers.get(key("authorization")))) {

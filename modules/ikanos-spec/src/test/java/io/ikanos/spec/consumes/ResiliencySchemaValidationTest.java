@@ -25,6 +25,7 @@ import com.networknt.schema.SpecificationVersion;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.consumes.sql.SqlClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -70,13 +71,41 @@ class ResiliencySchemaValidationTest {
                   tools:
                     find: { description: Find., hints: { readOnly: true } }
             """;
+    private static final String GRPC = """
+                - type: grpc
+                  namespace: aria
+                  endpoint: https://aria.example.com
+                  descriptorSet: ./aria.binpb
+                  service: aria.Patients
+                  resiliency: %s
+                  procedures:
+                    find: { description: Find., rpc: Find, idempotent: true }
+            """;
+    private static final String GRAPHQL = """
+                - type: graphql
+                  namespace: aria
+                  endpoint: https://aria.example.com/graphql
+                  resiliency: %s
+                  operations:
+                    find: { description: Find., document: "{ me }", idempotent: true }
+            """;
+    private static final String SMITHY = """
+                - type: smithy
+                  namespace: aria
+                  baseUri: https://aria.example.com
+                  model: ./aria.smithy
+                  service: "aria#Patients"
+                  resiliency: %s
+                  operations:
+                    find: { description: Find., operation: Find, idempotent: true }
+            """;
     private static final String SQL = """
                 - type: sql
                   namespace: aria
                   connection: { url: "jdbc:h2:mem:aria" }
                   resiliency: %s
                   procedures:
-                    find: { statement: "SELECT 1" }
+                    find: { description: Find., statement: "SELECT 1" }
             """;
 
     private static Schema schema;
@@ -112,7 +141,7 @@ class ResiliencySchemaValidationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {HTTP, OAS, MCP})
+    @ValueSource(strings = {HTTP, OAS, MCP, GRPC, GRAPHQL, SMITHY})
     void schemaShouldAcceptRetry(String consumes) {
         assertEquals(List.of(), validate(consumes, RETRY));
     }
@@ -164,6 +193,31 @@ class ResiliencySchemaValidationTest {
         assertEquals(3, mcp.getResiliency().getRetry().getMaxAttempts());
         assertEquals(3, YAML.readValue(YAML.writeValueAsString(mcp), McpClientSpec.class)
                 .getResiliency().getRetry().getMaxAttempts());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GRPC, GRAPHQL, SMITHY})
+    void runtimeShouldReadRetryAndIdempotentOnAContract(String consumes) {
+        ContractClientSpec read = assertInstanceOf(ContractClientSpec.class,
+                YAML.readValue(capability(consumes, RETRY), IkanosSpec.class).getCapability()
+                        .getConsumes().get(0));
+        ContractClientSpec copy = (ContractClientSpec) YAML.readValue(
+                YAML.writeValueAsString(read), ClientSpec.class);
+
+        assertEquals(3, copy.getResiliency().getRetry().getMaxAttempts());
+        assertEquals(Boolean.TRUE, copy.operations().get("find").getIdempotent());
+    }
+
+    @Test
+    void sqlShouldTakeIdempotentWithoutRetry() {
+        String sql = SQL.replaceFirst(" *resiliency: %s\n", "")
+                .replace("statement:", "idempotent: true, statement:");
+
+        assertEquals(List.of(), validate(sql, RETRY));
+        SqlClientSpec read = assertInstanceOf(SqlClientSpec.class,
+                YAML.readValue(capability(sql, RETRY), IkanosSpec.class).getCapability()
+                        .getConsumes().get(0));
+        assertEquals(Boolean.TRUE, read.getProcedures().get("find").getIdempotent());
     }
 
     @Test

@@ -69,6 +69,9 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedInvocation.ClientSpanDescriptor;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.FilteringClient;
+import io.ikanos.engine.consumes.LastAnswer;
+import io.ikanos.engine.consumes.RetryPolicy;
 import io.ikanos.engine.consumes.contract.ContractClientAdapter;
 import io.ikanos.engine.consumes.contract.ContractInvocation;
 import io.ikanos.engine.consumes.contract.ContractRequest;
@@ -146,6 +149,9 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
      * renewal names as the refused one. Set and read on the thread that runs the call.
      */
     private final ThreadLocal<String> sentToken = new ThreadLocal<>();
+
+    /** Where the endpoint's answers to the current call are recorded, on the same thread. */
+    private final ThreadLocal<LastAnswer> lastAnswer = new ThreadLocal<>();
 
     public GraphqlConsumedAdapter(Capability capability, GraphqlClientSpec spec,
             Map<String, Tunnel> tunnels) {
@@ -415,7 +421,8 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
                 List.of(Protocol.HTTP, Protocol.HTTPS));
         created.start();
         GraphqlClientAdapter adapter = new GraphqlClientAdapter();
-        adapter.setClient(created);
+        adapter.setClient(getRetryPolicy() == null ? created : new FilteringClient(created,
+                LastAnswer.recording(created, new LastAnswer())));
         adapter.setEndpoint(endpoint);
         if (schema != null) {
             adapter.setSchema(schema);
@@ -424,6 +431,11 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
         adapter.start();
         this.restletClient = created;
         this.client = adapter;
+    }
+
+    @Override
+    protected boolean isStopped() {
+        return client == null;
     }
 
     @Override
@@ -449,6 +461,10 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
      * credential comes after the static headers, so that it owns {@code Authorization}.
      */
     void customize(Request request) {
+        LastAnswer last = lastAnswer.get();
+        if (last != null) {
+            last.attach(request);
+        }
         staticHeaders().forEach((name, value) -> StandardRequestHeaders.set(request, name, value));
         OAuth2TokenManager tokens = getTokenManager();
         ConsumedAuthentication.apply(getContractSpec().getAuthentication(), tokens, null, request,
@@ -545,7 +561,10 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
         Map<AttributeKey<String>, String> attributes = new LinkedHashMap<>();
         attributes.put(ATTR_OPERATION_TYPE, type);
         attributes.put(ATTR_OPERATION_NAME, document.operationName());
-        return new ContractInvocation(getNamespace(), operation.view(),
+        // By the chosen document: the other one may be a mutation
+        boolean idempotent = idempotent(operation.spec(),
+                document.type() == OperationDefinition.Operation.QUERY, false);
+        return new ContractInvocation(this, idempotent, operation.view(),
                 new ClientSpanDescriptor(type + " " + operationName, endpoint), attributes,
                 () -> execute(operation, document, variables));
     }
@@ -596,15 +615,22 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
         // Restlet's GraphQL client has no per-call timeout: the call runs on a virtual thread,
         // interrupted when timeoutMs elapses. The call carries the caller's OpenTelemetry
         // context, so that customize() sends its trace context
-        Callable<ExecutionResult> call = () -> send(adapter, document, variables);
+        LastAnswer last = new LastAnswer();
+        Callable<ExecutionResult> call = () -> {
+            // The thread runs this call only
+            lastAnswer.set(last);
+            return send(adapter, document, variables);
+        };
         Future<ExecutionResult> future = CALLS.submit(Context.current().wrap(call));
         try {
             ExecutionResult result = future.get(timeout, TimeUnit.MILLISECONDS);
-            return toResult(operation, result);
+            ContractResult received = toResult(operation, result);
+            return received.isSuccessful() ? received : received.answered(last.get());
         } catch (TimeoutException e) {
             future.cancel(true);
             return ContractResult.failure(operation.view(), 504,
-                    "The GraphQL call timed out after " + timeout + " ms", e, null);
+                    "The GraphQL call timed out after " + timeout + " ms", e, null)
+                    .answered(new RetryPolicy.Answer(504, null, e));
         } catch (InterruptedException e) {
             future.cancel(true);
             Thread.currentThread().interrupt();
@@ -614,7 +640,7 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
             Throwable cause = e.getCause();
             rethrowTokenUnavailable(cause);
             if (cause instanceof GraphqlTransportException transport) {
-                return transportFailure(operation, transport);
+                return transportFailure(operation, transport).answered(last.get());
             }
             return ContractResult.failure(operation.view(), 0, "The GraphQL call failed",
                     cause != null ? cause : e, null);

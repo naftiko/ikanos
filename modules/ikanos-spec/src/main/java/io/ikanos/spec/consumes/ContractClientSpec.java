@@ -39,6 +39,7 @@ public abstract class ContractClientSpec extends ClientSpec implements TunneledC
     private final AtomicReference<String> description = new AtomicReference<>();
     private final AtomicReference<AuthenticationSpec> authentication = new AtomicReference<>();
     private final AtomicReference<TunnelConfigSpec> tunnel = new AtomicReference<>();
+    private final AtomicReference<ResiliencySpec> resiliency = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = InputParameterMapDeserializer.class)
@@ -77,6 +78,16 @@ public abstract class ContractClientSpec extends ClientSpec implements TunneledC
 
     public void setTunnel(TunnelConfigSpec tunnel) {
         this.tunnel.set(tunnel);
+    }
+
+    /** @return how calls that fail for a moment are handled, or {@code null} to send each once */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ResiliencySpec getResiliency() {
+        return resiliency.get();
+    }
+
+    public void setResiliency(ResiliencySpec resiliency) {
+        this.resiliency.set(resiliency);
     }
 
     /** @return the header parameters sent on every call */
