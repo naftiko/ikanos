@@ -79,12 +79,12 @@ class ScheduleTriggerIntegrationTest {
     private Capability capability;
     /** Whether the capability declares nothing of MCP Events but the schedule. */
     private boolean scheduleOnly;
+    private int upstreamPort;
+    private int controlPort;
     /** Whether the flow is a single {@code call}, with no steps. */
     private boolean singleCall;
     /** What the ledger answers a reconciliation with. */
     private volatile int ledgerStatus = 200;
-    private int upstreamPort;
-    private int controlPort;
 
     @AfterEach
     void stop() throws Exception {

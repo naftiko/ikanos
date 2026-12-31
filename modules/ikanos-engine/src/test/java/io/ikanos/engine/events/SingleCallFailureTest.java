@@ -241,7 +241,9 @@ class SingleCallFailureTest {
             "jobs.tool       | Call to 'billing.charge' failed (outcome: failure)",
             // A flow that calls a flow fails on the same result
             "jobs.nested     | Call to 'jobs.sync-down' failed with HTTP 502",
-            "jobs.nested-tool | Call to 'jobs.tool' failed (outcome: failure)"})
+            "jobs.nested-tool | Call to 'jobs.tool' failed (outcome: failure)",
+            // One with steps fails as its step does, whose outcome is not the flow's
+            "jobs.nested-steps | Error while handling a consumed call"})
     void eachAdapterErrorShouldFailTheFlow(String flow, String message) throws Exception {
         for (Mode mode : List.of(Mode.NONE, Mode.MEMORY)) {
             runs.clear();
@@ -524,6 +526,11 @@ class SingleCallFailureTest {
                         tool: { description: Calls a tool, call: billing.charge }
                         nested: { description: Calls a flow, call: jobs.sync-down }
                         nested-tool: { description: Calls a flow, call: jobs.tool }
+                        nested-steps: { description: Calls a flow, call: jobs.steps }
+                        steps:
+                          description: Calls a tool in a step
+                          steps:
+                            - { name: charge, type: call, what: billing.charge }
                   exposes:
                     - type: control
                       address: localhost

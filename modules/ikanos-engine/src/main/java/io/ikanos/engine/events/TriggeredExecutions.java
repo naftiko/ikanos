@@ -956,9 +956,10 @@ final class TriggeredExecutions {
     private Object execute(ExecutionId id, FlowTrigger trigger, RetryPolicy policy, int attempt)
             throws Exception {
         // An attempt run again, as when its flow wakes from an await, waited its delay already:
-        // its steps' execution exists once it started one. A flow that is a single HTTP or SQL
-        // call has no such execution (DurableScope.steps), so an attempt cut short during the
-        // call waits its delay again; it never wakes from an await, which is a step
+        // its steps' execution exists once it started one. A flow that is a single call has no
+        // such execution, unless it calls an MCP tool or a flow with steps (DurableScope.steps),
+        // so an attempt cut short during the call waits its delay again; it never wakes from an
+        // await, which is a step
         boolean started = attempt > 1
                 && runner.status(DurableScope.steps(id, attempt)).isPresent();
         if (!started && !backoff(policy, attempt)) {
@@ -1027,7 +1028,10 @@ final class TriggeredExecutions {
         try {
             result = flow.execute(new LinkedHashMap<>(inputs));
         } catch (Exception e) {
-            String outcome = flow.isSingleCall() ? StepOutcomes.reportedBy(e) : null;
+            // The exception itself, not its causes: a cause that reports an outcome is that of a
+            // step of the flow this one calls, whose failure does not quote the upstream
+            String outcome = flow.isSingleCall() && e instanceof StepOutcomes.Reported
+                    ? StepOutcomes.reportedBy(e) : null;
             if (outcome == null || e instanceof InsufficientScopeException) {
                 // Another failure, or one that says what to grant and nothing of the upstream's
                 throw e;
