@@ -428,8 +428,8 @@ rules:
     description: >
       A flow that declares `safe: true` or `idempotent: true` must only call
       targets that are too: other flows (by their effective semantics),
-      consumed MCP tools (by their local `hints`), consumed MCP resources and
-      prompts (always: reading one changes nothing), or consumed HTTP
+      consumed MCP tools (by their local `hints`), consumed MCP resources,
+      prompts and skills (always: reading one changes nothing), or consumed HTTP
       operations (by their method, per RFC 9110). Otherwise the flow would publish
       read-only or idempotent MCP hints that do not hold. Calls into an
       imported consumes namespace are not checked: the imported document is
@@ -2684,7 +2684,7 @@ rules:
     message: "{{error}}"
     description: >
       `ttlFromUpstream` reads the TTL from the caching headers of a single HTTP
-      upstream answer, or the `ttlMs` of a consumed MCP resource. It has no effect on
+      upstream answer, or the `ttlMs` of a consumed MCP resource or skill. It has no effect on
       a static resource (`location`), a resource with `steps`, or a resource that
       calls a consumed MCP tool, which gives no caching hints. Set `ttlMs` instead.
     severity: warn

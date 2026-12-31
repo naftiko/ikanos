@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import org.restlet.Context;
@@ -49,6 +50,10 @@ import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
  * <p>Every skill is validated and snapshotted once, at adapter start, into a {@link SkillManifest}:
  * the rendered {@code SKILL.md} plus the published files of its {@code location}, each with its
  * {@code sha256:} digest and size. Requests are then answered from the snapshots only.</p>
+ *
+ * <p>A skill that re-exposes a consumed MCP skill ({@code call}) is the exception: it has no
+ * snapshot, and its {@code SKILL.md} is the upstream's body, read on each read, under the skill's
+ * own frontmatter.</p>
  *
  * <p>{@code location} is a curated publication directory, not a repository root: dotfiles,
  * dot-directories and editor backups are not published, and a symbolic link fails the load.</p>
@@ -83,16 +88,38 @@ public class SkillHandler {
 
     private final Map<String, SkillManifest> manifests;
 
+    /** The skills that re-expose a consumed MCP skill ({@code call}), by name. */
+    private final Map<String, McpServerSkillSpec> reExposed;
+
+    /** Reads the {@code SKILL.md} of the consumed MCP skill a skill's {@code call} names. */
+    private final Function<McpServerSkillSpec, String> upstream;
+
     /**
-     * Validate and snapshot the declared skills.
+     * Validate and snapshot the declared skills, none of which re-exposes a consumed MCP skill.
+     *
+     * @see #SkillHandler(Map, Set, Collection, Function)
+     */
+    public SkillHandler(Map<String, McpServerSkillSpec> skills, Set<String> toolNames,
+            Collection<String> resourceUris) {
+        this(skills, toolNames, resourceUris, null);
+    }
+
+    /**
+     * Validate and snapshot the declared skills. A skill that re-exposes a consumed MCP skill
+     * ({@code call}) is validated only: its {@code SKILL.md} is read with {@code upstream} on each
+     * read.
      *
      * @param skills       the declared skills, keyed by name
      * @param toolNames    the names of the tools declared on the same MCP server
      * @param resourceUris the URIs of the resources declared on the same MCP server
+     * @param upstream     reads the {@code SKILL.md} of the consumed MCP skill a {@code call}
+     *                     names, or {@code null} when no skill has a {@code call}
      * @throws IllegalStateException when a skill is invalid or unsafe to publish
      */
     public SkillHandler(Map<String, McpServerSkillSpec> skills, Set<String> toolNames,
-            Collection<String> resourceUris) {
+            Collection<String> resourceUris, Function<McpServerSkillSpec, String> upstream) {
+        this.upstream = upstream;
+        Map<String, McpServerSkillSpec> calling = new LinkedHashMap<>();
         Map<String, SkillManifest> built = new LinkedHashMap<>();
         if (skills != null && !skills.isEmpty()) {
             for (String uri : resourceUris) {
@@ -105,10 +132,18 @@ public class SkillHandler {
                 SkillManifest manifest = snapshot(skill, toolNames);
                 if (manifest != null) {
                     built.put(manifest.name(), manifest);
+                    if (manifest.dynamic()) {
+                        calling.put(manifest.name(), skill);
+                    }
                 }
             }
         }
+        if (!calling.isEmpty() && upstream == null) {
+            throw new IllegalStateException("Skills " + calling.keySet() + " re-expose a consumed"
+                    + " MCP skill (call), which this server cannot read");
+        }
         this.manifests = Collections.unmodifiableMap(built);
+        this.reExposed = Collections.unmodifiableMap(calling);
     }
 
     /** @return {@code true} when this server serves no skill. */
@@ -147,6 +182,12 @@ public class SkillHandler {
      */
     public ResourceHandler.ResourceContent read(String uri) {
         for (SkillManifest manifest : manifests.values()) {
+            if (manifest.dynamic()) {
+                if (manifest.uri().equals(uri)) {
+                    return readReExposed(manifest);
+                }
+                continue;
+            }
             SkillFile file = manifest.file(uri);
             if (file == null) {
                 continue;
@@ -162,6 +203,21 @@ public class SkillHandler {
                     : content;
         }
         throw new ResourceNotFoundException(uri, "Unknown skill resource: " + uri);
+    }
+
+    /**
+     * The {@code SKILL.md} of a skill that re-exposes a consumed MCP skill: the upstream's body,
+     * read now, under the skill's own frontmatter, so the frontmatter is the one
+     * {@code skills/list} gives and no upstream description reaches the caller.
+     */
+    private ResourceHandler.ResourceContent readReExposed(SkillManifest manifest) {
+        String markdown = upstream.apply(reExposed.get(manifest.name()));
+        String body = SkillMarkdownRenderer.parseAuthored(markdown == null ? "" : markdown)
+                .body();
+        ResourceHandler.ResourceContent content = ResourceHandler.ResourceContent.text(
+                manifest.uri(), MARKDOWN, SkillMarkdownRenderer.render(manifest.frontmatter(),
+                        body));
+        return manifest.meta() != null ? content.withMeta(manifest.meta()) : content;
     }
 
     /**
@@ -184,6 +240,14 @@ public class SkillHandler {
             } else if (directory != null && directory.startsWith(root + "/")) {
                 prefix = directory.substring(root.length() + 1) + "/";
             } else {
+                continue;
+            }
+            if (manifest.dynamic()) {
+                // Only its SKILL.md is served, of a size known when it is read
+                if (prefix.isEmpty()) {
+                    return List.of(new DirectoryChild(manifest.uri(), SKILL_FILE, MARKDOWN,
+                            null));
+                }
                 continue;
             }
             Map<String, DirectoryChild> children = new LinkedHashMap<>();
@@ -243,6 +307,16 @@ public class SkillHandler {
                         + "', which is not declared on the same MCP server. Declared tools: "
                         + toolNames);
             }
+        }
+        if (skill.getCall() != null) {
+            if (skill.getLocation() != null || !skill.getInstructions().isEmpty()) {
+                throw new IllegalStateException("Skill '" + name + "' declares call with"
+                        + " location or instructions: a skill that re-exposes a consumed MCP"
+                        + " skill serves the upstream's SKILL.md.");
+            }
+            return new SkillManifest(name, SCHEME + name + "/" + SKILL_FILE,
+                    SkillMarkdownRenderer.frontmatter(skill),
+                    SkillMarkdownRenderer.resourceMeta(skill), List.of(), true);
         }
         if (!skill.getInstructions().isEmpty() && skill.getLocation() == null) {
             throw new IllegalStateException("Skill '" + name
@@ -304,7 +378,7 @@ public class SkillHandler {
                     readBytes(entry.getValue())));
         }
         return new SkillManifest(name, base + SKILL_FILE, frontmatter,
-                SkillMarkdownRenderer.resourceMeta(skill), files);
+                SkillMarkdownRenderer.resourceMeta(skill), files, false);
     }
 
     /**

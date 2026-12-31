@@ -48,7 +48,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       {@code tasks/cancel}, as {@link UpstreamCall} drives them;</li>
  *   <li>{@code resources/list}, {@code resources/templates/list}, {@code resources/read},
  *       {@code prompts/list} and {@code prompts/get}, as {@link UpstreamRead} and discovery use
- *       them. A read or a get is sent once: a question it answers with goes back as it is.</li>
+ *       them. A read or a get is sent once: a question it answers with goes back as it is;</li>
+ *   <li>{@code completion/complete}, for a re-exposed prompt or resource template.</li>
  * </ul>
  *
  * <p>Each request goes through the transport's call customizer, so credentials,
@@ -56,7 +57,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code resources/read} or {@code prompts/get} whose caller listens for progress asks the upstream
  * for its own ({@link UpstreamRelay}). A legacy upstream serves tools, resources and prompts only:
  * Restlet's client lists neither resources nor prompts in those revisions, runs no task and passes
- * no progress, and a method it cannot serve fails with a message that says so.</p>
+ * no progress, asks for no completion, and a method it cannot serve fails with a message that says
+ * so. The listen stream ({@link UpstreamListener}) is opened on the modern client directly.</p>
  */
 final class UpstreamMethods {
 
@@ -67,6 +69,7 @@ final class UpstreamMethods {
     static final String RESOURCES_READ = "resources/read";
     static final String PROMPTS_LIST = "prompts/list";
     static final String PROMPTS_GET = "prompts/get";
+    static final String COMPLETION_COMPLETE = "completion/complete";
 
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
@@ -126,6 +129,7 @@ final class UpstreamMethods {
             case PROMPTS_LIST -> result(client.prompts().cursor(cursor(params)).meta(trace())
                     .list().contextWrite(context).block(transport.timeout()));
             case PROMPTS_GET -> getPrompt(client, params, context);
+            case COMPLETION_COMPLETE -> complete(client, params, context);
             default -> throw notSupported(method);
         };
     }
@@ -161,6 +165,8 @@ final class UpstreamMethods {
             case RESOURCES_LIST, RESOURCE_TEMPLATES_LIST, PROMPTS_LIST ->
                 throw new McpClientException(transport.legacyRefusal(
                         "Restlet's MCP client cannot list (" + method + ")"));
+            case COMPLETION_COMPLETE -> throw new McpClientException(transport.legacyRefusal(
+                    "Restlet's MCP client cannot ask for completions (" + method + ")"));
             default -> throw notSupported(method);
         };
     }
@@ -296,6 +302,31 @@ final class UpstreamMethods {
             get = get.progress(progress);
         }
         return result(get.getOnce().contextWrite(context).block(transport.timeout()));
+    }
+
+    /**
+     * One {@code completion/complete}: {@code ref} names a prompt ({@code ref/prompt}, by name)
+     * or a resource template ({@code ref/resource}, by URI template), {@code argument} the
+     * argument and what was typed of it, and {@code context.arguments} the values of the others.
+     */
+    private JsonNode complete(McpAsyncClient client, ObjectNode params, Context context) {
+        JsonNode ref = params.path("ref");
+        McpSchema.CompleteReference reference =
+                McpSchema.PromptReference.TYPE.equals(ref.path("type").asString())
+                        ? new McpSchema.PromptReference(ref.path("name").asString())
+                        : new McpSchema.ResourceReference(ref.path("uri").asString());
+        JsonNode argument = params.path("argument");
+        McpAsyncClient.CompletionSpec completion = client.completion(reference,
+                argument.path("name").asString(), argument.path("value").asString(""))
+                .meta(trace());
+        JsonNode others = params.path("context").path("arguments");
+        if (others.isObject() && !others.isEmpty()) {
+            Map<String, String> values = new LinkedHashMap<>();
+            others.properties().forEach(entry -> values.put(entry.getKey(),
+                    entry.getValue().asString()));
+            completion = completion.context(values);
+        }
+        return result(completion.complete().contextWrite(context).block(transport.timeout()));
     }
 
     /** Where the upstream's progress goes, read on the caller's thread, or {@code null}. */

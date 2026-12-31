@@ -22,16 +22,22 @@ import java.util.Map;
  * Immutable snapshot of one skill as served over MCP (SEP-2640), taken once at adapter start.
  *
  * <p>Served bytes come from this snapshot, never from disk, so a file edited after startup cannot
- * stop matching the digest published by {@code skills/list}.</p>
+ * stop matching the digest published by {@code skills/list}. A dynamic skill, which re-exposes a
+ * consumed MCP skill, has no snapshot and publishes no digest.</p>
  *
  * @param name        the skill name, equal to the frontmatter {@code name}
  * @param uri         the {@code skill://<name>/SKILL.md} URI
  * @param frontmatter the {@code SKILL.md} frontmatter, in rendering order
  * @param meta        the {@code SKILL.md} resource {@code _meta}, or {@code null}
- * @param files       every published file, {@code SKILL.md} first, then by path
+ * @param files       every published file, {@code SKILL.md} first, then by path; empty for a
+ *                    dynamic skill
+ * @param dynamic     whether the skill re-exposes a consumed MCP skill ({@code call}): its
+ *                    {@code SKILL.md} is read from the upstream on each read, so it has no
+ *                    snapshot, and {@code skills/list} gives its {@code resources} as
+ *                    {@code dynamic}
  */
 public record SkillManifest(String name, String uri, Map<String, Object> frontmatter,
-        Map<String, Object> meta, List<SkillFile> files) {
+        Map<String, Object> meta, List<SkillFile> files, boolean dynamic) {
 
     public SkillManifest {
         frontmatter = Collections.unmodifiableMap(new LinkedHashMap<>(frontmatter));

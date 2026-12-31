@@ -29,6 +29,7 @@ import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerForwardSpec;
@@ -144,6 +145,27 @@ public final class ConsumedReferenceValidator {
                 checkPromptCall(prompt, "MCP prompt '" + prompt.getName() + "' in '"
                         + mcp.getNamespace() + "'", clientAdapters);
             }
+        }
+        if (mcp.getSkills() != null) {
+            for (McpServerSkillSpec skill : mcp.getSkills().values()) {
+                checkSkillCall(skill, "MCP skill '" + skill.getName() + "' in '"
+                        + mcp.getNamespace() + "'", clientAdapters);
+            }
+        }
+    }
+
+    /** A skill's {@code call} must name a skill a {@code consumes: type: mcp} adapter declares. */
+    private static void checkSkillCall(McpServerSkillSpec skill, String where,
+            List<ClientAdapter> clientAdapters) {
+        if (skill == null || skill.getCall() == null) {
+            return;
+        }
+        QualifiedName target = QualifiedName.parse(skill.getCall());
+        ClientAdapter adapter = target == null ? null
+                : adapterFor(target.namespace(), clientAdapters);
+        if (!(adapter instanceof McpClientAdapter mcp) || !mcp.declaresSkill(target.name())) {
+            throw new IllegalArgumentException(where + " calls '" + skill.getCall()
+                    + "', which is not a skill of a consumes type mcp adapter");
         }
     }
 

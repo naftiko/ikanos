@@ -14,6 +14,16 @@
 package io.ikanos.engine.exposes.mcp;
 
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.mcp.McpClientException;
+import io.ikanos.engine.consumes.mcp.McpReadResult;
+import io.ikanos.engine.consumes.mcp.UpstreamChange;
+import io.ikanos.engine.execution.StepOutcomes;
+import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.spec.exposes.ServerCallSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
+import io.modelcontextprotocol.modern.server.feature.McpChangeBroadcaster;
+import io.modelcontextprotocol.modern.server.feature.ServerChange;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.spec.exposes.AuthorizationSpec;
@@ -130,6 +140,10 @@ public class McpServerAdapter extends ServerAdapter {
     private final ResourceHandler resourceHandler;
     private final PromptHandler promptHandler;
     private final SkillHandler skillHandler;
+    /** What the adapter re-exposes of the consumed MCP servers, and relays of them. */
+    private final ReExposedItems reExposedItems;
+    /** Reads the consumed MCP skills re-exposed skills call; made on first use. */
+    private final AtomicReference<OperationStepExecutor> skillReads = new AtomicReference<>();
     private final McpTaskService taskService;
     private final McpRequestState requestState;
     private final McpFileDownloads fileDownloads;
@@ -155,6 +169,7 @@ public class McpServerAdapter extends ServerAdapter {
     public McpServerAdapter(Capability capability, McpServerSpec serverSpec) {
         super(capability, serverSpec);
         inheritConsumedPromptArguments(capability, serverSpec);
+        this.reExposedItems = new ReExposedItems(capability, serverSpec);
         this.requestState = McpRequestState.withKey(capability.getSealingKey(),
                 capability.getSpecDigest());
         AccessControl.checkAtStartup(serverSpec, serverSpec.isStdio(),
@@ -219,10 +234,11 @@ public class McpServerAdapter extends ServerAdapter {
                 this::readEmbeddedResource);
         requireEmbeddedResourcesThatDoNotAsk(serverSpec);
 
-        // Skills (SEP-2640): validated and snapshotted once, here, so a bad skill fails startup
+        // Skills (SEP-2640): validated and snapshotted once, here, so a bad skill fails startup;
+        // one that re-exposes a consumed MCP skill reads it from the upstream on each read
         this.skillHandler = new SkillHandler(serverSpec.getSkills(), serverSpec.getTools().keySet(),
                 serverSpec.getResources().values().stream()
-                        .map(McpServerResourceSpec::getUri).toList());
+                        .map(McpServerResourceSpec::getUri).toList(), this::readConsumedSkill);
 
         // Tasks (SEP-2663) need somewhere to keep executions: only in a durable mode.
         Durability durability = capability.getDurability();
@@ -939,6 +955,154 @@ public class McpServerAdapter extends ServerAdapter {
 
     public SkillHandler getSkillHandler() {
         return skillHandler;
+    }
+
+    /**
+     * The {@code SKILL.md} of the consumed MCP skill that {@code skill}'s {@code call} names, as
+     * the upstream serves it, fetched as a step's {@code call} fetches it, with the caller's
+     * validated claims for the credential templates.
+     *
+     * @throws ResourceNotFoundException when the upstream has no such skill
+     */
+    String readConsumedSkill(McpServerSkillSpec skill) {
+        OperationStepExecutor reads = skillReads.updateAndGet(made -> made != null ? made
+                : new OperationStepExecutor(getCapability(), getMcpServerSpec().getNamespace()));
+        String uri = SkillHandler.SCHEME + skill.getName() + "/" + SkillHandler.SKILL_FILE;
+        Map<String, Object> parameters = new HashMap<>();
+        CallerClaims.putInto(parameters, CallerClaims.current());
+        ConsumedResult found;
+        try {
+            found = reads.execute(new ServerCallSpec(skill.getCall()), null,
+                    parameters, "Skill '" + skill.getName() + "'");
+        } catch (McpClientException e) {
+            if (StepOutcomes.NOT_FOUND.equals(e.stepOutcome())) {
+                throw new ResourceNotFoundException(uri, e.getMessage());
+            }
+            throw e;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+        if (!(found instanceof McpReadResult read)
+                || !read.isSkill()) {
+            throw new IllegalArgumentException("Skill '" + skill.getName() + "' calls "
+                    + skill.getCall() + ", which is not a consumed MCP skill");
+        }
+        return read.markdown();
+    }
+
+    /**
+     * The variable of the URI template of the consumed MCP resource that {@code template} reads,
+     * which its own variable {@code variable} fills, or {@code null} when it reads none, or none
+     * of a URI template, or that variable fills none.
+     */
+    public String consumedTemplateVariable(McpServerResourceSpec template, String variable) {
+        io.ikanos.spec.consumes.mcp.McpClientResourceSpec read =
+                reExposedItems.consumedResource(template);
+        return read == null || !read.isTemplate() || !template.isTemplate() ? null
+                : ReExposedItems.consumedVariable(template, read, variable);
+    }
+
+    /**
+     * The {@code context.arguments} of the forwarded completion of the variable {@code target}
+     * of the consumed URI template {@code template} reads: every other variable of it, by its
+     * upstream name, valued as a read of {@code template} would value it. A variable its own URI
+     * fills has the value {@code given} holds for it, when it holds one; a variable its
+     * {@code with} fills, from the caller's claims, a constant or another variable, has the
+     * value that {@code with} renders, the caller unable to give another, so the upstream is
+     * asked within the same scope as a read.
+     *
+     * @param given the values the client gave, by the names of {@code template}'s own variables
+     * @return the context, or {@code null} when a variable that {@code with} fills renders to
+     *         nothing: the completion is then not asked for
+     */
+    public Map<String, String> consumedTemplateContext(McpServerResourceSpec template,
+            String target, Map<String, String> given) {
+        io.ikanos.spec.consumes.mcp.McpClientResourceSpec read =
+                reExposedItems.consumedResource(template);
+        if (read == null || !read.isTemplate() || !template.isTemplate()) {
+            return new HashMap<>();
+        }
+        return ReExposedItems.consumedContext(template, read, target, given,
+                CallerClaims.current(), getMcpServerSpec().getNamespace());
+    }
+
+    /**
+     * The arguments the consumed MCP prompt {@code prompt} calls declares, or {@code null} when
+     * it calls none.
+     */
+    public Set<String> consumedPromptArguments(McpServerPromptSpec prompt) {
+        io.ikanos.spec.consumes.mcp.McpClientPromptSpec consumed =
+                reExposedItems.consumedPrompt(prompt);
+        return consumed == null ? null : Set.copyOf(consumed.getArguments().keySet());
+    }
+
+    /** @return what this adapter re-exposes of the consumed MCP servers */
+    ReExposedItems getReExposedItems() {
+        return reExposedItems;
+    }
+
+    /**
+     * @return whether this adapter serves {@code completion/complete}: a prompt argument or a
+     *         resource template declares completions, or a prompt or resource template that
+     *         re-exposes a consumed one asks the upstream for them
+     */
+    public boolean servesCompletions() {
+        return io.ikanos.engine.exposes.mcp.handler.CompletionCompleteHandler
+                .servesCompletions(getMcpServerSpec()) || reExposedItems.forwardsCompletions();
+    }
+
+    /** @return whether the subscribers of a resource get the updates of a consumed one */
+    public boolean relaysResourceUpdates() {
+        return !reExposedItems.relayedUris().isEmpty();
+    }
+
+    /**
+     * @param feature {@code tools}, {@code resources} or {@code prompts}
+     * @return whether this adapter relays the list changes of a consumed MCP server for that list
+     */
+    public boolean relaysListChanges(String feature) {
+        return switch (feature) {
+            case "tools" -> reExposedItems.relaysTools(null);
+            case "resources" -> reExposedItems.relaysResources(null);
+            case "prompts" -> reExposedItems.relaysPrompts(null);
+            default -> false;
+        };
+    }
+
+    /**
+     * Relays a change of a consumed MCP server to the clients of this adapter, on their
+     * {@code subscriptions/listen} streams: an update of a subscribed consumed resource to the
+     * subscribers of the resources that read it, a list change to the streams that listen for the
+     * changes of that list when this adapter re-exposes an item of it. Never blocks.
+     */
+    public void relayUpstreamChange(UpstreamChange change) {
+        org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
+        if (server == null || change == null) {
+            return;
+        }
+        McpChangeBroadcaster changes = server.getChanges();
+        String namespace = change.namespace();
+        switch (change.kind()) {
+            case RESOURCE_UPDATED -> reExposedItems.updatedUris(change).forEach(uri ->
+                    changes.broadcast(new ServerChange.ResourceUpdated(uri)));
+            case TOOLS_LIST_CHANGED -> {
+                if (reExposedItems.relaysTools(namespace)) {
+                    changes.broadcast(new ServerChange.ToolsListChanged());
+                }
+            }
+            case RESOURCES_LIST_CHANGED -> {
+                if (reExposedItems.relaysResources(namespace)) {
+                    changes.broadcast(new ServerChange.ResourcesListChanged());
+                }
+            }
+            case PROMPTS_LIST_CHANGED -> {
+                if (reExposedItems.relaysPrompts(namespace)) {
+                    changes.broadcast(new ServerChange.PromptsListChanged());
+                }
+            }
+        }
     }
 
     public List<McpSchema.Tool> getTools() {

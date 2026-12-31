@@ -30,7 +30,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * <p>The frontmatter fields follow the Agent Skills format. {@code tools} names tools declared on
  * the same MCP server that the skill depends on (validated at load, never rendered into
  * {@code SKILL.md}); it may be empty for a guidance-only skill. {@code instructions} maps a name
- * to a file relative to {@code location}.</p>
+ * to a file relative to {@code location}. {@code call} re-exposes a skill of a consumed MCP
+ * server instead of a {@code location}.</p>
  */
 public class McpServerSkillSpec {
 
@@ -44,6 +45,7 @@ public class McpServerSkillSpec {
     private final AtomicReference<Boolean> userInvocable = new AtomicReference<>();
     private final AtomicReference<Boolean> disableModelInvocation = new AtomicReference<>();
     private final AtomicReference<String> location = new AtomicReference<>();
+    private final AtomicReference<String> call = new AtomicReference<>();
 
     private final CopyOnWriteArrayList<String> tools = new CopyOnWriteArrayList<>();
 
@@ -106,6 +108,15 @@ public class McpServerSkillSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getLocation() { return location.get(); }
     public void setLocation(String location) { this.location.set(location); }
+
+    /**
+     * The consumed MCP skill this skill re-exposes ({@code call:}, {@code namespace.name}), or
+     * {@code null}. Its {@code SKILL.md} is then the upstream's body under this skill's own
+     * frontmatter, read from the upstream on each read.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getCall() { return call.get(); }
+    public void setCall(String call) { this.call.set(call); }
 
     /** Names of tools on the same MCP server this skill depends on. Empty when none. */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)

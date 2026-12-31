@@ -91,7 +91,7 @@ public class PromptSteps {
         CallerClaims.putInto(parameters, CallerClaims.current());
         ConsumedResult found = stepExecutor.execute(new ServerCallSpec(spec.getCall()), null,
                 parameters, "Prompt '" + spec.getName() + "'");
-        if (!(found instanceof McpReadResult read) || read.isResource()) {
+        if (!(found instanceof McpReadResult read) || !read.isPrompt()) {
             throw new IllegalArgumentException("Prompt '" + spec.getName() + "' calls "
                     + spec.getCall() + ", which is not a consumed MCP prompt");
         }
