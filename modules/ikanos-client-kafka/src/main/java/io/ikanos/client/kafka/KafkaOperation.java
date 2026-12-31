@@ -14,14 +14,17 @@
 package io.ikanos.client.kafka;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import com.samskivert.mustache.Mustache;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
@@ -42,9 +45,9 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>The key, the headers and the value are templates of the declared inputs, the bindings and the
  * caller's claims only: any other name is refused at load, so a misspelled input cannot publish
- * an empty field (a name inside a section is optional, and not checked), and so is a whole bind
- * namespace, which would publish every value it holds. The topic is resolved from the bindings
- * once: a caller never chooses it.</p>
+ * an empty field (a name inside a section is optional, and not checked). So is what would publish
+ * every value it holds: a whole bind namespace, a section opened on one, or {@code {{.}}} where
+ * it is the whole scope. The topic is resolved from the bindings once: a caller never chooses it.</p>
  */
 final class KafkaOperation {
 
@@ -154,10 +157,90 @@ final class KafkaOperation {
         if (!unknown.isEmpty()) {
             throw undeclared(field, unknown);
         }
-        List<String> namespaces = Templates.namespaceVariables(template, bound);
+        if (rendersEverything(template)) {
+            throw new IllegalArgumentException(where + " " + field + " uses {{.}}, which holds"
+                    + " every input and binding: name one of them");
+        }
+        List<String> namespaces = new ArrayList<>(Templates.namespaceVariables(template, bound));
+        namespaces.addAll(namespaceSections(template, bound));
         if (!namespaces.isEmpty()) {
             throw new IllegalArgumentException(where + " " + field + " "
                     + Templates.describeNamespaceVariables(namespaces));
+        }
+    }
+
+    /**
+     * Whether {@code {{.}}} is used where it is every value of the call: outside a section, or in
+     * one that keeps the outer scope, an inverted section or one on a boolean input.
+     */
+    private boolean rendersEverything(String template) {
+        boolean[] found = new boolean[1];
+        visit(template, new TagVisitor() {
+            @Override
+            public void visitVariable(String name) {
+                found[0] |= ".".equals(name.trim());
+            }
+
+            @Override
+            public boolean visitSection(String name) {
+                return spec.getInputParameters().stream().anyMatch(input ->
+                        name.trim().equals(input.getName())
+                                && "boolean".equalsIgnoreCase(input.getType()));
+            }
+        });
+        return found[0];
+    }
+
+    /**
+     * The sections, nested ones included, opened on a whole bind namespace: inside one,
+     * {@code {{.}}} renders every value the namespace holds.
+     */
+    private static Set<String> namespaceSections(String template, Map<String, Object> bound) {
+        Set<String> found = new LinkedHashSet<>();
+        visit(template, new TagVisitor() {
+            @Override
+            public boolean visitSection(String name) {
+                if (Templates.lookupVariable(name, bound) instanceof Map) {
+                    found.add(name);
+                }
+                return true;
+            }
+        });
+        return found;
+    }
+
+    private static void visit(String template, Mustache.Visitor visitor) {
+        if (template != null && template.contains("{{")) {
+            Templates.compileTemplate(template).visit(visitor);
+        }
+    }
+
+    /** Visits the tags of a template, nested ones included, and does nothing. */
+    private static class TagVisitor implements Mustache.Visitor {
+
+        @Override
+        public void visitText(String text) {
+            // literal text holds no tag
+        }
+
+        @Override
+        public void visitVariable(String name) {
+            // nothing by default
+        }
+
+        @Override
+        public boolean visitInclude(String name) {
+            return false;
+        }
+
+        @Override
+        public boolean visitSection(String name) {
+            return true;
+        }
+
+        @Override
+        public boolean visitInvertedSection(String name) {
+            return true;
         }
     }
 

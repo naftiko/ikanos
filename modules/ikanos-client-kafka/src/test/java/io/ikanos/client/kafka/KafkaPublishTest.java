@@ -305,6 +305,37 @@ class KafkaPublishTest {
     }
 
     @Test
+    void theAdapterShouldRefuseATemplateThatRendersEveryValue() {
+        for (String fields : List.of("key: '{{.}}'\nvalue: {}\n",
+                "headers: { a: '{{ . }}' }\nvalue: {}\n", "value: { a: '{{.}}' }\n",
+                "value: '{{.}}'\nvalueFormat: string\n",
+                "value: { a: '{{^order}}{{.}}{{/order}}' }\n",
+                "value: { a: '{{#is-paid}}{{.}}{{/is-paid}}' }\n")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> withObject(fields), fields);
+            assertTrue(error.getMessage().contains("{{.}}"), error.getMessage());
+        }
+    }
+
+    @Test
+    void theAdapterShouldRefuseASectionOpenedOnABindNamespace() {
+        for (String template : List.of("{{#secrets}}{{.}}{{/secrets}}",
+                "{{#order}}{{#secrets}}{{.}}{{/secrets}}{{/order}}")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> withObject("value: { a: '" + template + "' }\n"), template);
+            assertTrue(error.getMessage().contains("whole bind namespace"), error.getMessage());
+        }
+    }
+
+    @Test
+    void aSectionOfAnInputShouldRenderItsItems() throws Exception {
+        withObject("value: { a: '{{#order.refs}}{{.}};{{/order.refs}}' }\n")
+                .prepare("publish", Map.of("order", Map.of("refs", List.of("r1", "r2"))))
+                .invoke();
+        assertEquals("{\"a\":\"r1;r2;\"}", text(published().value()));
+    }
+
+    @Test
     void aConditionShouldNameOneInputOrBinding() throws Exception {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> withObject("value: { a: { $onlyIf: is_paid, b: 1 } }\n"));
