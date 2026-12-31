@@ -172,7 +172,9 @@ class McpResponseCacheIntegrationTest {
         try {
             dispatch(stored, "counted");
             long deadline = System.nanoTime() + 5_000_000_000L;
-            while (!storeHolds(durable)) {
+            // The store has the answer a moment before the adapter's own reads stop finding the first
+            // call's miss, which they keep in process: wait for both
+            while (!storeHolds(durable) || !cacheAnswers(stored)) {
                 assertThat(System.nanoTime()).isLessThan(deadline);
                 Thread.sleep(10);
             }
@@ -217,16 +219,24 @@ class McpResponseCacheIntegrationTest {
     private static boolean storeHolds(Capability capability) {
         McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().stream()
                 .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
+        return keysOfCounted(mcp).stream().anyMatch(key -> capability.getDurability().clients()
+                .get("exposes/cached", key).isPresent());
+    }
+
+    /** Whether the response cache of {@code mcp} answers a call of {@code counted}, as a call reads it. */
+    private static boolean cacheAnswers(McpServerAdapter mcp) {
+        return keysOfCounted(mcp).stream()
+                .anyMatch(key -> mcp.getResponseCache().get(key).isPresent());
+    }
+
+    /** The keys a call of {@code counted} may be kept under in the adapter {@code cached}. */
+    private static java.util.List<String> keysOfCounted(McpServerAdapter mcp) {
         // The dispatcher names the caller as the adapter's anonymous owner, or none at all
-        for (String principal : java.util.List.of(McpCallContext.ANONYMOUS,
-                AgentIdentityResolver.anonymousOwner("cached"))) {
-            String key = McpCallContext.as(principal, () -> mcp.getResponseCache()
-                    .keyFor("tools/call", "counted", JSON.createObjectNode()));
-            if (capability.getDurability().clients().get("exposes/cached", key).isPresent()) {
-                return true;
-            }
-        }
-        return false;
+        return java.util.stream.Stream.of(McpCallContext.ANONYMOUS,
+                AgentIdentityResolver.anonymousOwner("cached"))
+                .map(principal -> McpCallContext.as(principal, () -> mcp.getResponseCache()
+                        .keyFor("tools/call", "counted", JSON.createObjectNode())))
+                .toList();
     }
 
     private static JsonNode dispatch(McpServerAdapter target, String tool) {
