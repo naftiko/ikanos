@@ -30,6 +30,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 public class OAuth2AuthenticationSpec extends AuthenticationSpec {
 
     private final AtomicReference<String> authorizationServerUri = new AtomicReference<>();
+    private final AtomicReference<String> issuer = new AtomicReference<>();
     private final AtomicReference<String> resource = new AtomicReference<>();
     private final AtomicReference<List<String>> scopes = new AtomicReference<>();
     private final AtomicReference<String> audience = new AtomicReference<>();
@@ -47,6 +48,29 @@ public class OAuth2AuthenticationSpec extends AuthenticationSpec {
 
     public void setAuthorizationServerUri(String authorizationServerUri) {
         this.authorizationServerUri.set(authorizationServerUri);
+    }
+
+    /**
+     * @return the issuer of the tokens as declared, or {@code null} when it is the authorization
+     *         server's address; see {@link #expectedIssuer()}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getIssuer() {
+        return issuer.get();
+    }
+
+    public void setIssuer(String issuer) {
+        this.issuer.set(issuer);
+    }
+
+    /**
+     * The issuer a token's {@code iss} claim must equal: the declared {@code issuer}, otherwise
+     * {@code authorizationServerUri}. The two differ at an authorization server whose tokens name
+     * another issuer than the address clients sign in at, such as Microsoft Entra ID (#1618).
+     */
+    public String expectedIssuer() {
+        String declared = issuer.get();
+        return declared != null ? declared : authorizationServerUri.get();
     }
 
     public String getResource() {

@@ -19,8 +19,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.restlet.Request;
@@ -36,6 +40,7 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.sun.net.httpserver.HttpServer;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 
@@ -593,6 +598,63 @@ class OAuth2AuthenticationRestletTest {
         assertTrue(rawValue.contains("introspection is not yet supported"));
     }
 
+    @Test
+    void handleShouldCheckTheDeclaredIssuerInsteadOfTheAuthorizationServerUri() throws Exception {
+        OAuth2AuthenticationSpec spec = minimalSpec();
+        spec.setIssuer("https://auth.example.com/v2.0");
+
+        assertTrue(accepts(spec, "https://auth.example.com/v2.0"));
+        assertTrue(accepts(spec, "https://auth.example.com/v2.0/"),
+                "Only a trailing slash should be ignored");
+        assertFalse(accepts(spec, "https://auth.example.com"),
+                "The published address should no longer be accepted as the issuer");
+        assertFalse(accepts(spec, "https://auth.example.com/other-tenant/v2.0"));
+        assertFalse(accepts(spec, null));
+    }
+
+    @Test
+    void handleShouldFindTheKeysAtTheAuthorizationServerUriWhenTheIssuerDiffers()
+            throws Exception {
+        HttpServer server = HttpServer.create(
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        String base = "http://localhost:" + server.getAddress().getPort();
+        List<String> requested = new CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            requested.add(path);
+            String body = switch (path) {
+                case "/oauth21/.well-known/openid-configuration" ->
+                    "{\"issuer\":\"" + base + "/oauth21\",\"jwks_uri\":\"" + base + "/keys\"}";
+                case "/keys" -> jwkSet.toString();
+                default -> null;
+            };
+            byte[] bytes = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(body == null ? 404 : 200,
+                    bytes.length == 0 ? -1 : bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        OAuth2AuthenticationSpec spec = minimalSpec();
+        spec.setAuthorizationServerUri(base + "/oauth21");
+        spec.setIssuer(base + "/v2.0");
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(spec, tracker);
+        try {
+            Request request = bearerRequest(tokenOf(base + "/v2.0"));
+            restlet.handle(request, new Response(request));
+        } finally {
+            restlet.stop();
+            server.stop(0);
+        }
+
+        assertTrue(tracker.wasCalled(), "The token should verify with the published server's keys");
+        assertTrue(requested.contains("/keys"));
+        assertTrue(requested.stream().noneMatch(path -> path.startsWith("/v2.0")),
+                "The issuer is only compared, never requested: " + requested);
+    }
+
     // ─── Helpers ────────────────────────────────────────────────────────────────
 
     private static OAuth2AuthenticationSpec minimalSpec() {
@@ -609,6 +671,21 @@ class OAuth2AuthenticationRestletTest {
     private OAuth2AuthenticationRestlet buildRestlet(OAuth2AuthenticationSpec spec,
             Restlet next) {
         return new OAuth2AuthenticationRestlet(spec, next, jwkSet);
+    }
+
+    private boolean accepts(OAuth2AuthenticationSpec spec, String issuer) throws Exception {
+        TrackingRestlet tracker = new TrackingRestlet();
+        Request request = bearerRequest(tokenOf(issuer));
+        buildRestlet(spec, tracker).handle(request, new Response(request));
+        return tracker.wasCalled();
+    }
+
+    private static String tokenOf(String issuer) throws Exception {
+        return signedJwt(new JWTClaimsSet.Builder()
+                .issuer(issuer)
+                .audience("https://mcp.example.com/mcp")
+                .expirationTime(futureDate())
+                .build());
     }
 
     private static String signedJwt(JWTClaimsSet claims) throws Exception {

@@ -888,7 +888,7 @@ public class OasExportBuilder {
                 if (tokenUrl != null && !tokenUrl.isBlank()) {
                     warnings.add("No tokenEndpoint set — falling back to authorizationServerUri "
                             + "as tokenUrl. This may be semantically incorrect; "
-                            + "authorizationServerUri is the issuer URI, not the token endpoint.");
+                            + "authorizationServerUri is not the token endpoint.");
                 }
             }
             if (tokenUrl == null || tokenUrl.isBlank()) {

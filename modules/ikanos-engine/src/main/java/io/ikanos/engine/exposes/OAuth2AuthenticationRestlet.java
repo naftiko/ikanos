@@ -241,7 +241,7 @@ public class OAuth2AuthenticationRestlet extends Restlet {
             return "Token not yet valid";
         }
 
-        String expectedIssuer = spec.getAuthorizationServerUri();
+        String expectedIssuer = spec.expectedIssuer();
         if (expectedIssuer != null) {
             String iss = claims.getIssuer();
             if (iss == null || !stripTrailingSlash(expectedIssuer).equals(stripTrailingSlash(iss))) {

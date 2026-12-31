@@ -885,6 +885,20 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void oauth2IssuerRuleShouldWarnOnAnHttpIssuer() {
+        LintResult result = lintFixture("rules/polychro-oauth2-issuer-violations.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertEquals(1, countFindings(result, "ikanos-oauth2-issuer-https"), result.output());
+    }
+
+    @Test
+    public void oauth2IssuerRuleShouldNotFireOnAnHttpsIssuerOrWithoutOne() {
+        LintResult result = lintFixture("rules/polychro-oauth2-issuer-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertEquals(0, countFindings(result, "ikanos-oauth2-issuer-https"), result.output());
+    }
+
+    @Test
     public void machineClientsRuleShouldWarnOnARestAdapterAndOnStdio() {
         LintResult result = lintFixture("rules/polychro-oauth2-machine-clients-violations.yaml");
         assertTrue(result.output().lines().anyMatch(line ->
