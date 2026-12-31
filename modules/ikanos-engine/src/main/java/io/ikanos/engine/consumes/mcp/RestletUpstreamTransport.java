@@ -613,7 +613,7 @@ public final class RestletUpstreamTransport {
             adapter.setRequestCustomizer(this::customizeLegacy);
         }
         // Whoever starts the client, while it starts: its caller's token is kept no longer
-        AtomicReference<LiveCaller> starter = new AtomicReference<>(LiveCaller.current());
+        AtomicReference<LiveCaller> starter = new AtomicReference<>(exchangedCaller());
         adapter.setCallCustomizer((request, context) -> {
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
             if (state == null) {
@@ -642,6 +642,21 @@ public final class RestletUpstreamTransport {
             starter.set(null);
         }
         return adapter;
+    }
+
+    /** The state of a call this thread makes. */
+    CallState stateOf(Map<String, Object> templates, boolean withCredential) {
+        return new CallState(templates, withCredential, exchangedCaller(),
+                io.opentelemetry.context.Context.current());
+    }
+
+    /**
+     * The caller of this thread when its token is exchanged for the upstream's
+     * ({@code propagation: exchange}, never on a legacy upstream), or {@code null}: no other
+     * upstream reads it.
+     */
+    private LiveCaller exchangedCaller() {
+        return tokens != null && tokens.exchangesCallerToken() ? LiveCaller.current() : null;
     }
 
     /** What a request of a call gets: its credential, its {@code _meta} and its trace context. */
@@ -986,8 +1001,7 @@ public final class RestletUpstreamTransport {
      */
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
-        CallState state = new CallState(templates, withCredential, LiveCaller.current(),
-                io.opentelemetry.context.Context.current());
+        CallState state = stateOf(templates, withCredential);
         try {
             return methods.call(method, params, state);
         } catch (RuntimeException e) {
