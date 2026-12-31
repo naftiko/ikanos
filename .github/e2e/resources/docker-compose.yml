@@ -35,8 +35,8 @@ services:
     networks:
       - e2e
 
-  # 26.2 is the first version with supported token exchange (RFC 8693), which the
-  # sub-agent-delegation feature needs.
+  # The sub-agent-delegation feature needs supported token exchange (RFC 8693, from 26.2), and
+  # exchanged tokens that never outlive the subject token (CVE-2026-96460, fixed in 26.8.2).
   keycloak:
     image: quay.io/keycloak/keycloak:26.8
     container_name: e2e-keycloak

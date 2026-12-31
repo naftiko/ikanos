@@ -10,16 +10,17 @@
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 # or implied. See the License for the specific language governing permissions and limitations under
 # the License.
-# run.sh — E2E tests for the exposed-oauth2 feature
 # prepare.sh — Keycloak setup of the sub-agent-delegation feature (#1610)
 #
-# Two scopes and two clients, as in the Shipyard guide on delegating to a sub-agent:
+# Two scopes and three clients, after the Shipyard guide on delegating to a sub-agent:
 #
 #   fleet-agent      the parent agent. It may ask for fleet:read and voyages:write. Its tokens name
 #                    fleet-delegator in aud, without which Keycloak refuses to exchange them.
+#   fleet-agent-brief  the same, with tokens that live 30 seconds, less than an exchanged one.
 #   fleet-delegator  exchanges the parent's token (RFC 8693). It knows fleet:read only, so no request
 #                    can take voyages:write through it, and its tokens live 60 seconds.
-#                    fullScopeAllowed is off, so the user's roles stay out of them.
+#                    fullScopeAllowed is off, so the subject's roles stay out of them. The roles
+#                    scope is there on purpose: without it, that setting would not be tested.
 #
 # Env: KC_CLIENT_SECRET.
 
@@ -45,23 +46,29 @@ for SCOPE in fleet:read voyages:write; do
     attributes: { "include.in.token.scope": "true" } }')"
 done
 
-create clients "$(jq -n --arg secret "$KC_CLIENT_SECRET" '{
-  clientId: "fleet-agent", enabled: true, publicClient: false, secret: $secret,
-  serviceAccountsEnabled: true, standardFlowEnabled: false, directAccessGrantsEnabled: false,
-  defaultClientScopes: ["basic"], optionalClientScopes: ["fleet:read", "voyages:write"],
-  protocolMappers: [
-    { name: "ikanos-audience", protocol: "openid-connect",
-      protocolMapper: "oidc-audience-mapper",
-      config: { "included.custom.audience": "http://ikanos-e2e", "access.token.claim": "true" } },
-    { name: "delegator-audience", protocol: "openid-connect",
-      protocolMapper: "oidc-audience-mapper",
-      config: { "included.client.audience": "fleet-delegator", "access.token.claim": "true" } } ] }')"
+# create_parent CLIENT_ID LIFESPAN — a parent agent's client, whose tokens live LIFESPAN seconds
+create_parent() {
+  create clients "$(jq -n --arg id "$1" --arg lifespan "$2" --arg secret "$KC_CLIENT_SECRET" '{
+    clientId: $id, enabled: true, publicClient: false, secret: $secret,
+    serviceAccountsEnabled: true, standardFlowEnabled: false, directAccessGrantsEnabled: false,
+    attributes: { "access.token.lifespan": $lifespan },
+    defaultClientScopes: ["basic", "roles"], optionalClientScopes: ["fleet:read", "voyages:write"],
+    protocolMappers: [
+      { name: "ikanos-audience", protocol: "openid-connect",
+        protocolMapper: "oidc-audience-mapper",
+        config: { "included.custom.audience": "http://ikanos-e2e", "access.token.claim": "true" } },
+      { name: "delegator-audience", protocol: "openid-connect",
+        protocolMapper: "oidc-audience-mapper",
+        config: { "included.client.audience": "fleet-delegator", "access.token.claim": "true" } } ] }')"
+}
+create_parent fleet-agent 300
+create_parent fleet-agent-brief 30
 
 create clients "$(jq -n --arg secret "$KC_CLIENT_SECRET" '{
   clientId: "fleet-delegator", enabled: true, publicClient: false, secret: $secret,
   serviceAccountsEnabled: false, standardFlowEnabled: false, directAccessGrantsEnabled: false,
   fullScopeAllowed: false,
-  defaultClientScopes: ["basic"], optionalClientScopes: ["fleet:read"],
+  defaultClientScopes: ["basic", "roles"], optionalClientScopes: ["fleet:read"],
   attributes: { "standard.token.exchange.enabled": "true", "access.token.lifespan": "60" },
   protocolMappers: [
     { name: "ikanos-audience", protocol: "openid-connect",

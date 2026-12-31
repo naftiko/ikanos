@@ -10,7 +10,6 @@
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 # or implied. See the License for the specific language governing permissions and limitations under
 # the License.
-# run.sh — E2E tests for the exposed-oauth2 feature
 # run.sh — E2E tests for the sub-agent-delegation feature (#1610)
 #
 # Called by the workflow with these env vars already set:
@@ -35,9 +34,10 @@ echo "================================================================"
 echo "Feature: sub-agent-delegation (one scope per tool on :$PORT, tokens from RFC 8693 exchanges)"
 echo "================================================================"
 
-# parent_token SCOPE — the parent agent's own access token, with the space-separated scopes given
+# parent_token SCOPE [CLIENT_ID] — the parent agent's own access token, with the space-separated
+# scopes given
 parent_token() {
-  curl -s -u "fleet-agent:${KC_CLIENT_SECRET}" \
+  curl -s -u "${2:-fleet-agent}:${KC_CLIENT_SECRET}" \
     -d "grant_type=client_credentials" --data-urlencode "scope=$1" \
     "$TOKEN_ENDPOINT" | jq -r '.access_token'
 }
@@ -90,8 +90,21 @@ PARENT_CLAIMS=$(claims "$PARENT_TOKEN")
 
 check "delegation-exchanged-token-is-narrower" "$(claims "$SUB_TOKEN")" \
   '.scope == "fleet:read" and .aud == "http://ikanos-e2e" and .sub == $parent.sub
-   and .azp == "fleet-delegator" and (.exp - .iat) <= 60 and .exp <= $parent.exp' \
+   and .azp == "fleet-delegator" and (.exp - .iat) == 60' \
   --argjson parent "$PARENT_CLAIMS"
+
+# The parent's token names its subject's roles. The exchanged one must not: a tool may require one.
+check "delegation-parent-token-has-roles" "$PARENT_CLAIMS" 'has("realm_access")'
+check "delegation-exchanged-token-has-no-role" "$(claims "$SUB_TOKEN")" \
+  '.scope == "fleet:read" and (has("realm_access") or has("resource_access") | not)'
+
+# An exchanged token ends with the parent's when that comes first (CVE-2026-96460 before 26.8.2):
+# this parent token has 30 seconds left, the delegator's tokens would live 60.
+BRIEF_TOKEN=$(parent_token "fleet:read" fleet-agent-brief)
+BRIEF_CLAIMS=$(claims "$BRIEF_TOKEN")
+BRIEF_SUB_TOKEN=$(exchange "$BRIEF_TOKEN" "fleet:read" | jq -r '.access_token // empty')
+check "delegation-exchanged-token-ends-with-parent" "$(claims "$BRIEF_SUB_TOKEN")" \
+  '.azp == "fleet-delegator" and .exp == $parent.exp' --argjson parent "$BRIEF_CLAIMS"
 
 # The exchanging client does not know voyages:write, so Keycloak itself refuses to delegate it.
 check "delegation-write-scope-not-delegable" "$(exchange "$PARENT_TOKEN" "voyages:write")" \
@@ -108,8 +121,8 @@ assert_ready mcp "$PORT" "$PARENT_TOKEN"
 
 run_mcp_test "delegation-parent-lists-ships" "list-ships" "$PORT" "{}" "$PARENT_TOKEN" \
   'type == "array"' 'length > 0'
-run_auth_test "delegation-parent-creates-voyage-200" "create-voyage" "$PORT" "$VOYAGE" \
-  "$PARENT_TOKEN" 200
+run_mcp_test "delegation-parent-creates-voyage" "create-voyage" "$PORT" "$VOYAGE" \
+  "$PARENT_TOKEN" 'has("voyageId")' '.shipImo == "IMO-9321483"'
 
 # Readiness can take most of the first sub-agent token's 60 seconds, so exchange another one.
 SUB_TOKEN=$(exchange "$PARENT_TOKEN" "fleet:read" | jq -r '.access_token // empty')
