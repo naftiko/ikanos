@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +29,9 @@ import org.restlet.Request;
 import org.restlet.data.Method;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.DecimalNode;
+import tools.jackson.databind.node.DoubleNode;
+import tools.jackson.databind.node.FloatNode;
 import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.spec.OutputParameterSpec;
@@ -1341,6 +1345,25 @@ public class ResolverTest {
                 MAPPER);
 
         assertTrue(coerced.isNull());
+    }
+
+    @Test
+    public void coerceToDeclaredTypeShouldNullANumberThatIsNotFinite() throws Exception {
+        OutputParameterSpec number = new OutputParameterSpec("n", "number", null, null);
+
+        for (JsonNode value : List.of(MAPPER.readTree("1e400"), MAPPER.readTree("\"-1e400\""),
+                DoubleNode.valueOf(Double.NaN), FloatNode.valueOf(Float.POSITIVE_INFINITY))) {
+            assertTrue(Resolver.coerceToDeclaredType(number, value, MAPPER).isNull(),
+                    "JSON has no number for " + value);
+        }
+    }
+
+    @Test
+    public void coerceToDeclaredTypeShouldKeepADecimalTooLargeForADouble() {
+        JsonNode value = DecimalNode.valueOf(new BigDecimal("1e400"));
+
+        assertEquals(value, Resolver.coerceToDeclaredType(
+                new OutputParameterSpec("n", "number", null, null), value, MAPPER));
     }
 
     @Test

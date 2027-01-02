@@ -31,6 +31,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.NumericNode;
 import tools.jackson.databind.node.ObjectNode;
 import com.samskivert.mustache.Mustache;
 import com.samskivert.mustache.MustacheException;
@@ -1063,7 +1064,8 @@ public class Resolver extends Templates {
      *   <li>{@code string} — text is kept; numbers and booleans become their text; objects and
      *       arrays become their JSON text;</li>
      *   <li>{@code number} — numbers are kept; numeric text is parsed; anything else is
-     *       {@code null};</li>
+     *       {@code null}, and so are NaN and the infinities (a number too large for a double,
+     *       such as {@code 1e400}, is read as one), which JSON can only write as text;</li>
      *   <li>{@code boolean} — booleans are kept; the text {@code true}/{@code false} (any case) is
      *       parsed; anything else is {@code null};</li>
      *   <li>{@code object} / {@code array} — kept only when the value has that JSON type;</li>
@@ -1099,7 +1101,7 @@ public class Resolver extends Templates {
                 }
             case "number":
                 if (node.isNumber()) {
-                    return node;
+                    return finiteOrNull(node);
                 }
                 if (node.isString()) {
                     try {
@@ -1107,7 +1109,7 @@ public class Resolver extends Templates {
                         // coerced node has the same type (int, long, double...) as a number that
                         // arrived as a JSON number.
                         String canonical = new BigDecimal(node.asString().trim()).toString();
-                        return mapper.readTree(canonical);
+                        return finiteOrNull(mapper.readTree(canonical));
                     } catch (NumberFormatException | JacksonException e) {
                         return NullNode.instance;
                     }
@@ -1134,6 +1136,12 @@ public class Resolver extends Templates {
             default:
                 return node;
         }
+    }
+
+    /** NaN and the infinities are numbers to Jackson, which writes them as JSON text. */
+    private static JsonNode finiteOrNull(JsonNode number) {
+        return number instanceof NumericNode numeric && numeric.isNaN() ? NullNode.instance
+                : number;
     }
 
     /**
