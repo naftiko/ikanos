@@ -101,8 +101,10 @@ public final class PostgresStoreProvider implements StoreProvider {
     private static Stores openStores(String url, String user, String password, int poolSize,
             Clock clock) {
         JdbcDatabase database = JdbcDatabase.openPostgres(url, user, password, poolSize);
-        return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database, clock),
-                new JdbcWorkQueue(database, clock), new JdbcSignalInbox(database),
-                new JdbcBlobStore(database), database::close);
+        JdbcEventLog events = new JdbcEventLog(database, clock);
+        return new Stores(new JdbcJournalStore(database, events),
+                new JdbcExecutionIndex(database, clock), new JdbcWorkQueue(database, clock),
+                new JdbcSignalInbox(database), new JdbcBlobStore(database), events,
+                database::close);
     }
 }

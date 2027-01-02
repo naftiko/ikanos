@@ -26,20 +26,24 @@ import java.util.Set;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.store.ConcurrentAppendException;
+import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.store.JournalEntry;
 import io.ikanos.durable.store.JournalStore;
 import io.ikanos.durable.store.StoreFeature;
 
 /**
  * Journal in the {@code journal} table, with each execution's last sequence and fencing token in
- * {@code journal_heads}. An append checks the head and inserts its entries in one transaction.
+ * {@code journal_heads}. An append checks the head and inserts its entries in one transaction,
+ * with the events it publishes, appended last to the {@link JdbcEventLog} (the outbox).
  */
 final class JdbcJournalStore implements JournalStore {
 
     private final JdbcDatabase database;
+    private final JdbcEventLog events;
 
-    JdbcJournalStore(JdbcDatabase database) {
+    JdbcJournalStore(JdbcDatabase database, JdbcEventLog events) {
         this.database = database;
+        this.events = events;
     }
 
     @Override
@@ -55,6 +59,14 @@ final class JdbcJournalStore implements JournalStore {
     @Override
     public void append(ExecutionId executionId, long expectedSequence, long fencingToken,
             List<JournalEntry> entries) throws ConcurrentAppendException {
+        append(executionId, expectedSequence, fencingToken, entries, List.of());
+    }
+
+    @Override
+    public void append(ExecutionId executionId, long expectedSequence, long fencingToken,
+            List<JournalEntry> entries, List<EventRecord> published)
+            throws ConcurrentAppendException {
+        List<EventRecord> toPublish = published == null ? List.of() : List.copyOf(published);
         database.transact(c -> {
             long lastSequence = 0;
             long currentToken = Long.MIN_VALUE;
@@ -94,6 +106,10 @@ final class JdbcJournalStore implements JournalStore {
                 s.setLong(2, expectedSequence + entries.size());
                 s.setLong(3, fencingToken);
                 s.executeUpdate();
+            }
+            if (!toPublish.isEmpty()) {
+                // Last, so the log's head row stays locked for the shortest time: to the commit
+                events.insert(c, executionId, toPublish);
             }
             return null;
         });
