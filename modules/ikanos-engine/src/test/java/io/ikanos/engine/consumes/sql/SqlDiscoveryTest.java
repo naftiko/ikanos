@@ -149,6 +149,31 @@ class SqlDiscoveryTest {
     }
 
     @Test
+    void startShouldFailWhenAStoredProcedureDeclaresMorePositionsThanTheDatabaseLists()
+            throws Exception {
+        adapter = new SqlClientAdapter(null, spec(url, "verify", VALID.replace(
+                "id: { type: string, position: 1 }",
+                "id: { type: string, position: 1 }\n    extra: { type: string, position: 3 }")));
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, adapter::start);
+
+        assertTrue(e.getMessage().contains("procedure 'get-name' does not match stored procedure"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains("takes 2 parameters where the procedure declares 3"),
+                e.getMessage());
+    }
+
+    @Test
+    void startShouldNotFailOnAnInputTypeOutsidePostgres() throws Exception {
+        // HSQLDB converts a bound value to the parameter's type: only PostgreSQL picks a routine
+        // by argument types
+        adapter = new SqlClientAdapter(null, spec(url, "verify", VALID.replace(
+                "id: { type: string, position: 1 }", "id: { type: integer, position: 1 }")));
+
+        assertDoesNotThrow(adapter::start);
+    }
+
+    @Test
     void startShouldFindAStoredProcedureQualifiedByItsSchema() throws Exception {
         adapter = new SqlClientAdapter(null, spec(url, "verify", VALID.replace(
                 "storedProcedure: get_name", "storedProcedure: public.get_name")));
@@ -248,6 +273,9 @@ class SqlDiscoveryTest {
                             return rows(Objects.equals(args[0], catalog)
                                     && Objects.equals(args[1], schema)
                                     && "GET\\_NAME".equals(args[2]));
+                        case "getProcedureColumns":
+                        case "getFunctionColumns":
+                            return rows(false); // lists no parameters: a warning only
                         default:
                             throw new UnsupportedOperationException(method.getName());
                     }
@@ -310,6 +338,61 @@ class SqlDiscoveryTest {
     void checkStoredShouldKeepLookingWhenTheDriverHasNoGetFunctions() throws Exception {
         assertNull(SqlClientAdapter.checkStored(catalogListing(null, "HR", false),
                 storedNamed("hr.get_name"), "h2"));
+    }
+
+    @Test
+    void checkStoredShouldTakeEveryRoutineAsAFunctionBeforePostgres11() throws Exception {
+        // before PostgreSQL 11, pgjdbc sends select * from even when set to send a CALL:
+        // open_orders(text) RETURNS refcursor fills its out position from the returned cursor
+        SqlClientAdapter.Procedure openOrders = SqlClientAdapter.buildProcedures(spec(url,
+                "verify", """
+                open-orders:
+                  description: Open orders.
+                  storedProcedure: open_orders
+                  readOnly: true
+                  inputParameters:
+                    status: { type: string, position: 1 }
+                  outParameters:
+                    orders: { position: 2, sqlType: OTHER }
+                """), SqlStatement.Dialect.STANDARD).get("open-orders");
+        ResultSet listed = org.mockito.Mockito.mock(ResultSet.class);
+        org.mockito.Mockito.when(listed.next()).thenReturn(true);
+        ResultSet columns = org.mockito.Mockito.mock(ResultSet.class);
+        org.mockito.Mockito.when(columns.next()).thenReturn(true, true, false);
+        org.mockito.Mockito.when(columns.getString("PROCEDURE_SCHEM")).thenReturn("public");
+        org.mockito.Mockito.when(columns.getString("PROCEDURE_NAME")).thenReturn("open_orders");
+        org.mockito.Mockito.when(columns.getString("SPECIFIC_NAME")).thenReturn("open_orders_1");
+        org.mockito.Mockito.when(columns.getInt("COLUMN_TYPE")).thenReturn(
+                DatabaseMetaData.procedureColumnReturn, DatabaseMetaData.procedureColumnIn);
+        org.mockito.Mockito.when(columns.getInt("DATA_TYPE")).thenReturn(
+                java.sql.Types.OTHER, java.sql.Types.VARCHAR);
+        org.mockito.Mockito.when(columns.getString("TYPE_NAME")).thenReturn("refcursor", "text");
+        org.mockito.Mockito.when(columns.getInt("ORDINAL_POSITION")).thenReturn(0, 1);
+        DatabaseMetaData catalog = org.mockito.Mockito.mock(DatabaseMetaData.class);
+        org.mockito.Mockito.when(catalog.getDatabaseMajorVersion()).thenReturn(10);
+        org.mockito.Mockito.when(catalog.getSearchStringEscape()).thenReturn("\\");
+        org.mockito.Mockito.when(catalog.getProcedures(null, null, "open\\_orders"))
+                .thenReturn(listed);
+        org.mockito.Mockito.when(catalog.getProcedureColumns(null, null, "open\\_orders", "%"))
+                .thenReturn(columns);
+
+        assertNull(SqlClientAdapter.checkStored(catalog, openOrders, "postgresql", false, true));
+    }
+
+    @Test
+    void callStatementsShouldFollowTheCallModePgjdbcReads() throws Exception {
+        assertTrue(new SqlClientAdapter(null, spec(
+                "jdbc:postgresql://db/app?escapeSyntaxCallMode=callIfNoReturn", "verify",
+                VALID)).callStatements());
+        assertTrue(new SqlClientAdapter(null, spec(
+                "jdbc:postgresql://db/app?escapeSyntaxCallMode=call", "verify", VALID))
+                .callStatements());
+        // pgjdbc matches the value exactly and falls back to select
+        assertFalse(new SqlClientAdapter(null, spec(
+                "jdbc:postgresql://db/app?escapeSyntaxCallMode=CALL", "verify", VALID))
+                .callStatements());
+        assertFalse(new SqlClientAdapter(null, spec("jdbc:postgresql://db/app", "verify",
+                VALID)).callStatements());
     }
 
     @Test

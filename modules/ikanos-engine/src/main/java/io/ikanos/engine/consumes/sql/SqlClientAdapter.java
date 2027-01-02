@@ -106,6 +106,15 @@ public class SqlClientAdapter extends ClientAdapter {
             return statement == null;
         }
 
+        /** @return the number of {@code ?} a stored procedure call passes, its highest position */
+        int arity() {
+            int highest = positions.isEmpty() ? 0 : Collections.max(positions);
+            for (SqlOutParameterSpec out : outs) {
+                highest = Math.max(highest, out.getPosition());
+            }
+            return highest;
+        }
+
         /**
          * @return the {@code sqlType} of the {@code OUT} half of an {@code INOUT} parameter at
          *     {@code position}, which its input half is bound as, or {@code null}
@@ -859,7 +868,8 @@ public class SqlClientAdapter extends ClientAdapter {
             DatabaseMetaData catalog = connection.getMetaData();
             for (Procedure procedure : procedures.values()) {
                 String problem = procedure.isStored()
-                        ? checkStored(catalog, procedure, jdbcUrl.system())
+                        ? checkStored(catalog, procedure, jdbcUrl.system(), untypedStrings(),
+                                callStatements())
                         : checkStatement(connection, procedure);
                 if (problem != null) {
                     problems.add("procedure '" + procedure.name() + "' " + problem);
@@ -928,9 +938,22 @@ public class SqlClientAdapter extends ClientAdapter {
      * Unquoted names are stored upper case by some databases (Oracle, HSQLDB) and lower case by
      * others (PostgreSQL), so each case is tried. {@code _} and {@code %} are escaped, since the
      * metadata calls take patterns. A driver that does not support {@code getFunctions} is only
-     * asked for procedures.
+     * asked for procedures. Once found, its parameters are compared with the declared ones
+     * ({@link SqlSignature}).
      */
     static String checkStored(DatabaseMetaData catalog, Procedure procedure, String system) {
+        return checkStored(catalog, procedure, system, false, false);
+    }
+
+    /**
+     * {@link #checkStored(DatabaseMetaData, Procedure, String)}, with {@code untypedStrings}
+     * saying whether pgjdbc sends strings untyped ({@code stringtype=unspecified}), so that
+     * PostgreSQL types them from the parameter they fill, and {@code callStatements} whether it
+     * is set to send a {@code CALL} ({@code escapeSyntaxCallMode} {@code call} or
+     * {@code callIfNoReturn}) rather than {@code select * from}.
+     */
+    static String checkStored(DatabaseMetaData catalog, Procedure procedure, String system,
+            boolean untypedStrings, boolean callStatements) {
         String[] parts = procedure.spec().getStoredProcedure().trim().split("\\.");
         String name = parts[parts.length - 1];
         boolean oracle = "oracle".equals(system);
@@ -963,20 +986,21 @@ public class SqlClientAdapter extends ClientAdapter {
                     String inDatabase = reading[0] != null ? caseOf.apply(reading[0]) : null;
                     String inSchema = reading[1] != null
                             ? escapePattern(caseOf.apply(reading[1]), escape) : null;
+                    boolean listed;
                     try (ResultSet found = catalog.getProcedures(inDatabase, inSchema, pattern)) {
-                        if (found.next()) {
-                            return null;
-                        }
+                        listed = found.next();
                     }
-                    if (functions) {
+                    if (!listed && functions) {
                         try (ResultSet found = catalog.getFunctions(inDatabase, inSchema,
                                 pattern)) {
-                            if (found.next()) {
-                                return null;
-                            }
+                            listed = found.next();
                         } catch (SQLFeatureNotSupportedException | AbstractMethodError none) {
                             functions = false;
                         }
+                    }
+                    if (listed) {
+                        return checkSignature(catalog, procedure, system, untypedStrings,
+                                callStatements, inDatabase, inSchema, pattern, functions);
                     }
                 }
             }
@@ -984,6 +1008,79 @@ public class SqlClientAdapter extends ClientAdapter {
             return "could not be looked up (SQLState " + e.getSQLState() + ")";
         }
         return "names a stored procedure that the database does not list";
+    }
+
+    /** @return the database's major version, or {@link Integer#MAX_VALUE} when unknown */
+    static int majorVersion(DatabaseMetaData catalog) {
+        try {
+            return catalog.getDatabaseMajorVersion();
+        } catch (SQLException | RuntimeException | AbstractMethodError unknown) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    /**
+     * Compare a listed stored procedure's parameters with the declared ones. A driver that cannot
+     * list them gets a warning, not a failure.
+     *
+     * <p>{@code inDatabase}, {@code inSchema} and {@code pattern} are the arguments the procedure
+     * was listed with. On PostgreSQL, what counts as an argument follows the statement pgjdbc
+     * sends: {@code select * from name(...)}, by default and always before PostgreSQL 11, which
+     * leaves {@code OUT} arguments out, or a {@code CALL} when {@code callStatements}, which
+     * passes them.</p>
+     */
+    static String checkSignature(DatabaseMetaData catalog, Procedure procedure, String system,
+            boolean untypedStrings, boolean callStatements, String inDatabase, String inSchema,
+            String pattern, boolean functions) {
+        boolean postgres = "postgresql".equals(system);
+        boolean outsDropped = postgres && !(callStatements && majorVersion(catalog) >= 11);
+        String storedName = procedure.spec().getStoredProcedure().trim();
+        SqlSignature.Result result;
+        try {
+            result = SqlSignature.compare(procedure, storedName,
+                    SqlSignature.read(catalog, inDatabase, inSchema, pattern, functions),
+                    postgres, untypedStrings, outsDropped);
+        } catch (SQLException e) {
+            result = new SqlSignature.Result(null, "the parameters of stored procedure "
+                    + storedName + " could not be read (SQLState " + e.getSQLState()
+                    + "), so its inputs were not compared with them");
+        }
+        if (result.warning() != null) {
+            LOGGER.warning("SQL procedure '" + procedure.name() + "' " + result.warning());
+        }
+        return result.failure();
+    }
+
+    /**
+     * @return whether pgjdbc sends strings untyped: {@code stringtype=unspecified} in the URL
+     *     query or {@code connection.properties}
+     */
+    boolean untypedStrings() {
+        return "postgresql".equals(jdbcUrl.system())
+                && (isUnspecified(urlQuery) || isUnspecified(properties));
+    }
+
+    /**
+     * @return whether pgjdbc sends a {@code CALL}: {@code escapeSyntaxCallMode} {@code call} or
+     *     {@code callIfNoReturn}, spelled as pgjdbc matches them, in the URL query, which wins, or
+     *     {@code connection.properties}. Ikanos never writes {@code {? = call ...}}, so both send
+     *     a {@code CALL}.
+     */
+    boolean callStatements() {
+        if (!"postgresql".equals(jdbcUrl.system())) {
+            return false;
+        }
+        String mode = urlQuery.containsKey(CALL_MODE) ? urlQuery.get(CALL_MODE)
+                : properties.get(CALL_MODE);
+        return "call".equals(mode) || "callIfNoReturn".equals(mode);
+    }
+
+    private static final String CALL_MODE = "escapeSyntaxCallMode";
+
+    private static boolean isUnspecified(Map<String, String> settings) {
+        return settings.entrySet().stream().anyMatch(setting -> "stringtype".equalsIgnoreCase(
+                setting.getKey().trim()) && setting.getValue() != null
+                && "unspecified".equalsIgnoreCase(setting.getValue().trim()));
     }
 
     /** Why the pool could not be created, without the URL that Hikari's message carries. */
