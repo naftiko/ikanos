@@ -114,6 +114,16 @@ public final class ExecutionInputs {
                 ConcurrentHashMap.newKeySet()), work);
     }
 
+    /**
+     * Runs {@code work} with no answers, no carried state and no calling path, then restores the
+     * current ones: what it runs sees none of the round it was called from, as an authorization
+     * policy's decision must not (#1068).
+     */
+    public static <T> T outside(Callable<T> work) throws Exception {
+        return run(new Snapshot(Map.of(), Map.of(), 0, Map.of(), null, new ConcurrentHashMap<>(),
+                ConcurrentHashMap.newKeySet()), work);
+    }
+
     /** The answers and calling path of the current thread, to carry into the actions of a run. */
     static Snapshot capture() {
         Snapshot snapshot = CURRENT.get();

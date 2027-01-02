@@ -1698,11 +1698,20 @@
         "authorization": {
           "$ref": "#/$defs/Authorization",
           "not": {
-            "required": [
-              "access"
+            "anyOf": [
+              {
+                "required": [
+                  "access"
+                ]
+              },
+              {
+                "required": [
+                  "policy"
+                ]
+              }
             ]
           },
-          "description": "What the caller's validated token must carry to make any call to this adapter: scopes, or claims such as roles and groups. A resource or operation that declares its own `authorization` replaces it. Needs `authentication: oauth2`, which validates the token."
+          "description": "What the caller's validated token must carry to make any call to this adapter: scopes, or claims such as roles and groups. A resource or operation that declares its own `authorization` replaces it. Needs `authentication: oauth2`, which validates the token. A `policy` is not allowed here, where it would run on every request: declare it on a resource or an operation."
         },
         "maxBinarySize": {
           "$ref": "#/$defs/BinarySize",
@@ -1822,7 +1831,12 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
-          "description": "Who may make MCP requests to this adapter. `access` is the default of every tool, resource and prompt that does not set its own; `anonymous` needs `authentication.required: false`. Scopes, or claims such as roles and groups, are what the caller's validated token must carry, and need `authentication: oauth2`. A tool, resource or prompt that declares its own `authorization` replaces it for its `tools/call`, `resources/read` or `prompts/get`. With `authentication.required: false`, discovery (`initialize`, the list methods, `ping`) needs no credential; a caller that sends one still has to meet these scopes and claims. Not allowed with `transport: stdio`."
+          "not": {
+            "required": [
+              "policy"
+            ]
+          },
+          "description": "Who may make MCP requests to this adapter. `access` is the default of every tool, resource and prompt that does not set its own; `anonymous` needs `authentication.required: false`. Scopes, or claims such as roles and groups, are what the caller's validated token must carry, and need `authentication: oauth2`. A tool, resource or prompt that declares its own `authorization` replaces it for its `tools/call`, `resources/read` or `prompts/get`. With `authentication.required: false`, discovery (`initialize`, the list methods, `ping`) needs no credential; a caller that sends one still has to meet these scopes and claims. Not allowed with `transport: stdio`. A `policy` is not allowed here, where it would run on every request: declare it on a tool."
         },
         "trust": {
           "$ref": "#/$defs/McpTrust",
@@ -2417,7 +2431,7 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
-          "description": "Who may call this tool (`tools/call`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The tool stays listed in `tools/list` for every caller; a call whose token does not meet it gets `403` with `insufficient_scope` and the required scopes, together with the scopes the token already holds that the adapter or another tool requires, so the client can ask its authorization server for a token that carries them without losing the others. Scopes and claims need `authentication: oauth2` on the adapter."
+          "description": "Who may call this tool (`tools/call`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The tool stays listed in `tools/list` for every caller; a call whose token does not meet it gets `403` with `insufficient_scope` and the required scopes, together with the scopes the token already holds that the adapter or another tool requires, so the client can ask its authorization server for a token that carries them without losing the others. Scopes and claims need `authentication: oauth2` on the adapter. Its `policy` then asks a consumed operation whether this call, with its arguments, may go through: a refusal is `403` with the JSON-RPC error `-32600` \"Forbidden\", without `insufficient_scope`."
         },
         "outputParameters": true
       },
@@ -3072,7 +3086,12 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
-          "description": "Who may read this resource (`resources/read`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The resource stays listed in `resources/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
+          "not": {
+            "required": [
+              "policy"
+            ]
+          },
+          "description": "Who may read this resource (`resources/read`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The resource stays listed in `resources/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter. A `policy` is not allowed on a resource: only on a tool."
         },
         "completions": {
           "type": "object",
@@ -3305,7 +3324,12 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
-          "description": "Who may get this prompt (`prompts/get`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The prompt stays listed in `prompts/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
+          "not": {
+            "required": [
+              "policy"
+            ]
+          },
+          "description": "Who may get this prompt (`prompts/get`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The prompt stays listed in `prompts/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter. A `policy` is not allowed on a prompt: only on a tool."
         },
         "steps": {
           "type": "array",
@@ -3657,7 +3681,7 @@
               "access"
             ]
           },
-          "description": "What the caller's validated token must carry to make any call to this resource, forwarded calls included: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`; an operation that declares its own replaces it in turn. Needs `authentication: oauth2` on the adapter."
+          "description": "What the caller's validated token must carry to make any call to this resource, forwarded calls included: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`; an operation that declares its own replaces it in turn. Needs `authentication: oauth2` on the adapter. Its `policy` applies to every operation without an `authorization` of its own, and to forwarded calls, where it reads the variables of the resource path and the caller's claims."
         }
       },
       "required": [
@@ -3835,7 +3859,7 @@
               "access"
             ]
           },
-          "description": "What the caller's validated token must carry to call this operation: scopes, or claims such as roles and groups. Replaces the `authorization` of its resource and adapter. Its scopes are exported to OpenAPI as the operation's `security` requirement. Needs `authentication: oauth2` on the adapter."
+          "description": "What the caller's validated token must carry to call this operation: scopes, or claims such as roles and groups. Replaces the `authorization` of its resource and adapter. Its scopes are exported to OpenAPI as the operation's `security` requirement. Needs `authentication: oauth2` on the adapter. Its `policy` then asks a consumed operation whether this request, with its inputs, may go through: a refusal is a plain `403`."
         },
         "download": {
           "$ref": "#/$defs/RestOperationDownload"
@@ -6122,7 +6146,7 @@
     },
     "Authorization": {
       "type": "object",
-      "description": "Who may make a call to this adapter, resource, operation, tool or prompt. On an MCP adapter, `access` says whether a caller without a credential may make it. Otherwise it is what the caller's validated token must carry: authentication (`oauth2`) checks who the caller is, and `authorization` checks what the token must carry (scopes, roles, groups) to make this call. It is not the OAuth or MCP authorization flow, which `authentication: oauth2` sets up. Checked after authentication and before any upstream call: a token that does not meet it gets `403` with `WWW-Authenticate: Bearer error=\"insufficient_scope\"` (RFC 6750 §3.1). Only allowed over HTTP; scopes and claims need `authentication: oauth2`, while `access` alone works with any authentication type. The nearest level wins: a tool's `authorization` replaces its MCP adapter's, an operation's replaces its resource's, and a resource's replaces its REST adapter's. On an MCP adapter, `authorization` applies to every request, except a `tools/call`, `resources/read` or `prompts/get` for a tool, resource or prompt that declares its own.",
+      "description": "Who may make a call to this adapter, resource, operation, tool or prompt. On an MCP adapter, `access` says whether a caller without a credential may make it. Otherwise it is what the caller's validated token must carry: authentication (`oauth2`) checks who the caller is, and `authorization` checks what the token must carry (scopes, roles, groups) to make this call. It is not the OAuth or MCP authorization flow, which `authentication: oauth2` sets up. Checked after authentication and before any upstream call: a token that does not meet it gets `403` with `WWW-Authenticate: Bearer error=\"insufficient_scope\"` (RFC 6750 §3.1). Only allowed over HTTP; scopes and claims need `authentication: oauth2`, while `access` alone works with any authentication type. The nearest level wins: a tool's `authorization` replaces its MCP adapter's, an operation's replaces its resource's, and a resource's replaces its REST adapter's. On an MCP adapter, `authorization` applies to every request, except a `tools/call`, `resources/read` or `prompts/get` for a tool, resource or prompt that declares its own. A `policy` (on a REST resource or operation, or an MCP tool) is asked after the scopes and claims pass, before any other upstream call; it is part of the block, so a narrower `authorization` without one replaces it too.",
       "properties": {
         "access": {
           "type": "string",
@@ -6157,6 +6181,9 @@
           },
           "minProperties": 1,
           "description": "Claims the token must carry, keyed by claim name, each with the values it may hold: the claim must hold at least one of them, or contain one when it is an array (for example `roles` or `groups`). A name with dots that is not a claim of its own is read as a path into nested claims, such as `realm_access.roles`. Every listed claim must be met."
+        },
+        "policy": {
+          "$ref": "#/$defs/AuthorizationPolicy"
         }
       },
       "minProperties": 1,
@@ -6186,6 +6213,40 @@
           ]
         }
       },
+      "additionalProperties": false
+    },
+    "AuthorizationPolicy": {
+      "type": "object",
+      "description": "A decision that reads the request, not only the token, such as \"may this user read record 42?\". Once the `scopes` and `claims` of its block pass, and before any other upstream call, the engine calls a consumed operation with the request's inputs (an MCP tool's arguments, a REST operation's inputs) and the caller's validated claims (`{{auth.claims.*}}`), its `with` applied over them, and lets the call through only when the operation answers `2xx` with a JSON body that meets `allow`. Anything else is a refusal: a plain `403` on REST, `403` with the JSON-RPC error `-32600` \"Forbidden\" on MCP, never with the `insufficient_scope` challenge, since no other token would change the answer, and never with the policy's answer. It fails closed: an error, a timeout, a status other than `2xx` or a body `allow` cannot read is a refusal too, logged under an error reference that the refusal carries. Each call asks again: nothing is cached. Allowed on a REST resource or operation and on an MCP tool only. The policy is part of its block, so a block that declares only a `policy` still replaces every broader block: repeat the `scopes` and `claims` it must keep.",
+      "properties": {
+        "call": {
+          "type": "string",
+          "description": "The consumed operation that decides, `{namespace}.{operationId}`. It must be an operation of a consumed adapter, not an aggregate flow: the capability does not load otherwise.",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
+        },
+        "with": {
+          "$ref": "#/$defs/WithInjector",
+          "description": "The parameters of the decision call, Mustache templates over the request's inputs and the caller's claims, such as `user: \"{{auth.claims.sub}}\"` and `record: \"{{id}}\"`. A claim the token does not carry is a refusal, and so is an input the call does not carry: the policy is never asked without a value its `with` names. Where the unit's inputs are declared, a placeholder that names none of them fails the load. Plain placeholders only: a section, partial or delimiter change fails the load."
+        },
+        "allow": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The rule the decision's JSON answer must meet for the call to go through, such as `$.allowed == true`. One or more comparisons joined with `&&` and `||` and grouped with parentheses; a comparison is a path from `$` (`.field`, `['field']`, `[0]`), an operator (`==`, `!=`, `<`, `<=`, `>`, `>=`) and a literal (`true`, `false`, `null`, a number, a quoted string). A comparison holds only when the answer holds the path with a value of the literal's JSON type: `==` and `!=` then compare the values, and `<`, `<=`, `>`, `>=` take a number or a quoted string. So a missing path, or a value of another type (`null` included), makes any comparison false, `!=` included: `$.denied != true` is not met by `{\"denied\": \"true\"}` nor `{\"denied\": null}`. Against the `null` literal, `== null` holds on `null` and `!= null` on any other value the path holds. Numbers have at most 9 exponent digits and indexes at most 2147483647. The capability does not load when it does not parse.",
+          "examples": [
+            "$.allowed == true",
+            "$.decision == 'permit' && $.level >= 2"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How long the decision may take, in milliseconds. Default 5000. A decision that takes longer refuses the call, with an error reference."
+        }
+      },
+      "required": [
+        "call",
+        "allow"
+      ],
       "additionalProperties": false
     },
     "ExposesControl": {

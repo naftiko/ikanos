@@ -41,6 +41,20 @@
  *   `upload`). Every caller without a credential shares that state as one guest owner, its IDs
  *   acting as bearer capabilities (#1291). Flows are looked up in the document only. Twin of
  *   `GuestSharedState` in the engine.
+ * - `policy`: the `policy` of an `authorization` (#1068) names, in `call`, an operation of a
+ *   consumed adapter of the document (`namespace.operation`): an HTTP operation, an MCP tool or an
+ *   OpenAPI operation. A namespace of another type is left to the engine, as is any namespace when
+ *   the document imports consumed adapters. Its `allow` must parse: comparisons of a path from `$`
+ *   with a literal, joined with `&&` and `||`. The schema refuses a `policy` on an adapter and on an
+ *   MCP resource or prompt. Twin of `AuthorizationRules.validatePolicy` and
+ *   `findPolicyReferenceErrors`, and of `PolicyExpression`, in the engine.
+ *
+ * - `policy-replaces`: an `authorization` that sets a `policy` without `scopes` or `claims`, on a
+ *   REST resource (forwarded or not) or operation or an MCP tool, while the nearest broader
+ *   `authorization` (the resource's, else the adapter's) requires scopes or claims. The nearest
+ *   block replaces the broader one whole, so the call no longer requires them (#1068). The scopes
+ *   listed in `authentication.scopes` are not counted: no call requires them, nor is a block with
+ *   `access: anonymous`, which cannot list scopes or claims.
  *
  * Resources, operations and tools are read as maps keyed by name, or as lists of named entries.
  */
@@ -53,6 +67,10 @@ export default function exposesAuthorization(document, options) {
     return checkSharedState(document);
   }
   const results = [];
+  // The consumed adapters a policy may call: those of the capability, unknown in an `exposes` file
+  const capabilityConsumes = document.capability && typeof document.capability === "object"
+    ? document.capability.consumes : undefined;
+  let consumesOf = null;
   const scan = (exposes, basePath) => {
     if (!Array.isArray(exposes)) {
       return;
@@ -62,17 +80,298 @@ export default function exposesAuthorization(document, options) {
         results.push(...checkMachineClients(adapter, [...basePath, index]));
       } else if (adapter && typeof adapter === "object"
           && (adapter.type === "rest" || adapter.type === "mcp")) {
-        results.push(...checkAdapter(adapter, [...basePath, index], check));
+        results.push(...checkAdapter(adapter, [...basePath, index], check, consumesOf));
       }
     });
   };
+  consumesOf = Array.isArray(capabilityConsumes) ? capabilityConsumes : [];
   scan(document.capability && document.capability.exposes, ["capability", "exposes"]);
+  consumesOf = null;
   scan(document.exposes, ["exposes"]);
   return results;
 }
 
+/**
+ * The `policy` check of one adapter's `authorization` blocks (#1068). `consumes` is the list of the
+ * capability's consumed adapters, or `null` when they are not in this document.
+ */
+function checkPolicies(declared, consumes) {
+  const results = [];
+  declared.forEach(({ where, path, authorization, names, namespace }) => {
+    const policy = authorization.policy;
+    if (!policy || typeof policy !== "object") {
+      return;
+    }
+    const policyPath = [...path, "policy"];
+    if (typeof policy.call === "string") {
+      const problem = consumes ? policyCallProblem(policy.call, consumes) : null;
+      if (problem) {
+        results.push({
+          message: `The 'policy' on ${where} calls '${policy.call}', ${problem}.`,
+          path: [...policyPath, "call"],
+        });
+      }
+    }
+    if (policy.with && typeof policy.with === "object" && !Array.isArray(policy.with)) {
+      Object.entries(policy.with).forEach(([key, value]) => {
+        if (typeof value === "string" && UNSUPPORTED_TAG.test(value)) {
+          results.push({
+            message: `The 'policy' on ${where} uses a section, partial or delimiter tag in`
+              + ` 'with.${key}': use plain '{{name}}' placeholders, which an absent input refuses.`,
+            path: [...policyPath, "with", key],
+          });
+        }
+      });
+    }
+    if (names && policy.with && typeof policy.with === "object" && !Array.isArray(policy.with)) {
+      Object.entries(policy.with).forEach(([key, value]) => {
+        if (typeof value !== "string") {
+          return;
+        }
+        // The namespace.param form reads one input whole, as the call resolves it
+        if (namespace && value.startsWith(namespace + ".")) {
+          if (!names.has(value.slice(namespace.length + 1))) {
+            results.push({
+              message: `The 'policy' on ${where} reads '${value}' in 'with', which names no`
+                + " input of the call: the policy would refuse every call.",
+              path: [...policyPath, "with", key],
+            });
+          }
+          return;
+        }
+        for (const match of value.matchAll(PLACEHOLDER)) {
+          const name = match[1];
+          if (name !== "auth" && !names.has(name)) {
+            results.push({
+              message: `The 'policy' on ${where} reads '{{${name}}}' in 'with', which names no`
+                + " input of the call: the policy would refuse every call.",
+              path: [...policyPath, "with", key],
+            });
+          }
+        }
+      });
+    }
+    if (typeof policy.allow === "string") {
+      const reason = policyRuleError(policy.allow);
+      if (reason) {
+        results.push({
+          message: `The 'allow' of the 'policy' on ${where} does not parse: ${reason}.`,
+          path: [...policyPath, "allow"],
+        });
+      }
+    }
+  });
+  return results;
+}
+
+/** Why a policy `call` names no consumed operation of the document, or `null` when it does. */
+function policyCallProblem(call, consumes) {
+  const dot = call.indexOf(".");
+  if (dot <= 0 || dot === call.length - 1) {
+    return "which is not 'namespace.operation'";
+  }
+  const namespace = call.substring(0, dot);
+  const name = call.substring(dot + 1);
+  const imports = consumes.some((consumed) => consumed && typeof consumed === "object"
+    && typeof consumed.import === "string");
+  const adapter = consumes.find((consumed) => consumed && typeof consumed === "object"
+    && typeof consumed.import !== "string" && consumed.namespace === namespace);
+  if (!adapter) {
+    return imports ? null : "which names no consumed adapter";
+  }
+  let names = null;
+  if (adapter.type === "http") {
+    names = [];
+    entries(adapter.resources).forEach(([, resource]) => {
+      entries(resource && resource.operations).forEach(([, , operationName]) => {
+        names.push(operationName);
+      });
+    });
+  } else if (adapter.type === "mcp") {
+    names = entries(adapter.tools).map(([, , toolName]) => toolName);
+  } else if (adapter.type === "oas") {
+    names = entries(adapter.operations).map(([, , operationName]) => operationName);
+  }
+  if (names === null || names.includes(name)) {
+    return null;
+  }
+  return `whose consumed adapter '${namespace}' has no operation '${name}'`;
+}
+
+/**
+ * Why a policy `allow` rule does not parse, or `null` when it does. Twin of the engine's
+ * `PolicyExpression`: comparisons of a path from `$` (`.name`, `['name']`, `[0]`) with `==`, `!=`,
+ * `<`, `<=`, `>` or `>=` and a literal (`true`, `false`, `null`, a number, a quoted string), joined
+ * with `&&` (tighter) and `||`, grouped with parentheses. Ordering compares a number or a string.
+ */
+function policyRuleError(text) {
+  if (text.trim() === "") {
+    return "the rule is empty";
+  }
+  let position = 0;
+  const fail = (reason) => {
+    throw new Error(`${reason} (at character ${position + 1} of '${text}')`);
+  };
+  const atEnd = () => position >= text.length;
+  const skipSpaces = () => {
+    while (!atEnd() && /[ \t\r\n]/.test(text[position])) {
+      position++;
+    }
+  };
+  const consume = (token) => {
+    skipSpaces();
+    if (text.startsWith(token, position)) {
+      position += token.length;
+      return true;
+    }
+    return false;
+  };
+  const quoted = () => {
+    const quote = text[position++];
+    while (!atEnd()) {
+      let c = text[position++];
+      if (c === quote) {
+        return "string";
+      }
+      if (c === "\\") {
+        if (atEnd()) {
+          break;
+        }
+        position++;
+      }
+    }
+    return fail("unterminated string");
+  };
+  const name = () => {
+    const start = position;
+    while (!atEnd() && (/[A-Za-z_$]/.test(text[position])
+        || (position > start && /[0-9-]/.test(text[position])))) {
+      position++;
+    }
+    if (position === start) {
+      fail("a field name must follow '.'");
+    }
+  };
+  const bracket = () => {
+    skipSpaces();
+    if (!atEnd() && (text[position] === "'" || text[position] === "\"")) {
+      quoted();
+    } else {
+      const start = position;
+      while (!atEnd() && /[0-9]/.test(text[position])) {
+        position++;
+      }
+      if (position === start) {
+        fail("'[' takes a quoted field name or an array index");
+      }
+      // The load reads an index as a Java int
+      const index = text.substring(start, position).replace(/^0+(?=\d)/, "");
+      if (index.length > 10 || (index.length === 10 && index > "2147483647")) {
+        fail("array index too large");
+      }
+    }
+    if (!consume("]")) {
+      fail("missing ']'");
+    }
+  };
+  const continuesWord = (at) => at < text.length && /[A-Za-z0-9_]/.test(text[at]);
+  const literal = () => {
+    skipSpaces();
+    if (atEnd()) {
+      fail("a value must follow the operator");
+    }
+    const c = text[position];
+    if (c === "'" || c === "\"") {
+      return quoted();
+    }
+    for (const word of ["true", "false", "null"]) {
+      if (text.startsWith(word, position) && !continuesWord(position + word.length)) {
+        position += word.length;
+        return word === "null" ? "null" : "boolean";
+      }
+    }
+    const start = position;
+    if (c === "-") {
+      position++;
+    }
+    while (!atEnd() && /[0-9+\-.eE]/.test(text[position])) {
+      position++;
+    }
+    const number = text.substring(start, position);
+    if (number === "" || continuesWord(position)) {
+      fail("the value must be true, false, null, a number or a quoted string");
+    }
+    // At most 9 exponent digits, as the load reads it
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,9})?$/.test(number)) {
+      fail(`'${number}' is not a number`);
+    }
+    return "number";
+  };
+  const comparison = () => {
+    skipSpaces();
+    if (atEnd() || text[position] !== "$") {
+      fail("a comparison starts with a path such as '$.allowed'");
+    }
+    position++;
+    while (!atEnd()) {
+      if (text[position] === ".") {
+        position++;
+        name();
+      } else if (text[position] === "[") {
+        position++;
+        bracket();
+      } else {
+        break;
+      }
+    }
+    skipSpaces();
+    const operator = ["==", "!=", "<=", ">=", "<", ">"].find((op) => text.startsWith(op, position));
+    if (!operator) {
+      fail("the path must be compared with ==, !=, <, <=, > or >=, such as '$.allowed == true'");
+    }
+    position += operator.length;
+    const kind = literal();
+    if (operator !== "==" && operator !== "!=" && kind !== "number" && kind !== "string") {
+      fail(`'${operator}' compares a number or a string`);
+    }
+  };
+  let or = null;
+  const unary = () => {
+    if (consume("(")) {
+      or();
+      if (!consume(")")) {
+        fail("missing ')'");
+      }
+      return;
+    }
+    comparison();
+  };
+  const and = () => {
+    unary();
+    while (consume("&&")) {
+      unary();
+    }
+  };
+  or = () => {
+    and();
+    while (consume("||")) {
+      and();
+    }
+  };
+  try {
+    or();
+    skipSpaces();
+    if (!atEnd()) {
+      fail(`unexpected '${text.substring(position)}'`);
+    }
+    return null;
+  } catch (error) {
+    return error.message;
+  }
+}
+
 /** The results of one check on one adapter, whose document path is `adapterPath`. */
-function checkAdapter(adapter, adapterPath, check) {
+function checkAdapter(adapter, adapterPath, check, consumesOf) {
   const declared = collectAuthorization(adapter, adapterPath);
   const authentication = adapter.authentication;
   const isOAuth2 = authentication && authentication.type === "oauth2";
@@ -93,6 +392,14 @@ function checkAdapter(adapter, adapterPath, check) {
 
   if (check === "resource-endpoint") {
     return checkResourceEndpoint(adapter, adapterPath);
+  }
+
+  if (check === "policy") {
+    return checkPolicies(declared, consumesOf);
+  }
+
+  if (check === "policy-replaces") {
+    return checkPolicyReplaces(adapter, adapterPath);
   }
 
   const results = [];
@@ -305,6 +612,58 @@ function resendsCredential(authentication) {
 }
 
 /** Whether an `authorization` requires scopes or claims of the token. */
+/** The `policy-replaces` check of one adapter (#1068). */
+function checkPolicyReplaces(adapter, adapterPath) {
+  const results = [];
+  const blockOf = (owner) => (owner && owner.authorization
+    && typeof owner.authorization === "object" ? owner.authorization : null);
+  const check = (where, block, path, broaderWhere, broader) => {
+    // An anonymous block cannot repeat scopes or claims: dropping them is its point
+    if (!block || !block.policy || requiresClaims(block) || block.access === "anonymous"
+        || !broader || !requiresClaims(broader)) {
+      return;
+    }
+    const dropped = [];
+    if (Array.isArray(broader.scopes) && broader.scopes.length > 0) {
+      dropped.push(`scopes [${broader.scopes.join(", ")}]`);
+    }
+    if (broader.claims && typeof broader.claims === "object"
+        && Object.keys(broader.claims).length > 0) {
+      dropped.push(`claims [${Object.keys(broader.claims).join(", ")}]`);
+    }
+    results.push({
+      message: `The 'authorization' on ${where} sets a 'policy' without 'scopes' or 'claims', so`
+        + ` it replaces the one on ${broaderWhere} and no longer requires its`
+        + ` ${dropped.join(" and ")}. Repeat them next to the 'policy' to keep requiring them.`,
+      path: [...path, "authorization"],
+    });
+  };
+  const adapterBlock = blockOf(adapter);
+  if (adapter.type === "rest") {
+    entries(adapter.resources).forEach(([resourceKey, resource, resourceName]) => {
+      if (!resource || typeof resource !== "object") {
+        return;
+      }
+      const resourcePath = [...adapterPath, "resources", resourceKey];
+      const resourceBlock = blockOf(resource);
+      check(`resource '${resourceName}'`, resourceBlock, resourcePath, "the adapter",
+        adapterBlock);
+      const broaderWhere = resourceBlock ? `resource '${resourceName}'` : "the adapter";
+      const broader = resourceBlock || adapterBlock;
+      entries(resource.operations).forEach(([operationKey, operation, name]) => {
+        check(`operation '${resourceName}.${name}'`, blockOf(operation),
+          [...resourcePath, "operations", operationKey], broaderWhere, broader);
+      });
+    });
+  } else if (adapter.type === "mcp") {
+    entries(adapter.tools).forEach(([toolKey, tool, toolName]) => {
+      check(`tool '${toolName}'`, blockOf(tool), [...adapterPath, "tools", toolKey],
+        "the adapter", adapterBlock);
+    });
+  }
+  return results;
+}
+
 function requiresClaims(authorization) {
   const listed = (value) => (Array.isArray(value) ? value.length > 0
     : value && typeof value === "object" && Object.keys(value).length > 0);
@@ -350,27 +709,99 @@ function trimPath(path) {
   return trimmed;
 }
 
-/** Every `authorization` of the adapter, with where it is declared and its document path. */
+/** A section, inverted section, closing, partial or set-delimiter tag, or `{{.}}`. */
+const UNSUPPORTED_TAG = /\{\{\s*(?:[#^/=>]|\.\s*\}\})/;
+
+/** A `{{name}}` placeholder, its first segment being the input it reads. */
+const PLACEHOLDER = /\{\{\{?\s*&?\s*([A-Za-z0-9_-]+)[A-Za-z0-9_.-]*\s*\}\}/g;
+
+/** A path variable, `{{name}}` or `{name}`. Twin of `RestPaths.placeholders`. */
+const PATH_VARIABLE = /\{\{([A-Za-z0-9_-]+)\}\}|\{([A-Za-z0-9_-]+)\}/g;
+
+/** The names of a list or map of input parameters, added to `names`. */
+function addInputNames(names, inputs) {
+  entries(inputs).forEach(([key, input]) => {
+    const name = Array.isArray(inputs) ? input && input.name : key;
+    if (typeof name === "string") {
+      names.add(name);
+    }
+  });
+}
+
+function hasSets(unit) {
+  return unit && Array.isArray(unit.inputParameterSets) && unit.inputParameterSets.length > 0;
+}
+
+/**
+ * The inputs a call to a REST resource (`operation` null) or operation carries, or `null` when
+ * they cannot be told from the adapter (a `ref` or `inputParameterSets`). Twin of
+ * `AuthorizationRules.undeclaredPolicyInputs` in the engine.
+ */
+function restNames(adapter, resource, operation) {
+  if (hasSets(resource) || (operation && (operation.ref || hasSets(operation)))) {
+    return null;
+  }
+  const names = new Set();
+  if (typeof resource.path === "string") {
+    for (const match of resource.path.matchAll(PATH_VARIABLE)) {
+      names.add(match[1] || match[2]);
+    }
+  }
+  if (operation || !resource.forward) {
+    addInputNames(names, adapter.inputParameters);
+    addInputNames(names, resource.inputParameters);
+  }
+  if (operation) {
+    addInputNames(names, operation.inputParameters);
+  }
+  return names;
+}
+
+/**
+ * Every `authorization` of the adapter, with where it is declared, its document path, and the
+ * inputs its guarded call carries (`names`, `null` when unknown).
+ */
 function collectAuthorization(adapter, adapterPath) {
   const declared = [];
-  const add = (where, owner, path) => {
+  const add = (where, owner, path, names) => {
     if (owner && owner.authorization && typeof owner.authorization === "object") {
-      declared.push({ where, authorization: owner.authorization, path: [...path, "authorization"] });
+      declared.push({ where, authorization: owner.authorization,
+        path: [...path, "authorization"], names: names || null,
+        namespace: typeof adapter.namespace === "string" ? adapter.namespace : null });
     }
   };
   add("the adapter", adapter, adapterPath);
   if (adapter.type === "rest") {
     entries(adapter.resources).forEach(([resourceKey, resource, resourceName]) => {
+      if (!resource || typeof resource !== "object") {
+        return;
+      }
       const resourcePath = [...adapterPath, "resources", resourceKey];
-      add(`resource '${resourceName}'`, resource, resourcePath);
-      entries(resource && resource.operations).forEach(([operationKey, operation, name]) => {
+      const operations = entries(resource.operations);
+      let resourceNames = restNames(adapter, resource, null);
+      operations.forEach(([, operation]) => {
+        const operationNames = resourceNames && operation && typeof operation === "object"
+          ? restNames(adapter, resource, operation) : null;
+        resourceNames = operationNames
+          ? new Set([...resourceNames, ...operationNames]) : null;
+      });
+      add(`resource '${resourceName}'`, resource, resourcePath, resourceNames);
+      operations.forEach(([operationKey, operation, name]) => {
         add(`operation '${resourceName}.${name}'`, operation,
-          [...resourcePath, "operations", operationKey]);
+          [...resourcePath, "operations", operationKey],
+          operation && typeof operation === "object"
+            ? restNames(adapter, resource, operation) : null);
       });
     });
   } else if (adapter.type === "mcp") {
     entries(adapter.tools).forEach(([toolKey, tool, toolName]) => {
-      add(`tool '${toolName}'`, tool, [...adapterPath, "tools", toolKey]);
+      let names = null;
+      if (tool && typeof tool === "object" && !tool.ref && !hasSets(tool)) {
+        names = new Set();
+        addInputNames(names, adapter.inputParameters);
+        addInputNames(names, tool.inputParameters);
+      }
+      add(`tool '${toolName}'`, tool, [...adapterPath, "tools", toolKey], names);
     });
     entries(adapter.resources).forEach(([resourceKey, resource, resourceName]) => {
       add(`resource '${resourceName}'`, resource, [...adapterPath, "resources", resourceKey]);

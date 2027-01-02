@@ -1,0 +1,117 @@
+# Spectral fixture — ikanos-authorization-policy-replaces-scopes MUST FIRE (issue #1068).
+#
+# - resource 'records': a policy-only block replaces the adapter's, dropping scope records.read.
+# - resource 'files' (forward): the same, on a forwarded resource.
+# - operation 'archive.get-archived': a policy-only block replaces its resource's, dropping
+#   scope records.read.
+# - tool 'read-record': a policy-only block replaces the MCP adapter's, dropping claim role.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Authorization policy replaces scopes — violations"
+  description: "Negative fixture: policy-only blocks that drop broader scopes and claims."
+
+capability:
+  consumes:
+    - type: "http"
+      namespace: "entitlements"
+      description: "Entitlements service."
+      baseUri: "https://entitlements.example.org/v1"
+      resources:
+        decision:
+          path: "/decide"
+          queryParameters: [user]
+          operations:
+            can-read:
+              method: "GET"
+  aggregates:
+    - namespace: "records"
+      title: "Records"
+      flows:
+        read-record:
+          description: "Reads a record."
+          outputParameters:
+            status:
+              type: "string"
+              value: "read"
+  exposes:
+    - type: "rest"
+      port: 8080
+      path: "/api"
+      namespace: "records-rest"
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/api"
+        scopes: ["records.read"]
+      authorization:
+        scopes: ["records.read"]
+      resources:
+        records:
+          path: "/records"
+          description: "Records."
+          authorization:
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          operations:
+            list-records:
+              method: "GET"
+              description: "Lists records."
+              ref: "records.read-record"
+        files:
+          path: "/files/{{name}}"
+          description: "Forwarded files."
+          authorization:
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          forward:
+            targetNamespace: "entitlements"
+        archive:
+          path: "/archive"
+          description: "Archived records."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          operations:
+            get-archived:
+              method: "GET"
+              description: "Reads the archive."
+              authorization:
+                policy:
+                  call: "entitlements.can-read"
+                  with:
+                    user: "{{auth.claims.sub}}"
+                  allow: "$.allowed == true"
+              ref: "records.read-record"
+    - type: "mcp"
+      port: 8081
+      path: "/mcp"
+      namespace: "records-mcp"
+      description: "Record tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/mcp"
+      authorization:
+        claims:
+          role: ["clerk"]
+      tools:
+        read-record:
+          description: "Reads the latest record of the registry."
+          authorization:
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          ref: "records.read-record"

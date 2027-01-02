@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes.mcp;
 
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.AuthorizationPolicies;
 import io.ikanos.engine.exposes.CacheScopes;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.RequestSlot;
@@ -576,7 +577,9 @@ final class RestletMcpServer {
      * answers to the adapter's requirement and gets no response. A
      * request without a credential, let through by {@code authentication.required: false}, may
      * only make the requests {@link ProtocolDispatcher#allowsAnonymous} accepts: any other gets
-     * the 401 challenge of the adapter's authentication (#1291).
+     * the 401 challenge of the adapter's authentication (#1291). After the call, it marks the
+     * HTTP response of a call a tool's policy refused, so the MCP endpoint answers {@code 403}
+     * (#1068, {@link AuthorizationPolicies#applyRefusal}).
      */
     static McpInterceptor authorization(ProtocolDispatcher dispatcher) {
         return (message, context, chain) -> {
@@ -609,7 +612,20 @@ final class RestletMcpServer {
                     }
                 }
             }
-            return chain.proceed(message, context);
+            if (response == null || !(message instanceof JsonRpc.JSONRPCRequest)) {
+                return chain.proceed(message, context);
+            }
+            // A call its tool's policy refused answers -32600 "Forbidden", which the MCP server
+            // writes as 400: mark the response so the filter in front of it answers 403 (#1068)
+            return chain.proceed(message, context).map(answer -> {
+                if (answer.error() != null
+                        && Integer.valueOf(INVALID_REQUEST).equals(answer.error().code())
+                        && answer.error().message() != null
+                        && answer.error().message().startsWith(AuthorizationPolicies.FORBIDDEN)) {
+                    AuthorizationPolicies.markRefused(response);
+                }
+                return answer;
+            });
         };
     }
 

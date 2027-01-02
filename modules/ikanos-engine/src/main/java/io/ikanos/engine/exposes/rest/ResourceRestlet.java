@@ -18,6 +18,7 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.MediaType;
+import org.restlet.data.Reference;
 import org.restlet.data.Status;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
@@ -36,6 +37,7 @@ import io.ikanos.engine.execution.Executions;
 import io.ikanos.engine.execution.InputDeclinedException;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.AuthorizationPolicies;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
@@ -55,6 +57,8 @@ import io.ikanos.spec.aggregates.RefInputs;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.rest.RestPaths;
 import io.ikanos.spec.exposes.rest.RestServerForwardSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
@@ -184,9 +188,10 @@ public class ResourceRestlet extends Restlet {
 
             if (!handled && getResourceSpec().getForward() != null) {
                 // A forwarded call has no operation: the resource's (else adapter's) authorization
-                handled = !AccessControl.enforce(
-                        AccessControl.effective(getServerSpec(), getResourceSpec(), null),
-                        request, response)
+                AuthorizationSpec requirement =
+                        AccessControl.effective(getServerSpec(), getResourceSpec(), null);
+                handled = !AccessControl.enforce(requirement, request, response)
+                        || !allowedByForwardPolicy(requirement, request, response)
                         || handleFromForwardSpec(request, response);
             }
 
@@ -263,9 +268,9 @@ public class ResourceRestlet extends Restlet {
 
                 // Refuse a token that lacks the operation's scopes or claims before reading any
                 // input or calling any upstream (#999)
-                if (!AccessControl.enforce(
-                        AccessControl.effective(getServerSpec(), getResourceSpec(), serverOp),
-                        request, response)) {
+                AuthorizationSpec requirement =
+                        AccessControl.effective(getServerSpec(), getResourceSpec(), serverOp);
+                if (!AccessControl.enforce(requirement, request, response)) {
                     return true;
                 }
 
@@ -288,6 +293,17 @@ public class ResourceRestlet extends Restlet {
                 // here, from the token, so no request input can supply or replace them.
                 CallerClaims.putInto(inputParameters, CallerClaims.of(request));
 
+                // A policy that reads the request decides now, before the operation's 'with'
+                // and any other upstream call (#1068)
+                if (!allowedByPolicy(requirement, serverOp, inputParameters, response)) {
+                    return true;
+                }
+
+                // The caller's inputs, as the policy read them: an operation in rounds records
+                // these, so each answer asks the policy with the same inputs and applies 'with'
+                // again (runForRounds)
+                Map<String, Object> requestInputs = new HashMap<>(inputParameters);
+
                 // Include operation-level 'with' parameters for template resolution
                 try {
                     OperationStepExecutor.mergeWithParameters(serverOp.getWith(), inputParameters,
@@ -301,7 +317,7 @@ public class ResourceRestlet extends Restlet {
 
                 // An operation that may ask its caller answers in rounds (202, then answers)
                 if (inputRequests != null && inputRequests.applies(serverOp)) {
-                    inputRequests.first(this, serverOp, request, response, inputParameters);
+                    inputRequests.first(this, serverOp, request, response, requestInputs);
                     return true;
                 }
                 return runOperation(serverOp, request, response, inputParameters);
@@ -446,10 +462,17 @@ public class ResourceRestlet extends Restlet {
      * the journal can keep: {@code status}, {@code mediaType} and a text {@code body}. A question
      * ends the round with an {@link InputRequiredException}, propagated to the caller.
      *
+     * <p>{@code inputParameters} are the caller's inputs, before the operation's {@code with},
+     * which is applied here on every round: the handle and the journal keep the inputs the
+     * policy reads, so an answer asks it with the same ones (#1068).</p>
+     *
      * @throws IllegalStateException when the operation answers with a body that is not text,
      *         which a round cannot keep
      */
-    JsonNode runForRounds(RestServerOperationSpec serverOp, Map<String, Object> inputParameters) {
+    JsonNode runForRounds(RestServerOperationSpec serverOp, Map<String, Object> requestInputs) {
+        Map<String, Object> inputParameters = new HashMap<>(requestInputs);
+        OperationStepExecutor.mergeWithParameters(serverOp.getWith(), inputParameters,
+                getServerSpec().getNamespace());
         Request request = new Request();
         Response scratch = new Response(request);
         IN_ROUND.set(true);
@@ -946,6 +969,100 @@ public class ResourceRestlet extends Restlet {
         if (!missing.isEmpty()) {
             throw new CallerClaimMissingException(missing);
         }
+    }
+
+    /**
+     * Asks the policy of an operation's call, if its requirement has one (#1068), with the
+     * operation's inputs and the caller's claims: the first request, and each request that
+     * answers a round of input requests, which runs the operation again.
+     *
+     * @return whether the call may go through; when not, the response is the refusal
+     */
+    boolean allowedByPolicy(AuthorizationSpec requirement, RestServerOperationSpec operation,
+            Map<String, Object> inputs, Response response) {
+        AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
+                AuthorizationPolicies.of(requirement), inputs, stepExecutor,
+                "REST operation '" + operation.getMethod() + " " + getResourceSpec().getPath()
+                        + "'");
+        if (!decision.allowed()) {
+            refuse(response, decision);
+        }
+        return decision.allowed();
+    }
+
+    /**
+     * Asks the policy of a forwarded call, if its requirement has one (#1068). A forward reads no
+     * declared input, and its body goes upstream unread: the policy reads the variables of the
+     * resource path, in either placeholder form, percent-decoded, and the caller's claims.
+     *
+     * <p>The upstream gets the raw path, so a variable that the upstream could read as another
+     * resource than the policy did is refused with {@code 400} before the policy is asked: a
+     * {@code .} or {@code ..} segment, raw or encoded, or an encoded {@code /} or {@code \}.
+     * A variable the request lacks refuses the call (fail closed).</p>
+     *
+     * @return whether the call may be forwarded; when not, the response is the refusal
+     */
+    boolean allowedByForwardPolicy(AuthorizationSpec requirement, Request request,
+            Response response) {
+        if (AuthorizationPolicies.of(requirement) == null) {
+            return true;
+        }
+        Map<String, Object> inputs = new HashMap<>();
+        for (String name : RestPaths.placeholders(getResourceSpec().getPath())) {
+            if (!(request.getAttributes().get(name) instanceof String raw)) {
+                refuse(response, new AuthorizationPolicies.Decision(false, null));
+                return false;
+            }
+            String decoded = forwardedVariable(raw);
+            if (decoded == null) {
+                response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                response.setEntity("Bad Request: the path variable '" + name
+                        + "' holds a dot segment, a separator or a ';'", MediaType.TEXT_PLAIN);
+                return false;
+            }
+            inputs.put(name, decoded);
+        }
+        CallerClaims.putInto(inputs, CallerClaims.of(request));
+        AuthorizationPolicies.Decision decision = AuthorizationPolicies.decide(
+                requirement.getPolicy(), inputs, stepExecutor,
+                "REST resource '" + getResourceSpec().getPath() + "'");
+        if (!decision.allowed()) {
+            refuse(response, decision);
+        }
+        return decision.allowed();
+    }
+
+    /**
+     * The value of a forwarded path variable as the policy reads it, percent-decoded, or
+     * {@code null} when the upstream, which gets it raw, could read it as another resource: it
+     * holds a {@code .} or {@code ..} segment, raw or encoded, an encoded {@code /} or
+     * {@code \}, or a {@code ;}, raw or encoded, which some servers strip from a segment with
+     * what follows it ({@code ..;/}). A {@code +} stays a {@code +}: in a path it is not a space.
+     */
+    static String forwardedVariable(String raw) {
+        String lower = raw.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("%2f") || lower.contains("%5c") || lower.contains("%3b")
+                || raw.indexOf('\\') >= 0 || raw.indexOf(';') >= 0) {
+            return null;
+        }
+        // Reference.decode is form decoding, which reads '+' as a space
+        String decoded = Reference.decode(raw.replace("+", "%2B"));
+        for (String segment : decoded.split("/", -1)) {
+            if (".".equals(segment) || "..".equals(segment)) {
+                return null;
+            }
+        }
+        return decoded;
+    }
+
+    /**
+     * Refuses a call its policy did not allow (#1068): a plain {@code 403}, without the
+     * {@code insufficient_scope} challenge, since no other token would change the answer, and
+     * without the policy's answer.
+     */
+    static void refuse(Response response, AuthorizationPolicies.Decision decision) {
+        response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+        response.setEntity(decision.message(), MediaType.TEXT_PLAIN);
     }
 
     /**

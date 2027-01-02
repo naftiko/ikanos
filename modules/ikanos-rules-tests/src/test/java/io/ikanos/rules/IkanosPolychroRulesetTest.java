@@ -913,6 +913,106 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Authorization policy (#1068)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void policyRuleShouldNotFireOnPoliciesThatCallAConsumedOperation() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-authorization-"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAnOperationTheConsumedAdapterDoesNotDeclare() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "calls 'entitlements.can-write', whose consumed adapter 'entitlements' has no"
+                + " operation 'can-write'"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAFlowOrAnUnknownNamespace() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "calls 'records.read-record', which names no consumed adapter"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAnAllowRuleThatDoesNotParse() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-record' does not parse"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnANonAsciiSpaceAsTheLoadDoes() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-archive' does not parse"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAPlaceholderNamingNoInputOfAForward() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'policy' on resource 'files' reads '{{owner}}' in 'with', which names no input"),
+            result.output());
+        assertFalse(result.output().contains("reads '{{name}}'"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAPlaceholderNamingNoInputOfATool() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'policy' on tool 'check-record' reads '{{folder}}' in 'with', which names no"
+                + " input"), result.output());
+        assertFalse(result.output().contains("reads '{{record}}'"), result.output());
+        assertTrue(result.output().contains("reads 'records-mcp.shelf' in 'with'"),
+            result.output());
+        assertTrue(result.output().contains("reads '{{box}}' in 'with'"), result.output());
+        assertTrue(result.output().contains("uses a section, partial or delimiter tag in"
+            + " 'with.list'"), result.output());
+    }
+
+    @Test
+    public void policyRuleShouldFireOnAnExponentOrAnIndexTheLoadRefuses() {
+        LintResult result = lintFixture("rules/polychro-authorization-policy-violations.yaml");
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-huge' does not parse"), result.output());
+        assertTrue(result.output().contains(
+            "The 'allow' of the 'policy' on tool 'read-far' does not parse"), result.output());
+    }
+
+    @Test
+    public void policyReplacesRuleShouldNotFireWhenThePolicyRepeatsTheBroaderScopes() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-authorization-policy-replaces-compliant.yaml", "warn");
+        assertFalse(result.output().contains("ikanos-authorization-policy-replaces-scopes"),
+            result.output());
+    }
+
+    @Test
+    public void policyReplacesRuleShouldFireOnResourceForwardOperationAndTool() {
+        LintResult result =
+            lintFixtureAtSeverity("rules/polychro-authorization-policy-replaces-violations.yaml",
+                "warn");
+        String output = result.output();
+        assertTrue(output.contains("The 'authorization' on resource 'records' sets a 'policy'"
+            + " without 'scopes' or 'claims', so it replaces the one on the adapter and no longer"
+            + " requires its scopes [records.read]"), output);
+        assertTrue(output.contains("The 'authorization' on resource 'files' sets a 'policy'"),
+            output);
+        assertTrue(output.contains("The 'authorization' on operation 'archive.get-archived' sets a"
+            + " 'policy' without 'scopes' or 'claims', so it replaces the one on resource"
+            + " 'archive'"), output);
+        assertTrue(output.contains("The 'authorization' on tool 'read-record' sets a 'policy'"
+            + " without 'scopes' or 'claims', so it replaces the one on the adapter and no longer"
+            + " requires its claims [role]"), output);
+        assertTrue(output.contains("ikanos-authorization-policy-replaces-scopes"), output);
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // Anonymous access (#1291)
     // ────────────────────────────────────────────────────────────────
 

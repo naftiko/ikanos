@@ -66,6 +66,13 @@ class McpFileUploadsIntegrationTest {
     private final Map<String, Stored> objects = new ConcurrentHashMap<>();
     private final List<String> imported = new ArrayList<>();
     private final List<Long> presignedFor = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** What the entitlements service answers, and how often it was asked (#1068). */
+    private final java.util.concurrent.atomic.AtomicBoolean granted =
+            new java.util.concurrent.atomic.AtomicBoolean(true);
+    private final java.util.concurrent.atomic.AtomicInteger decisions =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger heads =
+            new java.util.concurrent.atomic.AtomicInteger();
     private Capability capability;
     private HttpServer upstream;
     private HttpClient http;
@@ -204,6 +211,15 @@ class McpFileUploadsIntegrationTest {
                             inputParameters:
                               Range:
                                 in: header
+                  - namespace: entitlements
+                    type: http
+                    baseUri: http://127.0.0.1:%d
+                    resources:
+                      decision:
+                        path: /decide
+                        operations:
+                          can-upload:
+                            method: GET
                   - namespace: records
                     type: http
                     baseUri: http://127.0.0.1:%d
@@ -238,8 +254,15 @@ class McpFileUploadsIntegrationTest {
                       plain-scan:
                         description: Import a scan sent inline.
                         ref: documents.plain-scan
+                      guarded-scan:
+                        description: Store a scan, for callers the entitlements service allows.
+                        authorization:
+                          policy:
+                            call: entitlements.can-upload
+                            allow: "$.allowed == true"
+                        ref: documents.refresh-scan
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, upstreamPort,
-                mcpPort, upstreamPort);
+                upstreamPort, mcpPort, upstreamPort);
         capability = new Capability(
                 IkanosMappers.lenientYaml().readValue(capabilityYaml, IkanosSpec.class));
         // The test upstreams are on loopback over http, which only files.allowedOrigins permits
@@ -350,6 +373,46 @@ class McpFileUploadsIntegrationTest {
         String key = imported.get(0);
         assertArrayEquals(PDF, objects.get(key).bytes());
         assertTrue(target.path("url").asString().endsWith("/objects/" + key));
+    }
+
+    @Test
+    void refusedCallShouldGetNoUploadTargetAndMakeNoPresignCall() throws Exception {
+        granted.set(false);
+
+        JsonNode response = callTool("guarded-scan", scanArguments(), null, true);
+
+        assertEquals(-32600, response.path("error").path("code").asInt(), response.toString());
+        assertFalse(response.toString().contains("/objects/"), response.toString());
+        assertTrue(presignedFor.isEmpty(), "The policy must decide before the presign call");
+        assertEquals(1, decisions.get());
+    }
+
+    @Test
+    void retryShouldBeRefusedBeforeTheVerifyCallOnceTheGrantIsWithdrawn() throws Exception {
+        JsonNode first = callTool("guarded-scan", scanArguments(), null, true).path("result");
+        assertEquals("upload_required", first.path("resultType").asString(), first.toString());
+        put(first.path("uploads").get(0), PDF);
+        granted.set(false);
+
+        JsonNode retry = callTool("guarded-scan", scanArguments(),
+                first.path("requestState").asString(), true);
+
+        assertEquals(-32600, retry.path("error").path("code").asInt(), retry.toString());
+        assertEquals(0, heads.get(), "The policy must decide before the verify call");
+        assertTrue(imported.isEmpty());
+    }
+
+    @Test
+    void allowedUploadShouldAskThePolicyOncePerRequest() throws Exception {
+        JsonNode first = callTool("guarded-scan", scanArguments(), null, true).path("result");
+        put(first.path("uploads").get(0), PDF);
+
+        JsonNode result = callTool("guarded-scan", scanArguments(),
+                first.path("requestState").asString(), true).path("result");
+
+        assertFalse(result.path("isError").asBoolean(), result.toString());
+        assertEquals(1, imported.size());
+        assertEquals(2, decisions.get(), "One decision for the call, one for the retry");
     }
 
     @Test
@@ -607,11 +670,17 @@ class McpFileUploadsIntegrationTest {
                 return;
             }
             // A HEAD answer: the stored object's size and type, without its bytes
+            heads.incrementAndGet();
             exchange.getResponseHeaders().set("Content-Type", stored.type());
             exchange.getResponseHeaders().set("Content-Length",
                     Integer.toString(stored.bytes().length));
             exchange.sendResponseHeaders(200, -1);
             exchange.close();
+        });
+        server.createContext("/decide", exchange -> {
+            decisions.incrementAndGet();
+            respond(exchange, 200, ("{\"allowed\": " + granted.get() + "}")
+                    .getBytes(StandardCharsets.UTF_8));
         });
         server.createContext("/imports", exchange -> {
             synchronized (imported) {

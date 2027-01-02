@@ -1,0 +1,130 @@
+# Spectral fixture — ikanos-authorization-policy-replaces-scopes MUST NOT FIRE (issue #1068).
+#
+# Each block that sets a policy repeats the scopes or claims of the block it replaces, except
+# tool 'browse-records', an anonymous one, which cannot list them.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Authorization policy replaces scopes — compliant"
+  description: "Positive fixture: policies next to the scopes and claims they keep."
+
+capability:
+  consumes:
+    - type: "http"
+      namespace: "entitlements"
+      description: "Entitlements service."
+      baseUri: "https://entitlements.example.org/v1"
+      resources:
+        decision:
+          path: "/decide"
+          queryParameters: [user]
+          operations:
+            can-read:
+              method: "GET"
+  aggregates:
+    - namespace: "records"
+      title: "Records"
+      flows:
+        read-record:
+          description: "Reads a record."
+          outputParameters:
+            status:
+              type: "string"
+              value: "read"
+  exposes:
+    - type: "rest"
+      port: 8080
+      path: "/api"
+      namespace: "records-rest"
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/api"
+        scopes: ["records.read"]
+      authorization:
+        scopes: ["records.read"]
+      resources:
+        records:
+          path: "/records"
+          description: "Records."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          operations:
+            list-records:
+              method: "GET"
+              description: "Lists records."
+              ref: "records.read-record"
+        files:
+          path: "/files/{{name}}"
+          description: "Forwarded files."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          forward:
+            targetNamespace: "entitlements"
+        archive:
+          path: "/archive"
+          description: "Archived records."
+          authorization:
+            scopes: ["records.read"]
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          operations:
+            get-archived:
+              method: "GET"
+              description: "Reads the archive."
+              authorization:
+                scopes: ["records.read"]
+                policy:
+                  call: "entitlements.can-read"
+                  with:
+                    user: "{{auth.claims.sub}}"
+                  allow: "$.allowed == true"
+              ref: "records.read-record"
+    - type: "mcp"
+      port: 8081
+      path: "/mcp"
+      namespace: "records-mcp"
+      description: "Record tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/mcp"
+        required: false
+      authorization:
+        claims:
+          role: ["clerk"]
+      tools:
+        read-record:
+          description: "Reads the latest record of the registry."
+          authorization:
+            claims:
+              role: ["clerk"]
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "{{auth.claims.sub}}"
+              allow: "$.allowed == true"
+          ref: "records.read-record"
+        browse-records:
+          description: "Lists the public records of the registry for any caller."
+          authorization:
+            access: "anonymous"
+            policy:
+              call: "entitlements.can-read"
+              with:
+                user: "guest"
+              allow: "$.allowed == true"
+          ref: "records.read-record"

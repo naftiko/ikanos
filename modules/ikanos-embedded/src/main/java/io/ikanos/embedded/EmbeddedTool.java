@@ -27,9 +27,12 @@ import io.modelcontextprotocol.spec.McpSchema;
  * keep tools of several capabilities apart.</p>
  *
  * <p>{@link #call} runs the tool without the checks an MCP endpoint makes before
- * {@code tools/call}: the application calling it is the trust boundary. In particular the tool's
- * {@code authorization} requirement ({@link #authorization()}) is not checked; a bridge that serves
- * callers of different rights checks it before calling.</p>
+ * {@code tools/call}: the application calling it is the trust boundary. In particular the scopes
+ * and claims of the tool's {@code authorization} requirement ({@link #authorization()}) are not
+ * checked; a bridge that serves callers of different rights checks them before calling. Its
+ * {@code policy} (#1068) is asked, by the engine, on this path too: with the caller's claims only
+ * when the application binds them around the call with {@code CallerClaims.runAs}, so a policy
+ * that reads a claim refuses the call otherwise.</p>
  */
 public final class EmbeddedTool {
 
@@ -103,7 +106,8 @@ public final class EmbeddedTool {
     /**
      * @return the authorization the tool's MCP endpoint requires of a caller before
      *     {@code tools/call} (the tool's own, else its exposes block's), or {@code null} for none;
-     *     {@link #call} does not check it
+     *     {@link #call} does not check its scopes and claims, but the engine asks its
+     *     {@code policy}
      */
     public AuthorizationSpec authorization() {
         return authorization;
@@ -118,7 +122,8 @@ public final class EmbeddedTool {
 
     /**
      * Runs the tool. Never throws for an engine failure: the exception is logged with the tool's
-     * name and replaced by a {@link ToolOutcome.Failure} that names the tool only.
+     * name and replaced by a {@link ToolOutcome.Failure} that names the tool only. A call the
+     * tool's {@code policy} refuses ends that way too (#1068).
      *
      * @param arguments the tool's arguments; {@code null} for none
      * @return how the call ended

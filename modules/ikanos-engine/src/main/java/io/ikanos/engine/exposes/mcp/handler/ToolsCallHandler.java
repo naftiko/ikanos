@@ -18,6 +18,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.AuthorizationPolicies;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
@@ -52,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_REQUEST;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -134,13 +136,19 @@ public class ToolsCallHandler extends McpCallHandler {
             // the retry that presents its requestState runs the tool once the bytes are
             // confirmed. Before any task is created, as the draft asks.
             McpFileUploads uploads = adapter.getFileUploads();
+            // A policy decides before the upload round makes any upstream call (a presign, a
+            // verify, a hosted slot), on the initial call and on the retry; the tool then does
+            // not ask again for this request (#1068)
+            boolean allowed = false;
             if (uploads != null && uploads.takesUploads(toolName)) {
+                allowed = adapter.getToolHandler().allowedBeforeUpload(toolName, arguments);
                 HandlerResult uploadRound = uploadRound(uploads, idNode, params, toolName,
-                        argumentsNode, arguments, capabilities, principal);
+                        argumentsNode, arguments, capabilities, principal, allowed);
                 if (uploadRound != null) {
                     return uploadRound;
                 }
             }
+            boolean askedAlready = allowed;
 
             // The adapter advertises upload, and this tool cannot take a file out of band: a
             // request that did not declare upload is told which capability it lacks, not that
@@ -177,9 +185,16 @@ public class ToolsCallHandler extends McpCallHandler {
                     // whether it came without a credential, for the reads it makes
                     Map<String, Object> caller = CallerClaims.current();
                     boolean anonymous = CallerClaims.isAnonymous();
+                    // A policy decides before the task exists, so a refused call is refused
+                    // now, not as a failed task (#1068)
+                    boolean decided = askedAlready
+                            || adapter.getToolHandler().allowedBeforeTask(toolName, arguments);
+                    // Only the first run skips the policy: any later run asks again
+                    java.util.function.Supplier<ObjectNode> work = AuthorizationPolicies
+                            .allowedOnce(decided, () -> callTool(toolName, arguments));
                     return new HandlerSuccessResult(adapter.getTaskService().create(entry,
-                            principal, argumentsNode, () -> CallerClaims.runAs(caller, anonymous,
-                                    () -> callTool(toolName, arguments))));
+                            principal, argumentsNode,
+                            () -> CallerClaims.runAs(caller, anonymous, work)));
                 }
                 // A client without tasks is answered synchronously only when the flow is expected
                 // to finish within the synchronous budget.
@@ -196,15 +211,38 @@ public class ToolsCallHandler extends McpCallHandler {
             boolean downloads = capabilities.acceptsDownloads();
             return inRounds(idNode, params, "Tool '" + toolName + "'", toolName,
                     argumentsNode, () -> McpFiles.withDownloads(downloads,
-                            () -> callTool(toolName, arguments)));
+                            () -> askedAlready
+                                    ? AuthorizationPolicies.runAllowed(
+                                            () -> callTool(toolName, arguments))
+                                    : callTool(toolName, arguments)));
         } catch (IllegalArgumentException e) {
             // An unknown tool, or a request the server can't take before the tool runs: a
             // protocol error. A bad argument the tool raises is a tool result (callTool).
             Context.getCurrentLogger().log(Level.SEVERE, "Error handling tools call", e);
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
+            AuthorizationPolicies.PolicyDeniedException denied =
+                    AuthorizationPolicies.PolicyDeniedException.find(e);
+            if (denied != null) {
+                return forbidden(idNode, denied);
+            }
             return new HandlerSuccessResult(executionFailure(e));
         }
+    }
+
+    /**
+     * The answer to a call its tool's policy refused (#1068): the JSON-RPC error of a call whose
+     * token lacks a scope, {@code -32600} "Forbidden", and {@code 403} on the HTTP response, without the
+     * {@code insufficient_scope} challenge, since no other token would change the answer. The message never carries the policy's answer; it names the error
+     * reference when the policy failed rather than refused. The MCP server answers a
+     * {@code -32600} error with {@code 400}, so the authorization interceptor marks the HTTP
+     * response and the MCP endpoint's filter sets {@code 403} once the reply is written
+     * ({@link AuthorizationPolicies#applyRefusal}).
+     */
+    static HandlerResult forbidden(JsonNode idNode,
+            AuthorizationPolicies.PolicyDeniedException denied) {
+        return new HandlerFailureResult(INVALID_REQUEST, buildJsonRpcError(idNode,
+                INVALID_REQUEST.getCode(), denied.getMessage()));
     }
 
     /**
@@ -221,7 +259,8 @@ public class ToolsCallHandler extends McpCallHandler {
      */
     private HandlerResult uploadRound(McpFileUploads uploads, JsonNode idNode, JsonNode params,
             String toolName, JsonNode argumentsNode, Map<String, Object> arguments,
-            RequestClientCapabilities capabilities, String principal) throws Exception {
+            RequestClientCapabilities capabilities, String principal, boolean allowed)
+            throws Exception {
         String digest = McpRequestState.digest(METHOD_NAME, toolName, argumentsNode);
         String token = params.path("requestState").asString(null);
         if (token != null && !token.isEmpty()) {
@@ -260,7 +299,10 @@ public class ToolsCallHandler extends McpCallHandler {
             try {
                 return new HandlerSuccessResult(FileInputs.withUploads(confirmed,
                         () -> McpFiles.withDownloads(downloads,
-                                () -> callTool(toolName, arguments))));
+                                () -> allowed
+                                        ? AuthorizationPolicies.runAllowed(
+                                                () -> callTool(toolName, arguments))
+                                        : callTool(toolName, arguments))));
             } finally {
                 if (singleUse) {
                     // The state is claimed: no retry can read the bytes again, so they free
@@ -606,6 +648,10 @@ public class ToolsCallHandler extends McpCallHandler {
         } catch (IllegalArgumentException e) {
             Context.getCurrentLogger().log(Level.FINE, "Invalid arguments for " + name, e);
             return toolError("Invalid arguments for " + name + ": " + e.getMessage());
+        } catch (AuthorizationPolicies.PolicyDeniedException e) {
+            // Refused by its policy (#1068): a tool error for that call only, as any failure
+            // of one call of the batch
+            return toolError(name + ": " + e.getMessage());
         } catch (Exception e) {
             return executionFailure(e);
         }
@@ -673,7 +719,9 @@ public class ToolsCallHandler extends McpCallHandler {
 
             result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
             return result;
-        } catch (UnknownToolException | InputRequiredException e) {
+        } catch (UnknownToolException | InputRequiredException
+                | AuthorizationPolicies.PolicyDeniedException e) {
+            // A call its policy refused (#1068) is refused as a request, not as a tool result
             throw e;
         } catch (IllegalArgumentException e) {
             Context.getCurrentLogger().log(Level.FINE, "Invalid arguments for " + toolName, e);

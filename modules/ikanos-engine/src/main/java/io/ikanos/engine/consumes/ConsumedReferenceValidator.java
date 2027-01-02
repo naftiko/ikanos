@@ -23,6 +23,7 @@ import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
@@ -53,6 +54,9 @@ import io.ikanos.spec.util.OperationStepSpec;
  *       capability's key, so a caller could reach objects outside the forwarded prefix (#954).
  *       It also keeps the engine's own {@code X-Amz-Date}, {@code X-Amz-Security-Token} and
  *       {@code X-Amz-Content-Sha256} from being set by a caller.</li>
+ *   <li>The {@code call} of an {@code authorization.policy} must name an operation of a consumed
+ *       adapter: unlike a {@code call:}, a namespace that no consumed adapter declares is an error,
+ *       since a policy has no mock to fall back to and would refuse every call (#1068).</li>
  * </ul>
  */
 public final class ConsumedReferenceValidator {
@@ -106,6 +110,7 @@ public final class ConsumedReferenceValidator {
             String resourceLabel = "REST resource '" + resource.getPath() + "' in '"
                     + rest.getNamespace() + "'";
             checkForward(resource.getForward(), resourceLabel, clientAdapters);
+            checkPolicy(resource.getAuthorization(), resourceLabel, clientAdapters);
             if (resource.getOperations() == null) {
                 continue;
             }
@@ -114,6 +119,7 @@ public final class ConsumedReferenceValidator {
                         + resource.getPath() + "' in '" + rest.getNamespace() + "'";
                 checkCall(operation.getCall(), where, clientAdapters);
                 checkSteps(operation.getSteps(), where, clientAdapters);
+                checkPolicy(operation.getAuthorization(), where, clientAdapters);
             }
         }
     }
@@ -124,6 +130,7 @@ public final class ConsumedReferenceValidator {
                 String where = "MCP tool '" + tool.getKey() + "' in '" + mcp.getNamespace() + "'";
                 checkCall(tool.getValue().getCall(), where, clientAdapters);
                 checkSteps(tool.getValue().getSteps(), where, clientAdapters);
+                checkPolicy(tool.getValue().getAuthorization(), where, clientAdapters);
             }
         }
         if (mcp.getResources() != null) {
@@ -169,6 +176,30 @@ public final class ConsumedReferenceValidator {
             }
         }
         ForwardResponseHeaders.validate(forward.getTrustedResponseHeaders(), where);
+    }
+
+    /**
+     * The {@code call} of a policy names an operation of a consumed adapter, whatever the
+     * namespace: a policy decides with a consumed operation only (#1068).
+     */
+    private static void checkPolicy(AuthorizationSpec requirement, String where,
+            List<ClientAdapter> clientAdapters) {
+        if (requirement == null || requirement.getPolicy() == null) {
+            return;
+        }
+        String reference = requirement.getPolicy().getCall();
+        QualifiedName target = QualifiedName.parse(reference);
+        ClientAdapter adapter = target != null ? adapterFor(target.namespace(), clientAdapters)
+                : null;
+        if (adapter == null) {
+            throw new IllegalArgumentException("The authorization policy of " + where
+                    + " calls '" + reference + "', which names no consumed adapter's operation");
+        }
+        if (!adapter.declaresOperation(target.name())) {
+            throw new IllegalArgumentException("Consumed namespace '" + target.namespace()
+                    + "' has no operation '" + target.name() + "' (called from the authorization"
+                    + " policy of " + where + ")");
+        }
     }
 
     private static void checkSteps(Map<String, OperationStepSpec> steps, String where,
