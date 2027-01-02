@@ -22,6 +22,7 @@ import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidatorSupplier;
 import io.modelcontextprotocol.json.schema.jackson3.DefaultJsonSchemaValidator;
+import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.util.McpServiceLoader;
 
 /**
@@ -89,6 +90,22 @@ final class McpSchemaValidation extends McpJsonDefaults {
                 installedOn = loader;
             }
         }
+    }
+
+    /**
+     * Checks a tool's arguments against its {@code inputSchema} with the validator, and in the
+     * words, of a direct {@code tools/call}, for a call the SDK does not see: one that the call
+     * meta-tool runs.
+     *
+     * @param tool the tool, as advertised
+     * @param arguments the arguments, never {@code null}
+     * @return why they are refused, or {@code null} when they fit the schema
+     */
+    static String refusal(McpSchema.Tool tool, Map<String, Object> arguments) {
+        install();
+        JsonSchemaValidator.ValidationResponse response = McpJsonDefaults.getSchemaValidator()
+                .validate(tool.inputSchema(), arguments);
+        return response.valid() ? null : "Invalid arguments: " + response.errorMessage();
     }
 
     /**

@@ -915,6 +915,19 @@ public class McpServerAdapter extends ServerAdapter {
         return tools;
     }
 
+    /**
+     * Why a direct {@code tools/call} of the tool refuses these arguments: they break its
+     * {@code inputSchema}, which the SDK checks before a handler runs. The call meta-tool asks
+     * it for each tool it runs, since the SDK only sees the meta-tool's own arguments (#1651).
+     *
+     * @param tool the tool, as advertised
+     * @param arguments the arguments, never {@code null}
+     * @return the message of the refusal, or {@code null} when the arguments fit the schema
+     */
+    public static String argumentsRefusal(McpSchema.Tool tool, Map<String, Object> arguments) {
+        return McpSchemaValidation.refusal(tool, arguments);
+    }
+
     /** @return the declared inputs of the tool, its own or its flow's, or an empty list */
     public List<InputParameterSpec> getToolInputParameters(String toolName) {
         return toolHandler.getInputParameters(toolName);

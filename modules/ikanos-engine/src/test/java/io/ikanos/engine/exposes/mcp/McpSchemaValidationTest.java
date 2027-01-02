@@ -16,6 +16,8 @@ package io.ikanos.engine.exposes.mcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,6 +27,7 @@ import io.ikanos.spec.util.IkanosMappers;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator.ValidationResponse;
+import io.modelcontextprotocol.spec.McpSchema;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -98,6 +101,24 @@ class McpSchemaValidationTest {
         assertFalse(validator.validates());
         assertTrue(response.valid(), "response: " + response);
         assertEquals("{\"count\":\"three\"}", response.jsonStructuredOutput());
+    }
+
+    @Test
+    void refusalShouldSayWhyArgumentsBreakTheInputSchema() {
+        McpSchema.Tool tool = McpSchema.Tool.builder("count-items", SCHEMA).build();
+
+        String refusal = McpSchemaValidation.refusal(tool, Map.of("count", "three"));
+
+        assertNotNull(refusal);
+        assertTrue(refusal.startsWith("Invalid arguments: "), refusal);
+        assertTrue(refusal.contains("/count: string found, integer expected"), refusal);
+    }
+
+    @Test
+    void refusalShouldBeNullWhenArgumentsFitTheInputSchema() {
+        McpSchema.Tool tool = McpSchema.Tool.builder("count-items", SCHEMA).build();
+
+        assertNull(McpSchemaValidation.refusal(tool, Map.of("count", 3)));
     }
 
     private static McpServerAdapter start() throws Exception {
