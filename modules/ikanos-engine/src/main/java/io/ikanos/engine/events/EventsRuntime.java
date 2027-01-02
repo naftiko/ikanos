@@ -1032,8 +1032,9 @@ public final class EventsRuntime {
             refreshBacklog();
             executions.retryOtherVersions();
             if (!timing && waitStore != null && waitStore.anyOpen()) {
-                // Left by a version that awaits, such as one whose run ended without it
-                timers.fireDue();
+                // Left by a version that awaits, such as one whose run ended without it. A limit,
+                // since the timers of an unknown trigger come due again after a while
+                timers.fireDue(PURGE_LIMIT);
             }
         } catch (RuntimeException e) {
             // A scheduled task that throws is never run again

@@ -100,6 +100,16 @@ class AwaitedEventsTest {
         assertFalse(runner.hasPendingUpdates(ended), "no timeout for a run that ended");
     }
 
+    @Test
+    void aPassOverTheTimersShouldEndEvenWhenTheyComeDueAgainAtOnce() {
+        waiting("a");
+        waiting("b");
+        clock.pass(Duration.ofHours(1));
+        DurableTimers timers = new DurableTimers(stores.queue(), "a", Map.of(
+                AwaitedEvents.TIMER_KIND, name -> java.util.Optional.of(clock.instant())));
+        assertEquals(5, timers.fireDue(5));
+    }
+
     private ExecutionId waiting(String run) {
         ExecutionId root = new ExecutionId(run);
         assertTrue(runner.start(ExecutionRequest.of(root, null), "event:" + REF,

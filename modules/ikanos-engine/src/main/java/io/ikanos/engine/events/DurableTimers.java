@@ -147,8 +147,18 @@ final class DurableTimers {
      * @return the number fired
      */
     int fireDue() {
+        return fireDue(Integer.MAX_VALUE);
+    }
+
+    /**
+     * Fires at most {@code limit} timers due now, those due first before the others: some may
+     * be due again before the last one fired.
+     *
+     * @return the number fired
+     */
+    int fireDue(int limit) {
         int fired = 0;
-        while (!stopping) {
+        while (!stopping && fired < limit) {
             Optional<Lease> claimed = queue.claim(owner, LEASE);
             if (claimed.isEmpty()) {
                 return fired;
