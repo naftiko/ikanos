@@ -121,6 +121,20 @@ class McpSchemaValidationTest {
         assertNull(McpSchemaValidation.refusal(tool, Map.of("count", 3)));
     }
 
+    /** An application that embeds the engine may have its own validator in the SDK (#1661). */
+    @Test
+    void refusalShouldLeaveTheValidatorOfTheSdkInPlace() {
+        // Loaders as the SDK first builds them
+        new McpJsonDefaults();
+        JsonSchemaValidator before = McpJsonDefaults.getSchemaValidator();
+        McpSchema.Tool tool = McpSchema.Tool.builder("count-items", SCHEMA).build();
+
+        assertNotNull(McpSchemaValidation.refusal(tool, Map.of("count", "three")));
+
+        assertSame(before, McpJsonDefaults.getSchemaValidator());
+        assertFalse(before instanceof McpSchemaValidation.Validator, "not the Ikanos one");
+    }
+
     private static McpServerAdapter start() throws Exception {
         IkanosSpec spec = IkanosMappers.lenientYaml()
                 .readValue(Files.readString(Path.of(CAPABILITY)), IkanosSpec.class);

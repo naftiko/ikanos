@@ -52,9 +52,13 @@ import io.modelcontextprotocol.util.McpServiceLoader;
  */
 final class McpSchemaValidation extends McpJsonDefaults {
 
-    /** The Ikanos supplier: one validator per loader, as the loader keeps what it returns. */
-    private static final JsonSchemaValidatorSupplier SUPPLIER =
-            () -> validator(DefaultJsonSchemaValidator::new);
+    /** The Ikanos supplier: every loader answers the one validator. */
+    private static final JsonSchemaValidatorSupplier SUPPLIER = () -> Shared.VALIDATOR;
+
+    /** The one validator, built on first use. */
+    private static final class Shared {
+        static final Validator VALIDATOR = validator(DefaultJsonSchemaValidator::new);
+    }
 
     /** A schema the probe of the SDK's validator checks a value against. */
     private static final Map<String, Object> PROBE_SCHEMA = Map.of("type", "object",
@@ -95,16 +99,16 @@ final class McpSchemaValidation extends McpJsonDefaults {
     /**
      * Checks a tool's arguments against its {@code inputSchema} with the validator, and in the
      * words, of a direct {@code tools/call}, for a call the SDK does not see: one that the call
-     * meta-tool runs.
+     * meta-tool runs, or an embedded one. It doesn't {@link #install()} the validator: an
+     * application that embeds the engine without a server keeps the one its own MCP SDK uses.
      *
      * @param tool the tool, as advertised
      * @param arguments the arguments, never {@code null}
      * @return why they are refused, or {@code null} when they fit the schema
      */
     static String refusal(McpSchema.Tool tool, Map<String, Object> arguments) {
-        install();
-        JsonSchemaValidator.ValidationResponse response = McpJsonDefaults.getSchemaValidator()
-                .validate(tool.inputSchema(), arguments);
+        JsonSchemaValidator.ValidationResponse response =
+                Shared.VALIDATOR.validate(tool.inputSchema(), arguments);
         return response.valid() ? null : "Invalid arguments: " + response.errorMessage();
     }
 
