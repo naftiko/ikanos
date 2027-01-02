@@ -89,7 +89,8 @@ public class ControlServerAdapter extends ServerAdapter {
         // The operator views of MCP Events and their purge, when the capability declares any
         if (declaresEvents(capability)) {
             for (String view : List.of(EventsResource.SOURCES, EventsResource.SUBSCRIPTIONS,
-                    EventsResource.WAITS, EventsResource.BUFFERS, EventsResource.PURGE)) {
+                    EventsResource.WAITS, EventsResource.BUFFERS, EventsResource.PURGE,
+                    EventsResource.ASYNCAPI)) {
                 router.attach("/events/" + view, EventsResource.class);
             }
         }

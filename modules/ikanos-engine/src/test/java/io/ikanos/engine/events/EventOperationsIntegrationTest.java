@@ -446,4 +446,16 @@ class EventOperationsIntegrationTest {
         assertEquals(1, capability.getEvents().purge(later, later).path("waits").asInt());
         assertEquals(0, waits(ExecutionStatus.COMPLETED));
     }
+
+    @Test
+    void controlPortShouldServeTheAsyncApiDocumentOfTheExposedEvents() throws Exception {
+        start(false);
+
+        JsonNode document = control("GET", "/events/asyncapi");
+
+        assertEquals("3.1.0", document.path("asyncapi").asString());
+        assertEquals(List.of("poll", "push", "webhook"), document.path("operations")
+                .path("shipyard.completions").path("bindings").path("mcp").path("deliveryModes")
+                .valueStream().map(JsonNode::asString).toList(), document.toString());
+    }
 }

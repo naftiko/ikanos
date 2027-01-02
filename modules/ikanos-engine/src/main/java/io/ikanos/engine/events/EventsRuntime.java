@@ -36,6 +36,7 @@ import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.restlet.ext.mcp.McpEventErrors;
 import org.restlet.ext.mcp.McpEventMode;
 import org.restlet.ext.mcp.McpEventType;
 import org.restlet.ext.mcp.McpEvents;
@@ -80,6 +81,7 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.validation.EventExpressions;
+import io.ikanos.validation.EventSchemas;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -479,10 +481,16 @@ public final class EventsRuntime {
         String owner = UUID.randomUUID().toString();
         for (Served adapter : adapters) {
             McpEvents events = adapter.adapter().getEvents();
+            Map<String, StoredSubscriptions.Schemas> schemas = new LinkedHashMap<>();
             for (ServedEvent event : adapter.events()) {
-                events.getTypes().add(McpEventType.of(event.name(), event.description(),
-                        McpServerAdapter.inputSchemaOf(event.inputParameters()),
-                        EventSchemas.payloadSchema(event.payload()), modes));
+                Map<String, Object> input = McpServerAdapter.inputSchemaOf(
+                        event.inputParameters());
+                Map<String, Object> payload = EventSchemas.payloadSchema(event.payload());
+                events.getTypes().add(McpEventType.of(event.name(), event.description(), input,
+                        payload, modes));
+                schemas.put(event.name(), new StoredSubscriptions.Schemas(
+                        IkanosMappers.json().valueToTree(input),
+                        IkanosMappers.json().valueToTree(payload)));
             }
             EventAccess access = new EventAccess(adapter.events(), clock);
             accesses.add(access);
@@ -492,6 +500,8 @@ public final class EventsRuntime {
             if (store != null) {
                 StoredSubscriptions stored = new StoredSubscriptions(store,
                         capability.getSealingKey(), keyed, owner, access);
+                stored.setSchemas(schemas);
+                stored.onBroken(broken -> endBroken(events, broken));
                 events.setSubscriptions(stored);
                 storedSubscriptions = stored;
             }
@@ -1290,6 +1300,33 @@ public final class EventsRuntime {
         if (ownStores != null && storesClosed.compareAndSet(false, true)) {
             ownStores.close();
         }
+    }
+
+    /**
+     * Ends, with {@code schema_changed}, a stored webhook subscription whose event type changed
+     * incompatibly since it was made (plan item 26), found when this replica lists it for
+     * delivery: SEP-3415 puts no version on the wire, so a breaking change of a payload or of
+     * the subscription arguments ends the subscriptions, and their clients subscribe again
+     * against the new descriptor. Restlet ends them by event and principal, so a principal's
+     * other subscriptions to the same event end too. Run apart, since Restlet's terminate lists
+     * the subscriptions again.
+     */
+    private void endBroken(McpEvents events, StoredSubscriptions.Broken broken) {
+        LOGGER.log(Level.INFO, () -> "Ending subscription '" + broken.id() + "' to '"
+                + broken.name() + "': its " + broken.feature() + " changed incompatibly ("
+                + broken.changes() + ")");
+        if (broken.principal() == null) {
+            return;
+        }
+        Thread.ofVirtual().name("ikanos-events-schema-changed").start(() -> {
+            try {
+                events.terminate(broken.name(), broken.principal(),
+                        McpEventErrors.schemaChanged(broken.feature()));
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Ending subscription '" + broken.id() + "' failed",
+                        e);
+            }
+        });
     }
 
     /** Wakes the follower after an append in this process. */

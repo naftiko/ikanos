@@ -292,6 +292,62 @@ public class ValidateCommandTest {
         assertEquals(0, exitCode, errCapture.toString() + outCapture);
     }
 
+    /** The ship-departed contract of the events fixture, with its two fields. */
+    private static final String DEPARTED = "          kind: translated\n"
+            + "          outputParameters:\n"
+            + "            imo: { type: string, required: true }\n"
+            + "            name: { type: string }\n";
+
+    /** The events fixture as a previous release, next to the one validated. */
+    private Path baseline() throws Exception {
+        Path current = eventsCapability("", "");
+        Path baseline = tempDir.resolve("baseline.yml");
+        Files.copy(current, baseline);
+        return baseline;
+    }
+
+    @Test
+    public void callShouldAcceptAnUnchangedCapabilityAgainstItsBaseline() throws Exception {
+        Path baseline = baseline();
+        Path yaml = eventsCapability("", "");
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString(),
+                "--baseline", baseline.toString());
+
+        assertEquals(0, exitCode, errCapture.toString() + outCapture);
+    }
+
+    @Test
+    public void callShouldFailWhenAContractMakesAFieldOptionalWithoutAMajorVersion() throws Exception {
+        Path baseline = baseline();
+        Path yaml = eventsCapability(DEPARTED, DEPARTED.replace(", required: true", ""));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString(),
+                "--baseline", baseline.toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode, err + outCapture);
+        assertTrue(err.contains("[ikanos-event-contract-compatible] event contract"
+                + " 'voyages.ship-departed' changed incompatibly"), err);
+    }
+
+    @Test
+    public void callShouldOnlyWarnWhenAContractMakesAFieldOptionalUnderANewMajorVersion()
+            throws Exception {
+        Path baseline = baseline();
+        Path yaml = eventsCapability(DEPARTED, DEPARTED
+                .replace("          outputParameters:\n",
+                        "          version: \"2\"\n          outputParameters:\n")
+                .replace(", required: true", ""));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString(),
+                "--baseline", baseline.toString());
+
+        String out = outCapture.toString();
+        assertEquals(0, exitCode, errCapture.toString() + out);
+        assertTrue(out.contains("under a new major version"), out);
+    }
+
     @Test
     public void callShouldFailWhenATriggerNamesAnUnknownEvent() throws Exception {
         Path yaml = eventsCapability("event: registry.ship-status-changed",
