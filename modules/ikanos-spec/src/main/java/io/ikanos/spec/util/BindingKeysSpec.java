@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.util;
 
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
@@ -55,6 +56,7 @@ public class BindingKeysSpec {
             setDefault(variableName, source.get(DEFAULT));
         } else if (value != null) {
             this.keys.put(variableName, value.toString());
+            defaults.remove(variableName);
         }
     }
 
@@ -77,17 +79,29 @@ public class BindingKeysSpec {
         return defaults.get(variableName);
     }
 
-    /** Sets the default of a variable, written as text; {@code null} removes it. */
+    /**
+     * Sets the default of a variable, kept as text; {@code null} removes it.
+     *
+     * @throws IllegalArgumentException when the value is not a text, a whole number or a boolean,
+     *         as in the schema, which the engine does not check when it loads a file
+     */
     public void setDefault(String variableName, Object value) {
         if (value == null) {
             defaults.remove(variableName);
-        } else {
+        } else if (value instanceof String || value instanceof Boolean || value instanceof Integer
+                || value instanceof Long || value instanceof BigInteger) {
             defaults.put(variableName, value.toString());
+        } else {
+            throw new IllegalArgumentException("The default of the bind variable '" + variableName
+                    + "' must be text, a whole number, true or false. Quote any other number, since"
+                    + " 1.10 would be read as 1.1.");
         }
     }
 
+    /** Replaces every variable, and drops the defaults of the former ones. */
     public void setKeys(Map<String, String> keys) {
         this.keys = keys != null ? new HashMap<>(keys) : new HashMap<>();
+        defaults.clear();
     }
 
     public void putKey(String variableName, String contextKey) {

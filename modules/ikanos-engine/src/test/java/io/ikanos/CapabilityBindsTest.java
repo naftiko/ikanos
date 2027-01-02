@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -95,6 +96,32 @@ class CapabilityBindsTest {
         Capability capability = new Capability(spec, tempDir.toString());
 
         assertEquals("imported-token", capability.getBindings().get("REGISTRY_TOKEN"));
+    }
+
+    /** #1405: an import copies the bind, and its default with it. */
+    @Test
+    void bindingsShouldHoldTheDefaultOfAnImportedBindWhenTheVariableIsNotSet() throws Exception {
+        Files.writeString(tempDir.resolve("shared.binds.yml"), """
+                ikanos: "%s"
+                binds:
+                  - namespace: "registry-env"
+                    keys:
+                      REGISTRY_URL: { key: "IKANOS_TEST_1405_NOT_SET", default: "https://registry.example.com" }
+                """.formatted(IKANOS));
+
+        IkanosSpec spec = TestUtils.parseYaml("""
+                ikanos: "%s"
+                capability:
+                  binds:
+                    - from: "./shared.binds.yml"
+                      import: "registry-env"
+                %s""".formatted(IKANOS, EXPOSES));
+        Capability capability = new Capability(spec, tempDir.toString());
+
+        assertEquals("https://registry.example.com",
+                capability.getBindings().get("REGISTRY_URL"));
+        assertEquals(Map.of("REGISTRY_URL", "https://registry.example.com"),
+                capability.getBindings().get("registry-env"));
     }
 
     @Test

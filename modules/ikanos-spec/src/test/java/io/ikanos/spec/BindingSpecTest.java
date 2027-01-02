@@ -14,7 +14,10 @@
 package io.ikanos.spec;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.spec.util.BindingKeysSpec;
 import io.ikanos.spec.util.BindingSpec;
@@ -75,7 +78,7 @@ public class BindingSpecTest {
                   API_URL: { key: FIRECRAWL_API_URL, default: "https://api.firecrawl.dev" }
                   PORT: { key: PORT, default: 8080 }
                 """;
-        var mapper = io.ikanos.spec.util.IkanosMappers.yaml();
+        ObjectMapper mapper = IkanosMappers.yaml();
 
         BindingSpec read = mapper.readValue(yaml, BindingSpec.class);
         BindingKeysSpec keys = mapper.readValue(mapper.writeValueAsString(read),
@@ -86,6 +89,42 @@ public class BindingSpecTest {
         assertEquals("FIRECRAWL_API_URL", keys.getKey("API_URL"));
         assertEquals("https://api.firecrawl.dev", keys.getDefault("API_URL"));
         assertEquals("8080", keys.getDefault("PORT"));
+    }
+
+    /** The engine loads a file without its schema, so the model refuses these itself. */
+    @ParameterizedTest
+    @ValueSource(strings = {"1.10", "[ s3cret ]", "{ value: s3cret }"})
+    public void defaultShouldBeRefusedWhenItsTextWouldNotBeTheOneWritten(String value) {
+        ObjectMapper mapper = IkanosMappers.lenientYaml();
+        String yaml = "namespace: env\nkeys:\n  VERSION: { key: VERSION, default: " + value + " }\n";
+
+        Exception error = assertThrows(Exception.class,
+                () -> mapper.readValue(yaml, BindingSpec.class));
+
+        assertTrue(error.getMessage().contains(
+                "The default of the bind variable 'VERSION' must be text"), error.getMessage());
+        assertFalse(error.getMessage().contains("s3cret"), error.getMessage());
+    }
+
+    @Test
+    public void setKeyShouldDropTheDefaultWhenTheKeyIsSetWithoutOne() {
+        BindingKeysSpec keys = new BindingKeysSpec();
+        keys.setKey("API_URL", Map.of("key", "API_URL", "default", "https://api.example.com"));
+
+        keys.setKey("API_URL", "OTHER_URL");
+
+        assertEquals("OTHER_URL", keys.getKey("API_URL"));
+        assertNull(keys.getDefault("API_URL"));
+    }
+
+    @Test
+    public void setKeysShouldDropTheDefaultsOfTheKeysItReplaces() {
+        BindingKeysSpec keys = new BindingKeysSpec();
+        keys.setKey("API_URL", Map.of("key", "API_URL", "default", "https://api.example.com"));
+
+        keys.setKeys(Map.of("API_URL", "OTHER_URL"));
+
+        assertNull(keys.getDefault("API_URL"));
     }
 
     @Test

@@ -226,7 +226,7 @@
         },
         "keys": {
           "$ref": "#/$defs/BindingKeys",
-          "description": "Map of variable names to keys in the resolved source. Each key is the variable name used for injection, each value is the corresponding key in the provider."
+          "description": "Map of variable names to keys in the resolved source. Each key is the variable name used for injection, each value is the corresponding key in the provider, alone or in an object with a `default`."
         }
       },
       "required": [
@@ -270,7 +270,7 @@
                   "integer",
                   "boolean"
                 ],
-                "description": "Value used when the provider has none: an environment variable that is not set or is empty, or a key that the file lacks or holds as null. Written in the capability file, so never a secret."
+                "description": "Value used when the provider has none: an environment variable that is not set or is empty, or a key that the file lacks or holds as null. Text, a whole number, `true` or `false`; quote any other number, since `1.10` would be read as `1.1`. Written in the capability file, so never a secret."
               }
             },
             "required": [
