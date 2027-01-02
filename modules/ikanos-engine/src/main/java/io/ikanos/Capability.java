@@ -64,6 +64,7 @@ import io.ikanos.validation.ConsumedHeaderValidator;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelBootstrap;
 import io.ikanos.engine.exposes.ExposeAddressOverride;
+import io.ikanos.engine.exposes.ExposePorts;
 import io.ikanos.engine.scripting.ScriptRuntimes;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.ServerHost;
@@ -331,6 +332,10 @@ public class Capability {
         // lifecycle method (e.g. start()/init()) that runs after the constructor
         // returns. The AtomicReference migration (S3077) addresses field-level
         // visibility, not this construction-time publication ordering.
+        // A port may come from a bound variable. Resolved after the spec digest too, so a
+        // durable run's journal still matches the same file served on another port (#1646).
+        ExposePorts.resolve(spec, this.bindings.get());
+
         // The address the operator gives replaces the file's on every listener. It is
         // set after the spec digest, so a durable run's journal still matches the same file.
         boolean addressOverridden = exposeAddress.isPresent()

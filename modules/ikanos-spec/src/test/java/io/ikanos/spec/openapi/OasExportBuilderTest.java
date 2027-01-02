@@ -161,6 +161,24 @@ public class OasExportBuilderTest {
     // ── Server mapping ──
 
     @Test
+    void buildShouldWarnWhenThePortComesFromABinding() throws Exception {
+        IkanosSpec spec = io.ikanos.spec.util.IkanosMappers.yaml().readValue("""
+                capability:
+                  exposes:
+                    - type: rest
+                      address: localhost
+                      port: "{{PORT}}"
+                      namespace: api
+                """, IkanosSpec.class);
+
+        OasExportResult result = builder.build(spec, null);
+
+        assertEquals("http://localhost", result.getOpenApi().getServers().get(0).getUrl());
+        assertTrue(result.getWarnings().stream().anyMatch(w -> w.contains("{{PORT}}")),
+                result.getWarnings().toString());
+    }
+
+    @Test
     void buildShouldMapAddressAndPort() {
         IkanosSpec spec = minimalSpec("Test", null);
         RestServerSpec rest = getRestServer(spec);
