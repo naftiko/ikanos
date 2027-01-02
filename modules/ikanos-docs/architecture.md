@@ -129,7 +129,7 @@ All engine code lives under `io.ikanos`, in `modules/ikanos-engine/src/main/java
 | Package | Role |
 |---|---|
 | `io.ikanos` | `Capability`: the root runtime object. Builds and holds every adapter, the aggregates and the resolved bindings. |
-| `io.ikanos.bootstrap` | `CapabilityRuntime`: what `ikanos serve` runs. Reads the file, starts telemetry, starts the capability, waits for shutdown. `serve --address` reaches the capability as its `IKANOS_EXPOSE_ADDRESS`. |
+| `io.ikanos.bootstrap` | `CapabilityRuntime`: what `ikanos serve` runs. Reads the file, validates it as `ikanos validate` does (`CapabilityValidation`), starts telemetry, starts the capability, waits for shutdown. An invalid file is refused with its first 20 errors and exit code 1, unless `serve --allow-invalid` or `IKANOS_ALLOW_INVALID=true` is given, which logs the errors as warnings and serves it. `serve --address` reaches the capability as its `IKANOS_EXPOSE_ADDRESS`. |
 | `io.ikanos.engine` | `Adapter`: the start/stop contract shared by all adapters. |
 | `io.ikanos.engine.consumes` | `ClientAdapter` base class, the protocol-neutral call carriers (`ConsumedInvocation`, `ConsumedResult`, `Outcome`) and the `ClientAdapterRegistry` that creates adapters by `type`. |
 | `io.ikanos.engine.consumes.http` | `HttpClientAdapter`: calls an upstream HTTP API. Also `ConsumedAuthentication`, which applies the outgoing credentials for every client adapter, and `ConsumedOAuth2Checks`, the load-time checks of a consumed `oauth2`. |
@@ -173,7 +173,7 @@ The spec version (`ikanos: "1.0.0-..."`) comes from the Maven build: `VersionHel
 
 `ikanos serve [file]` calls `CapabilityRuntime.serve`. From there, the order matters, and the comments in `Capability`'s constructor explain why:
 
-1. **Read the YAML** into an `IkanosSpec` with Jackson. Unknown properties are ignored, and the file is **not** validated against the JSON Schema here (see [Invariants](#invariants-and-design-decisions)).
+1. **Validate the file, then read the YAML** into an `IkanosSpec` with Jackson. `CapabilityRuntime.validate` runs the checks of `ikanos validate` and refuses an invalid file, unless `--allow-invalid` or `IKANOS_ALLOW_INVALID=true` is given. A file that declares another release's `ikanos` version is checked as if it declared the current one, with a warning: the schema accepts one version, which changes with every release, so an upgrade would otherwise refuse every file. The read itself ignores unknown properties, and the `Capability` constructor does not validate (see [Invariants](#invariants-and-design-decisions)).
 2. **Start telemetry** (`TelemetryBootstrap.init`), configured from the control adapter's `observability` block if there is one.
 3. **Build the `Capability`**:
     1. **Resolve imports** in a fixed order: `consumes`, then `aggregates`, then `exposes`, then `binds` (`ImportResolver`, with one `ImportStrategy` per section). After this pass every section contains only inline entries. Before it, `RootSectionsValidator` rejects a root `consumes`, `exposes`, `aggregates` or `binds` next to `capability`: those belong to standalone files, the engine reads a capability's sections only under `capability`, and the schema is not checked here, so a root section would otherwise be ignored silently. An imported entry is a deep copy made by writing the source entry to YAML and reading it back (`SourceFileLoader.deepCopy`), so whatever the engine reads from a spec class must survive that round trip: an MCP tool's mock output parameters, for example, keep their static `value`s and stay a mock.
@@ -527,7 +527,7 @@ Coverage is measured by JaCoCo and aggregated across modules by `ikanos-coverage
 These hold across the codebase. Breaking one needs a deliberate decision, not a side effect.
 
 - **The capability is the whole program.** Everything a capability does is declared in its YAML. The engine adds no behaviour the YAML cannot see, apart from the engine-defined control port.
-- **The runtime does not validate the schema.** `serve` reads the YAML leniently and ignores unknown properties. Validation is a separate step (see [Spec and validation](#spec-and-validation)). Errors the runtime cannot work around, such as an unknown `ref` or a missing exposed adapter, still fail at load time.
+- **The `Capability` constructor does not validate the schema.** `ikanos serve` validates the file before it builds the capability, but code that embeds the engine, and `serve --allow-invalid`, reach the constructor with a file that may be invalid. The YAML is read leniently, ignoring unknown properties, and validation stays a separate step (see [Spec and validation](#spec-and-validation)). Errors the runtime cannot work around, such as an unknown `ref` or a missing exposed adapter, still fail at load time.
 - **Load-time over request-time.** Imports, refs and adapter configuration are resolved and checked once at startup. Request handling assumes a consistent spec.
 - **Clients start before servers, and servers stop before clients.**
 - **JSON inside, other formats at the edge.** Conversion happens when data enters (`Converter`) and the protocol shape is built when it leaves. Binary is passed through, never decoded.

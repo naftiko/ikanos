@@ -23,9 +23,10 @@ import io.ikanos.spec.IkanosSpec;
  *
  * <p>Those root sections belong to standalone shared files. A capability document keeps them under
  * {@code capability}, and the engine reads them only there. The JSON Schema says the same, but a
- * capability is not validated against it when it is served, so without this check a root section
- * would be ignored silently: root {@code binds}, for example, would leave every credential it
- * declares unbound (#955).</p>
+ * capability can be loaded without validation (when the engine is embedded, or with
+ * {@code serve --allow-invalid}), so without this check a root section would be ignored
+ * silently: root {@code binds}, for example, would leave every credential it declares unbound
+ * (#955).</p>
  */
 public final class RootSectionsValidator {
 

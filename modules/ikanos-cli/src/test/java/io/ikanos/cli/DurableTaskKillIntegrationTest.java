@@ -142,6 +142,7 @@ public class DurableTaskKillIntegrationTest {
                             method: GET
                   aggregates:
                   - namespace: departure
+                    title: "Departure"
                     flows:
                       clear-for-departure:
                         description: Book a slot, then look up the customs declaration.

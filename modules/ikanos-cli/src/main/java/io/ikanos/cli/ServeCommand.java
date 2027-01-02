@@ -14,6 +14,7 @@
 package io.ikanos.cli;
 
 import java.util.concurrent.Callable;
+import java.util.function.Function;
 import io.ikanos.bootstrap.CapabilityRuntime;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -27,7 +28,11 @@ import picocli.CommandLine.Parameters;
 )
 public class ServeCommand implements Callable<Integer> {
 
+    /** Set to {@code true}, it serves an invalid file as {@code --allow-invalid} does. */
+    static final String ALLOW_INVALID_VARIABLE = "IKANOS_ALLOW_INVALID";
+
     private final CapabilityRuntime runtime;
+    private final Function<String, String> environment;
 
     @Parameters(index = "0", arity = "0..1",
         description = "Path to the YAML capability configuration file to run",
@@ -40,16 +45,34 @@ public class ServeCommand implements Callable<Integer> {
             + "Default: the IKANOS_EXPOSE_ADDRESS environment variable, else the file's.")
     private String address;
 
+    @Option(names = "--allow-invalid",
+        description = "Serve the file even when it fails validation (as ikanos validate "
+            + "checks it), logging its errors as warnings. An error the engine itself "
+            + "refuses at load still stops it. By default an invalid file is refused. "
+            + "IKANOS_ALLOW_INVALID=true does the same, for a container.")
+    private boolean allowInvalid;
+
     public ServeCommand() {
         this(new CapabilityRuntime());
     }
 
     ServeCommand(CapabilityRuntime runtime) {
+        this(runtime, System::getenv);
+    }
+
+    ServeCommand(CapabilityRuntime runtime, Function<String, String> environment) {
         this.runtime = runtime;
+        this.environment = environment;
     }
 
     @Override
     public Integer call() {
-        return runtime.serve(filePath, address);
+        return runtime.serve(filePath, address, allowInvalid || allowInvalidInEnvironment());
+    }
+
+    /** Only {@code true} opts out of the refusal, so a typo keeps the check on. */
+    private boolean allowInvalidInEnvironment() {
+        String value = environment.apply(ALLOW_INVALID_VARIABLE);
+        return value != null && "true".equalsIgnoreCase(value.trim());
     }
 }

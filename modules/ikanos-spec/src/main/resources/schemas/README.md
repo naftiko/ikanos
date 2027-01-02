@@ -18,8 +18,10 @@ The schema version is the `const` of `properties.ikanos` in
 [`ikanos-schema.json`](ikanos-schema.json); the schema `$id` carries the same version. Every
 capability and shared document starts with the `ikanos` field, set to exactly that value.
 Because the field is a `const`, `ikanos validate` and Polychro reject any other value.
-The engine does not check it: like the rest of the schema, it is not validated when a
-capability loads, so validate a capability before serving it.
+`ikanos serve` validates a capability before serving it, but only warns when the field holds
+another release's version: it checks the file as if it declared the current one, so an upgrade
+does not stop files that are otherwise valid. An application that embeds the engine gets no
+validation when a capability loads, so validate its files beforehand.
 
 ## Specification
 
