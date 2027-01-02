@@ -598,6 +598,12 @@ public class ToolsCallHandler extends McpCallHandler {
             Map<String, Object> callArguments = toolArguments != null && toolArguments.isObject()
                     ? MAPPER.treeToValue(toolArguments, Map.class)
                     : new ConcurrentHashMap<>();
+            // The SDK checks the arguments of call-tool itself, not those of the tools it runs
+            String refusal = McpServerAdapter.argumentsRefusal(catalog.tool(name).get(),
+                    callArguments);
+            if (refusal != null) {
+                return toolError(refusal);
+            }
             McpSchema.CallToolResult toolResult =
                     adapter.getToolHandler().handleToolCall(name, callArguments);
             ObjectNode result = MAPPER.valueToTree(toolResult);
