@@ -43,7 +43,6 @@ import io.ikanos.validation.FileInputs;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.spec.exposes.mcp.McpFileUploadsSpec;
 import io.ikanos.engine.util.OperationStepExecutor;
-import io.ikanos.engine.util.OutputSelection;
 import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
@@ -905,17 +904,14 @@ public class ToolHandler {
 
         // Apply output parameter mappings if defined, converting from the declared format. A
         // select: single output that matches no element, or several, answers an error (#1104).
-        // An upstream error is never run through a selecting output: it would answer "no match"
-        // or null in place of the error, so the error body is returned as it is.
+        // An upstream error is never mapped: its body has another shape, so the mapping would
+        // answer nulls, or fail on a body that is not JSON, in place of the error (#1194). The
+        // error body is returned as it is, as from steps and ref.
         boolean ownOutput = toolSpec.getOutputParameters() != null
                 && !toolSpec.getOutputParameters().isEmpty();
-        boolean selectsFromError = isError && toolSpec.getOutputParameters() != null
-                && toolSpec.getOutputParameters().stream()
-                        .anyMatch(OutputSelection::isSelective);
         String mapped;
         try {
-            mapped = toolSpec.getOutputParameters() != null
-                    && !toolSpec.getOutputParameters().isEmpty() && !selectsFromError
+            mapped = ownOutput && !isError
                     && responseText != null && !responseText.isEmpty()
                             ? stepExecutor.mapResult(found, toolSpec.getOutputParameters(),
                                     parameters)
@@ -928,7 +924,7 @@ public class ToolHandler {
                     + "' read a missing caller claim", e);
         }
         if (mapped != null) {
-            return mappedResult(toolSpec.getName(), mapped, isError,
+            return mappedResult(toolSpec.getName(), mapped, false,
                     McpToolOutputSchema.Source.CALL);
         }
 

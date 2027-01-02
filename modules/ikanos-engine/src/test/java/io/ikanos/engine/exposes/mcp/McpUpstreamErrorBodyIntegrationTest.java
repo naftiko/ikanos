@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.ServerSocket;
 import java.util.function.Consumer;
@@ -88,7 +89,40 @@ public class McpUpstreamErrorBodyIntegrationTest {
         assertTrue(text.contains("AUTHENTICATION_ERROR"), text);
     }
 
+    /** The mapping would find nothing in the error body, and answer nulls in its place (#1194). */
+    @ParameterizedTest
+    @ValueSource(strings = {"query-mapped", "query-flow-mapped"})
+    public void toolWithOutputParametersShouldAnswerTheUpstreamJsonErrorBody(String tool)
+            throws Exception {
+        String text = callFailingTool(tool, response -> {
+            response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+            response.setEntity(ERROR_BODY, MediaType.APPLICATION_JSON);
+        });
+
+        assertEquals(ERROR_BODY, text);
+    }
+
+    /** The mapping would fail to parse the page, and answer only a generic message (#1194). */
+    @ParameterizedTest
+    @ValueSource(strings = {"query-mapped", "query-flow-mapped"})
+    public void toolWithOutputParametersShouldAnswerTheUpstreamErrorBodyThatIsNotJson(String tool)
+            throws Exception {
+        String page = "<html><body>401 Unauthorized</body></html>";
+
+        String text = callFailingTool(tool, response -> {
+            response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+            response.setEntity(page, MediaType.TEXT_HTML);
+        });
+
+        assertEquals(page, text);
+    }
+
     private String callFailingTool(Consumer<Response> upstreamResponse) throws Exception {
+        return callFailingTool("query", upstreamResponse);
+    }
+
+    private String callFailingTool(String tool, Consumer<Response> upstreamResponse)
+            throws Exception {
         int upstreamPort = findFreePort();
         Component upstream = createUpstream(upstreamPort, upstreamResponse);
         upstream.start();
@@ -104,7 +138,7 @@ public class McpUpstreamErrorBodyIntegrationTest {
                 request.put("id", 1);
                 request.put("method", "tools/call");
                 ObjectNode params = request.putObject("params");
-                params.put("name", "query");
+                params.put("name", tool);
                 params.putObject("arguments");
                 params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
                         ProtocolDispatcher.MCP_PROTOCOL_VERSION)
@@ -149,6 +183,31 @@ public class McpUpstreamErrorBodyIntegrationTest {
                         query:
                           description: "Query the upstream"
                           call: upstream.query
+                        query-mapped:
+                          description: "Query the upstream and map its answer"
+                          call: upstream.query
+                          outputParameters:
+                            - type: object
+                              properties:
+                                id:
+                                  type: string
+                                  mapping: "$.data.viewer.id"
+                        query-flow-mapped:
+                          description: "Query the upstream through a flow and map its answer"
+                          ref: viewers.query
+                  aggregates:
+                    - title: "Viewers"
+                      namespace: viewers
+                      flows:
+                        query:
+                          description: "Query the upstream"
+                          call: upstream.query
+                          outputParameters:
+                            - type: object
+                              properties:
+                                id:
+                                  type: string
+                                  mapping: "$.data.viewer.id"
                 """.formatted(schemaVersion, port);
     }
 
