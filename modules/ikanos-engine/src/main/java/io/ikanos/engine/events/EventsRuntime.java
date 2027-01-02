@@ -230,6 +230,8 @@ public final class EventsRuntime {
     /** Reads the stored webhook subscriptions for operators, when a store keeps them. */
     private volatile StoredSubscriptions storedSubscriptions;
     private volatile Instant lastPurge;
+    /** Whether removed schedules wait for their lease to be seen free long enough. */
+    private volatile boolean schedulesWaiting;
     /** Purges and counts the backlog, apart from the watcher so a slow store never delays it. */
     private volatile ScheduledExecutorService housekeeping;
     private final Object purging = new Object();
@@ -646,11 +648,13 @@ public final class EventsRuntime {
     private void buildCheckSources(Capability capability, Durability durability,
             Map<String, ClientSpec> checked, List<FlowTrigger> scheduled, long limit) {
         SubscriptionStore store = durability.subscriptions();
+        // The capability its schedules' checkpoints and pauses belong to (#1566)
+        String scope = SourceCheckpoints.scopeOf(titleOf(capability.getSpec()));
         if (checked.isEmpty() && scheduled.isEmpty()) {
             // Nothing to read, but the purge still removes what a schedule that is gone left
             if (store != null && !store.features().isEmpty()) {
                 sourceCheckpoints.set(new SourceCheckpoints(store, clock,
-                        UUID.randomUUID().toString()));
+                        UUID.randomUUID().toString(), scope));
             }
             return;
         }
@@ -662,7 +666,7 @@ public final class EventsRuntime {
             store = null;
         }
         SourceCheckpoints checkpoints = new SourceCheckpoints(store, clock,
-                UUID.randomUUID().toString());
+                UUID.randomUUID().toString(), scope);
         sourceCheckpoints.set(checkpoints);
         for (FlowTrigger trigger : scheduled) {
             ScheduleSource schedule = new ScheduleSource(trigger.ref(),
@@ -928,24 +932,43 @@ public final class EventsRuntime {
             LOGGER.log(Level.FINE, () -> "Purged " + purgedWaits + " ended wait(s) and "
                     + purgedEvents + " buffered event(s)");
         }
-        int pruned = 0;
-        SourceCheckpoints checkpoints = sourceCheckpoints.get();
-        if (checkpoints != null) {
-            try {
-                // The cursor and the pause of a schedule whose flow, or schedule, is gone
-                pruned = checkpoints.prune(source -> isScheduleName(source)
-                        && !checkSources.containsKey(source));
-            } catch (RuntimeException e) {
-                LOGGER.log(Level.WARNING, "Pruning the checkpoints of removed schedules failed;"
-                        + " the next purge tries again", e);
-            }
-        }
+        int pruned = pruneSchedules();
         ObjectNode purged = IkanosMappers.json().createObjectNode();
         purged.put("waits", waits);
         purged.put("bufferedEvents", buffered);
         purged.put("schedules", pruned);
         purged.put("at", now.toString());
         return purged;
+    }
+
+    /**
+     * Removes the cursor and the pause of the schedules of this capability whose flow, or
+     * schedule, is gone, once their lease was seen free for
+     * {@link SourceCheckpoints#PRUNE_GRACE}. While some wait for that, the housekeeping looks
+     * at them again every {@link #PRUNE_INTERVAL}, not only at the next purge.
+     *
+     * @return how many entries were removed
+     */
+    int pruneSchedules() {
+        SourceCheckpoints checkpoints = sourceCheckpoints.get();
+        if (checkpoints == null) {
+            return 0;
+        }
+        try {
+            SourceCheckpoints.Pruned pruned = checkpoints.prune(
+                    source -> !checkSources.containsKey(source), SourceCheckpoints.PRUNE_GRACE);
+            schedulesWaiting = pruned.waiting() > 0;
+            return pruned.removed();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "Pruning the checkpoints of removed schedules failed;"
+                    + " the next purge tries again", e);
+            return 0;
+        }
+    }
+
+    /** The title of a capability ({@code info.title}), or {@code null} when it has none. */
+    static String titleOf(IkanosSpec spec) {
+        return spec == null || spec.getInfo() == null ? null : spec.getInfo().getTitle();
     }
 
     /**
@@ -1014,6 +1037,11 @@ public final class EventsRuntime {
             Instant last = lastPurge;
             if (last == null || !clock.instant().isBefore(last.plus(PURGE_INTERVAL))) {
                 purge();
+            } else if (schedulesWaiting) {
+                // A removed schedule's lease must be seen free at close looks before it goes
+                synchronized (purging) {
+                    pruneSchedules();
+                }
             }
             refreshBacklog();
         } catch (RuntimeException e) {
