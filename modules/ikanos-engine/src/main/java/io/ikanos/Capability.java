@@ -88,6 +88,7 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.engine.events.EventsRuntime;
 import io.ikanos.engine.execution.Durability;
 import io.ikanos.engine.exposes.mcp.McpRequestState;
 import io.ikanos.engine.util.Resolver;
@@ -99,7 +100,10 @@ import javax.crypto.SecretKey;
  */
 public class Capability {
 
-    /** The start of the message that refuses a capability declaring MCP Events (#1465). */
+    /**
+     * The start of the message that refuses a capability declaring MCP Events this engine does
+     * not run yet (#1465, #1474).
+     */
     public static final String EVENTS_NOT_RUN = "MCP Events are not run by this engine yet: ";
 
 
@@ -116,6 +120,8 @@ public class Capability {
     private final AtomicReference<IkanosSpec> spec = new AtomicReference<>();
     private final AtomicReference<List<ServerAdapter>> serverAdapters = new AtomicReference<>();
     private final AtomicReference<ServerHost> serverHost = new AtomicReference<>();
+    /** The MCP Events the capability runs, or {@code null} when it declares none (#1474). */
+    private final AtomicReference<EventsRuntime> events = new AtomicReference<>();
     private final AtomicReference<List<ClientAdapter>> clientAdapters = new AtomicReference<>();
     private final AtomicReference<List<Aggregate>> aggregates = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> bindings = new AtomicReference<>();
@@ -310,8 +316,8 @@ public class Capability {
         this.bindings.set(bindingResolver.resolveBindings(spec.getCapability().getBinds(), context));
         this.sealingKey.set(sealingKey(durabilitySpec, this.bindings.get()));
         // MCP Events (#1465): checked as `ikanos validate` checks them, their endpoint and secrets
-        // against the bindings, then refused, as this engine does not run them yet. Before any
-        // store, tunnel or socket opens.
+        // against the bindings, and those this engine does not run yet refused (#1474). Before
+        // any store, tunnel or socket opens.
         EventsValidator.validate(spec);
         for (String warning : EventsValidator.check(spec).warnings()) {
             Context.getCurrentLogger().log(Level.WARNING, warning);
@@ -321,7 +327,7 @@ public class Capability {
         if (!unboundEvents.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", unboundEvents));
         }
-        List<String> events = EventsValidator.declared(spec);
+        List<String> events = EventsValidator.notRunYet(spec);
         if (!events.isEmpty()) {
             throw new IllegalArgumentException(EVENTS_NOT_RUN + String.join(", ", events)
                     + ". `ikanos validate` accepts them; the engine runs them from a later"
@@ -369,10 +375,20 @@ public class Capability {
             }
         }
 
+        // MCP Events (#1474): the event log, the flows events start, and the webhook endpoints
+        // of consumed adapters, which share the listener of an exposed adapter on their port.
+        EventsRuntime eventsRuntime = EventsRuntime.build(this, spec, this.durability.get(),
+                serverList, exposeAddress.orElse(null));
+        this.events.set(eventsRuntime);
+        List<ServerAdapter> hosted = new ArrayList<>(serverList);
+        if (eventsRuntime != null) {
+            hosted.addAll(eventsRuntime.webhookAdapters());
+        }
+
         // Adapters that share an address and port are mounted on one listener, routed by host
         // and path. Mounts are validated here, before any tunnel is opened.
         try {
-            this.serverHost.set(ServerHost.build(serverList, this.bindings.get()));
+            this.serverHost.set(ServerHost.build(hosted, this.bindings.get()));
         } catch (IllegalArgumentException conflict) {
             if (!addressOverridden) {
                 throw conflict;
@@ -479,6 +495,11 @@ public class Capability {
 
     public List<ClientAdapter> getClientAdapters() {
         return clientAdapters.get();
+    }
+
+    /** The MCP Events the capability runs, or {@code null} when it declares none. */
+    public EventsRuntime getEvents() {
+        return events.get();
     }
 
     /** The capability's durability mode, {@code none} unless the control port declares one. */
@@ -675,6 +696,13 @@ public class Capability {
             adapter.start();
         }
 
+        // Once the upstreams and the exposed adapters run: resumes the flows events started,
+        // opens the webhook endpoints and registers them upstream.
+        EventsRuntime eventsRuntime = events.get();
+        if (eventsRuntime != null) {
+            eventsRuntime.start();
+        }
+
         IkanosSpec currentSpec = spec.get();
         String capabilityName = currentSpec.getInfo() != null && currentSpec.getInfo().getTitle() != null
                 ? currentSpec.getInfo().getTitle() : "unknown";
@@ -686,6 +714,13 @@ public class Capability {
         String capabilityName = currentSpec.getInfo() != null && currentSpec.getInfo().getTitle() != null
                 ? currentSpec.getInfo().getTitle() : "unknown";
         TelemetryBootstrap.get().getMetrics().capabilityStopped(capabilityName);
+
+        // First: no delivery is accepted any more, and the flows in progress finish their step
+        // while their upstreams and store are still open.
+        EventsRuntime eventsRuntime = events.get();
+        if (eventsRuntime != null) {
+            eventsRuntime.stop();
+        }
 
         for (ServerAdapter adapter : getServerAdapters()) {
             adapter.stop();

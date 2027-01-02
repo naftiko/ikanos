@@ -3347,6 +3347,66 @@ public class IkanosPolychroRulesetTest {
         assertFalse(lintFixture(EVENTS_VIOLATIONS).output().contains("whsec_not_a_real_secret"));
     }
 
+    // MCP Events, phase 1 (#1474)
+
+    private static final String EVENT_FLOWS_VIOLATIONS =
+        "rules/polychro-events-flows-violations.yaml";
+    private static final String GITHUB = "$.capability.consumes[0].";
+    private static final String CONTRACTS = "$.capability.aggregates[0].events.";
+
+    @Test
+    public void durableIngressRuleShouldWarnOnEachWebhookSourceUnderMemory() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-durable-ingress", List.of(
+            GITHUB + "events.push-received", GITHUB + "events.issue-opened"));
+    }
+
+    @Test
+    public void webhookEventMatchRuleShouldFireOnTheSourceWithoutAMatch() {
+        assertRuleFires(EVENT_FLOWS_VIOLATIONS, "ikanos-webhook-event-match");
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-webhook-event-match", List.of(
+            GITHUB + "events.push-received.delivery"));
+    }
+
+    @Test
+    public void webhooksPathRuleShouldFireOnAPathHoldingAnExposedAdapterAndOnTheControlPort() {
+        assertRuleFires(EVENT_FLOWS_VIOLATIONS, "ikanos-webhooks-path-unique");
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-webhooks-path-unique", List.of(
+            GITHUB + "webhooks.path", GITHUB + "webhooks.port"));
+    }
+
+    @Test
+    public void verificationTimestampRuleShouldWarnOnAPresetThatSignsNoTime() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-webhook-verification-timestamp", List.of(
+            GITHUB + "webhooks.verification"));
+    }
+
+    @Test
+    public void producerRuleShouldWarnOnAContractNoFlowEmits() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-has-producer", List.of(
+            CONTRACTS + "build-status"));
+    }
+
+    @Test
+    public void cycleRuleShouldFireOnceOnFlowsThatStartOneAnother() {
+        assertRuleFires(EVENT_FLOWS_VIOLATIONS, "ikanos-event-no-cycles");
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-no-cycles", List.of(
+            FLOWS + "run-build.on"));
+        assertWarnsOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-no-cycles",
+            "builds.run-build -> builds.rebuild -> builds.run-build");
+    }
+
+    @Test
+    public void pastTenseRuleShouldReportAContractNamedAsAState() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-past-tense-name", List.of(
+            CONTRACTS + "build-status"));
+    }
+
+    @Test
+    public void kindTriggerRuleShouldWarnOnADerivedEventNoAwaitingFlowEmits() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-kind-trigger", List.of(
+            CONTRACTS + "builds-summarized.kind"));
+    }
+
     @Test
     public void eventRulesShouldNotFireOnTheCompliantFixture() {
         String output = lintFixtureAtSeverity("rules/polychro-events-compliant.yaml", "info")

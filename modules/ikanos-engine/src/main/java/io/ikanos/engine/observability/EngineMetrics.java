@@ -53,6 +53,7 @@ public class EngineMetrics {
     private final LongCounter oauth2RetriesOn401;
     private final LongCounter oauth2RefreshTokenRotations;
     private final LongCounter mtlsCalls;
+    private final LongCounter webhookDeliveries;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -136,6 +137,15 @@ public class EngineMetrics {
                         + "certificate the API refused after the handshake)")
                 .build();
 
+        this.webhookDeliveries = meter.counterBuilder("ikanos.webhook.deliveries")
+                .setDescription("Inbound webhook deliveries of a consumed adapter, by outcome: "
+                        + "accepted (matched an event source and recorded), unmatched (verified "
+                        + "but matched no event source, answered 2xx), duplicate (every "
+                        + "execution it would start already started), unverified (401), "
+                        + "invalid (oversized, not JSON, or not the declared payload) or failed "
+                        + "(the executions could not be recorded)")
+                .build();
+
         // Read on each collection: when the client certificate of each started consumed mtls
         // adapter expires, so an operator can alert before calls start failing (#379)
         meter.gaugeBuilder("ikanos.mtls.certificate.expiry.seconds")
@@ -167,6 +177,21 @@ public class EngineMetrics {
         mtlsCalls.add(1, nonNull(Attributes.builder()
                 .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
                 .put(stringKey("ikanos.mtls.outcome"), nonNull(outcome))
+                .build()));
+    }
+
+    /**
+     * Record one inbound webhook delivery of a consumed adapter by its outcome (#1474).
+     *
+     * @param namespace the consumed adapter's namespace
+     * @param outcome {@code accepted}, {@code unmatched}, {@code duplicate},
+     *        {@code unverified}, {@code invalid} or {@code failed}
+     */
+    public void recordWebhookDelivery(String namespace, String outcome) {
+        if (!enabled) return;
+        webhookDeliveries.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
+                .put(stringKey("ikanos.webhook.outcome"), nonNull(outcome))
                 .build()));
     }
 

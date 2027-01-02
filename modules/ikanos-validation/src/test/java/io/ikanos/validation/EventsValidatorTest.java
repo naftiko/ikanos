@@ -478,6 +478,62 @@ class EventsValidatorTest {
     }
 
     @Test
+    void notRunYetShouldNameOnlyWhatTheEngineDoesNotRun() {
+        List<String> places = EventsValidator.notRunYet(spec(document()));
+        assertEquals(List.of(
+                "event source 'registry.ship-registered' (poll delivery)",
+                "step 'wait-berth' (await) of flow 'voyages.clear-departure'",
+                "the events of MCP adapter 'shipyard-events'"), places);
+    }
+
+    @Test
+    void checkShouldRefuseAStepThatAsksTheCallerInAFlowEventsStart() {
+        assertOneError(errorsWith("""
+                          steps:
+                            - name: publish
+                              type: emit
+                """, """
+                          steps:
+                            - name: confirm
+                              type: elicit
+                              message: Record it?
+                              fields:
+                                ok: { type: boolean, description: Whether to record it }
+                            - name: publish
+                              type: emit
+                """), "asks the caller");
+    }
+
+    @Test
+    void checkShouldRefuseAStepThatAsksTheCallerInAFlowATriggeredFlowCalls() {
+        String yaml = document().replace("""
+                          steps:
+                            - name: publish
+                              type: emit
+                """, """
+                          steps:
+                            - name: ask
+                              type: call
+                              what: voyages.confirm
+                            - name: publish
+                              type: emit
+                """).replace("""
+                      flows:
+                """, """
+                      flows:
+                        confirm:
+                          description: Asks to confirm
+                          steps:
+                            - name: confirm
+                              type: elicit
+                              message: Record it?
+                              fields:
+                                ok: { type: boolean, description: Whether to record it }
+                """);
+        assertOneError(errors(yaml), "elicit step 'confirm' of flow 'voyages.confirm'");
+    }
+
+    @Test
     void findUnboundVariablesShouldAcceptVariablesTheBindingsGive() {
         Map<String, Object> bindings = Map.of("REGISTRY_HOOK_URL", "https://hooks.example/r",
                 "hooks", Map.of("REGISTRY_WEBHOOK_SECRET", "whsec_x"));
