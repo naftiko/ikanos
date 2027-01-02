@@ -35,6 +35,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -167,6 +168,8 @@ final class TriggeredExecutions {
     /** Make a lane's check and dispatch one step with giving the lane up. */
     private final Object[] laneGuards = new Object[LANE_GUARDS];
     private final Map<ExecutionId, Future<?>> running = new ConcurrentHashMap<>();
+    /** The unjournaled runs in progress, by flow: what {@code none} knows of its runs. */
+    private final Map<String, AtomicInteger> direct = new ConcurrentHashMap<>();
     private final AtomicBoolean draining = new AtomicBoolean();
     private final Map<String, Instant> seen = new LinkedHashMap<>(16, 0.75f, false) {
         private static final long serialVersionUID = 1L;
@@ -422,22 +425,44 @@ final class TriggeredExecutions {
         }
         // Tracked like a journaled run, so drain waits for it
         ExecutionId id = new ExecutionId("direct:" + java.util.UUID.randomUUID());
+        AtomicInteger inProgress = direct.computeIfAbsent(trigger.ref(),
+                ref -> new AtomicInteger());
         FutureTask<Void> task = new FutureTask<>(() -> {
             try {
                 runAttempts(trigger, event, inputs);
             } finally {
                 running.remove(id);
+                inProgress.decrementAndGet();
             }
             return null;
         });
         running.put(id, task);
+        // Counted before it is dispatched: a schedule that asks next finds its run going
+        inProgress.incrementAndGet();
         try {
             dispatch(lane, task);
         } catch (RuntimeException e) {
             running.remove(id, task);
+            inProgress.decrementAndGet();
             throw e;
         }
         return true;
+    }
+
+    /**
+     * Whether an execution of the flow {@code ref} is still going, which a schedule's
+     * {@code overlap} asks before it fires: one that runs, waits for its next attempt or is
+     * parked on an {@code await} step. Journaled executions are read from the store, so every
+     * replica's count; under {@code none}, only the runs of this process are known.
+     */
+    boolean isRunning(String ref) {
+        if (runner == null) {
+            AtomicInteger inProgress = direct.get(ref);
+            return inProgress != null && inProgress.get() > 0;
+        }
+        return !runner.listLabelled(ExecutionStatus.RUNNING, TRIGGER, ref, null, 1).isEmpty()
+                || !runner.listLabelled(ExecutionStatus.SUSPENDED, TRIGGER, ref, null, 1)
+                        .isEmpty();
     }
 
     /** Runs a task at once, or in its lane behind the ones started before it. */

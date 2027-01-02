@@ -28,7 +28,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * A consumed event source that Ikanos reads from a cursor (a <em>check</em> source of the
- * design): a {@code poll} or an {@code mcp} delivery. One thread per source, in the replica that
+ * design): a {@code poll} or an {@code mcp} delivery, or the clock of a schedule
+ * ({@link ScheduleSource}). One thread per source, in the replica that
  * holds the source's lease ({@link SourceCheckpoints#claim}), reads the upstream from the
  * checkpointed cursor, starts the flows on each delivery, and checkpoints the cursor once they
  * are recorded (committed in a durable mode), so a restart, or another replica once the lease
@@ -73,7 +74,9 @@ abstract class CheckSource {
         void deadLetter(String source, ObjectNode delivery, String message);
     }
 
+    /** How the source maps its deliveries, or {@code null} for one that has none to map. */
     protected final SourceMapping mapping;
+    private final String name;
     protected final SourceCheckpoints checkpoints;
     private final Sink sink;
     private volatile boolean stopping;
@@ -84,13 +87,25 @@ abstract class CheckSource {
 
     CheckSource(SourceMapping mapping, SourceCheckpoints checkpoints, Sink sink) {
         this.mapping = mapping;
+        this.name = mapping.name();
         this.checkpoints = checkpoints;
         this.sink = sink;
     }
 
+    /**
+     * A source that maps no upstream delivery and hands its events over itself, as a schedule,
+     * whose upstream is the clock.
+     */
+    CheckSource(String name, SourceCheckpoints checkpoints) {
+        this.mapping = null;
+        this.name = name;
+        this.checkpoints = checkpoints;
+        this.sink = null;
+    }
+
     /** The source's event name, {@code namespace.source}. */
     String name() {
-        return mapping.name();
+        return name;
     }
 
     SourceMapping mapping() {

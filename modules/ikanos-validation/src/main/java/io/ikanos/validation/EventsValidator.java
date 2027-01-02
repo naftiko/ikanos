@@ -13,6 +13,10 @@
  */
 package io.ikanos.validation;
 
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -42,6 +46,7 @@ import io.ikanos.spec.events.EventSourceSpec;
 import io.ikanos.spec.events.EventWindowSpec;
 import io.ikanos.spec.events.FlowTriggerSpec;
 import io.ikanos.spec.events.McpExposedEventSpec;
+import io.ikanos.spec.events.ScheduleSpec;
 import io.ikanos.spec.events.WebhooksSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
@@ -733,8 +738,12 @@ public final class EventsValidator {
             key.envelopeRoots(key.data(index.payload(events)));
             expression(findings, "The on.key of " + where, on.getKey(), Result.KEY, key);
             triggerInputs(findings, where, flow, on);
-            ordered(findings, where, on, index);
-            stateful(findings, where, on);
+            if (on.getSchedule() != null) {
+                schedule(findings, where, on);
+            } else {
+                ordered(findings, where, on, index);
+                stateful(findings, where, on);
+            }
         }
         List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
         if (on != null) {
@@ -1139,6 +1148,124 @@ public final class EventsValidator {
                         + " is not bound by on.with, so an event could never start the flow."
                         + " Bind it from the event, give it a default, or make it optional.");
             }
+        }
+    }
+
+    /** The most missed times a schedule's {@code maxCatchUp} can ask for. */
+    static final int MAX_CATCH_UP_LIMIT = 10_000;
+
+    /**
+     * A trigger's {@code schedule}: one form ({@code cron} or {@code everyMs}), a cron and a zone
+     * that read, a period of a minute at least, bounds in order, and none of the options that
+     * only events have.
+     */
+    static void schedule(Findings findings, String where, FlowTriggerSpec on) {
+        ScheduleSpec schedule = on.getSchedule();
+        String label = "The on.schedule of " + where;
+        List<String> errors = findings.errors();
+        if (!on.getEventNames().isEmpty()) {
+            errors.add(label + " is declared beside " + (on.getEvent() != null ? "event"
+                    : "events") + ": a flow starts on a schedule or on events, not both. Start a"
+                    + " second flow on the events, or emit an event from the scheduled flow.");
+        }
+        // As the schema: the stateful options, their fields, and what reads an event source
+        Map<String, Object> eventOnly = new LinkedHashMap<>();
+        eventOnly.put("correlate", on.getCorrelate());
+        eventOnly.put("complete", on.getComplete());
+        eventOnly.put("withinMs", on.getWithinMs());
+        eventOnly.put("onTimeout", on.getOnTimeout());
+        eventOnly.put("window", on.getWindow());
+        eventOnly.put("groupBy", on.getGroupBy());
+        eventOnly.put("debounce", on.getDebounce());
+        eventOnly.put("throttle", on.getThrottle());
+        eventOnly.put("maxEvents", on.getMaxEvents());
+        eventOnly.put("onOverflow", on.getOnOverflow());
+        eventOnly.put("keyTtlMs", on.getKeyTtlMs());
+        eventOnly.put("ordered", on.getOrdered());
+        List<String> refused = new ArrayList<>();
+        eventOnly.forEach((option, value) -> {
+            if (value != null) {
+                refused.add(option);
+            }
+        });
+        for (String option : refused) {
+            errors.add(label + " is declared beside " + option + ", which only a trigger on"
+                    + " events reads. Remove " + option + ".");
+        }
+        if ((schedule.getCron() == null) == (schedule.getEveryMs() == null)) {
+            errors.add(label + " declares " + (schedule.getCron() == null ? "neither" : "both")
+                    + " cron and everyMs: declare exactly one.");
+        }
+        if (schedule.getCron() != null) {
+            try {
+                CronExpression.parse(schedule.getCron());
+            } catch (IllegalArgumentException e) {
+                errors.add("The cron '" + schedule.getCron() + "' of " + where + " is not valid: "
+                        + e.getMessage() + ".");
+            }
+        }
+        if (schedule.getTimezone() != null) {
+            try {
+                ZoneId.of(schedule.getTimezone());
+            } catch (DateTimeException e) {
+                errors.add("The timezone '" + schedule.getTimezone() + "' of the schedule of "
+                        + where + " is not an IANA time zone, such as Europe/Paris.");
+            }
+            if (schedule.getCron() == null && schedule.getEveryMs() != null) {
+                findings.warnings().add("The timezone of the schedule of " + where + " is not"
+                        + " read: everyMs counts a fixed period, whatever the zone.");
+            }
+        }
+        Long every = schedule.getEveryMs();
+        if (every != null && every < ScheduleSpec.MIN_PERIOD_MS) {
+            errors.add("The everyMs of the schedule of " + where + " is " + every
+                    + ": a schedule fires once a minute at most (" + ScheduleSpec.MIN_PERIOD_MS
+                    + ").");
+        }
+        Instant start = scheduleBound(findings, where, "startAt", schedule.getStartAt());
+        Instant end = scheduleBound(findings, where, "endAt", schedule.getEndAt());
+        if (start != null && end != null && !end.isAfter(start)) {
+            errors.add("The endAt of the schedule of " + where + " is not after its startAt:"
+                    + " it would never fire.");
+        }
+        if (schedule.getOverlap() != null && !Set.of(ScheduleSpec.OVERLAP_SKIP,
+                ScheduleSpec.OVERLAP_QUEUE, ScheduleSpec.OVERLAP_ALLOW)
+                .contains(schedule.getOverlap())) {
+            errors.add("The overlap of the schedule of " + where + " is '"
+                    + schedule.getOverlap() + "': declare skip, queue or allow.");
+        }
+        if (schedule.getCatchUp() != null && !Set.of(ScheduleSpec.CATCH_UP_NONE,
+                ScheduleSpec.CATCH_UP_ONE, ScheduleSpec.CATCH_UP_ALL)
+                .contains(schedule.getCatchUp())) {
+            errors.add("The catchUp of the schedule of " + where + " is '"
+                    + schedule.getCatchUp() + "': declare none, one or all.");
+        }
+        Integer max = schedule.getMaxCatchUp();
+        if (max != null && (max < 1 || max > MAX_CATCH_UP_LIMIT)) {
+            errors.add("The maxCatchUp of the schedule of " + where + " is " + max
+                    + ": declare from 1 to " + MAX_CATCH_UP_LIMIT + ".");
+        }
+        Long jitter = schedule.getJitterMs();
+        if (jitter != null && jitter < 0) {
+            errors.add("The jitterMs of the schedule of " + where + " is negative.");
+        } else if (jitter != null && every != null && jitter >= every) {
+            errors.add("The jitterMs of the schedule of " + where + " (" + jitter
+                    + ") is not less than its everyMs (" + every + "): a firing could be"
+                    + " delayed past the next one.");
+        }
+    }
+
+    private static Instant scheduleBound(Findings findings, String where, String field,
+            String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(value.strip()).toInstant();
+        } catch (DateTimeException e) {
+            findings.errors().add("The " + field + " '" + value + "' of the schedule of " + where
+                    + " is not an RFC 3339 time, such as 2027-01-01T00:00:00Z.");
+            return null;
         }
     }
 

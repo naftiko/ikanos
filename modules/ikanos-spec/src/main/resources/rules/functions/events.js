@@ -46,6 +46,23 @@
  *                       `throttle`) under durability mode `none`, which keeps no state; with
  *                       `functionOptions.mode: memory`, one under `memory`, whose state a
  *                       restart loses.
+ *   - "schedule-one-form": a schedule (`on.schedule`) with both `cron` and `everyMs` or neither,
+ *                       or declared beside `event` or `events`.
+ *   - "schedule-cron-valid": a `cron` that is not five fields the engine reads, or a `timezone`
+ *                       that is not an IANA zone.
+ *   - "schedule-min-period": an `everyMs` under a minute.
+ *   - "schedule-inputs-bound": a required input of a scheduled flow that `on.with` does not bind
+ *                       and that has no default, so the schedule could never start the flow.
+ *   - "schedule-no-stateful-options": a schedule beside `correlate`, `window`, `debounce` or
+ *                       `throttle` or one of their fields (`complete`, `withinMs`, `onTimeout`,
+ *                       `groupBy`, `maxEvents`, `onOverflow`), or beside `keyTtlMs` or `ordered`,
+ *                       which only events read.
+ *   - "schedule-needs-durability": a schedule under durability mode `none` or `memory`, where
+ *                       each replica fires and a restart forgets the missed times.
+ *   - "schedule-replay-idempotent": a schedule with `catchUp: all` or `overlap: allow` whose
+ *                       flow calls an operation that is neither safe nor idempotent.
+ *   - "schedule-has-effect": a scheduled flow with no `emit` step and only safe calls, whose
+ *                       runs leave nothing behind.
  *
  * Messages never quote a secret's value.
  */
@@ -102,6 +119,8 @@ export default function events(document, options) {
     checkAwaitKeyMatch(document, results);
   } else if (check === "await-durability") {
     checkAwaitDurability(document, options.mode === "memory" ? "memory" : "none", results);
+  } else if (typeof check === "string" && check.startsWith("schedule-")) {
+    checkSchedules(document, check, results);
   } else if (check === "webhook-secret-binds") {
     webhooks(document, (hooks, path) => secrets(hooks).forEach((secret, index) => {
       if (typeof secret === "string" && secret.replace(TAG, "").trim() !== "") {
@@ -863,5 +882,292 @@ function checkOrderedSource(document, results) {
         });
       }
     });
+  });
+}
+
+// schedule-*
+// ---------------------------------------------------------------------------------------------
+
+const MONTH_NAMES = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV",
+  "DEC"];
+const DAY_NAMES = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+const CRON_FIELDS = [
+  { what: "minute", min: 0, max: 59 },
+  { what: "hour", min: 0, max: 23 },
+  { what: "day of month", min: 1, max: 31 },
+  { what: "month", min: 1, max: 12, names: MONTH_NAMES },
+  { what: "day of week", min: 0, max: 7, names: DAY_NAMES },
+];
+/** The most days each month has, February in a leap year. */
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const MIN_PERIOD_MS = 60000;
+
+function cronNumber(text, field) {
+  if (field.names) {
+    const index = field.names.indexOf(text.toUpperCase());
+    if (index >= 0) {
+      return index + field.min;
+    }
+  }
+  return /^[0-9]{1,4}$/.test(text) ? Number(text) : null;
+}
+
+/** The values a cron field matches, or a message saying why it is not read. */
+function cronField(text, field) {
+  const values = new Set();
+  for (const part of text.split(",")) {
+    const slash = part.indexOf("/");
+    const range = slash >= 0 ? part.slice(0, slash) : part;
+    let step = 1;
+    if (slash >= 0) {
+      step = /^[0-9]{1,4}$/.test(part.slice(slash + 1)) ? Number(part.slice(slash + 1)) : null;
+      if (step === null || step < 1) {
+        return "the step of '" + part + "' (" + field.what + ") is a number, at least 1";
+      }
+    }
+    let from;
+    let to;
+    if (range === "*") {
+      from = field.min;
+      to = field.names === DAY_NAMES ? 6 : field.max;
+    } else {
+      const dash = range.indexOf("-");
+      if (dash > 0) {
+        from = cronNumber(range.slice(0, dash), field);
+        to = cronNumber(range.slice(dash + 1), field);
+      } else if (slash >= 0) {
+        return "the step of '" + part + "' (" + field.what + ") follows * or a range";
+      } else {
+        from = cronNumber(range, field);
+        to = from;
+      }
+    }
+    if (from === null || to === null) {
+      return "'" + part + "' (" + field.what + ") is not read: a field is *, a value, a range "
+        + "(1-5), a list (1,15) or a step (*/15)";
+    }
+    if (from < field.min || to > field.max) {
+      return "'" + part + "' (" + field.what + ") is out of " + field.min + "-" + field.max;
+    }
+    if (from > to) {
+      return "the range '" + part + "' (" + field.what + ") ends before it starts";
+    }
+    for (let value = from; value <= to; value += step) {
+      values.add(value);
+    }
+  }
+  return values;
+}
+
+/** Why the engine does not read a cron expression, or `null` when it does. */
+function cronProblem(cron) {
+  const fields = cron.trim().split(/\s+/);
+  if (cron.trim() === "" || fields.length !== 5) {
+    return "a cron expression has five fields (minute, hour, day of month, month, day of week)"
+      + (fields[0].startsWith("@") ? ": macros such as @daily are not read"
+        : fields.length === 6 ? ": there is no seconds field" : "");
+  }
+  const parsed = [];
+  for (let index = 0; index < 5; index++) {
+    const values = cronField(fields[index], CRON_FIELDS[index]);
+    if (typeof values === "string") {
+      return values;
+    }
+    parsed.push(values);
+  }
+  // With a day of week beside it, a day of month that never comes still leaves the other
+  const dayOfWeekOnly = !fields[2].startsWith("*") && !fields[4].startsWith("*");
+  const comes = [...parsed[3]].some((month) => [...parsed[2]]
+    .some((day) => day <= MONTH_DAYS[month - 1]));
+  if (!comes && !dayOfWeekOnly) {
+    return "its day of month never comes in its months";
+  }
+  return null;
+}
+
+function isTimeZone(zone) {
+  if (typeof Intl === "undefined" || typeof Intl.DateTimeFormat !== "function") {
+    // Without the zone data, only the shape is checked
+    return /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(zone);
+  }
+  // The engine reads zone names with their case, and every part of one starts with a capital
+  // (or the sign of an offset): `europe/paris` and `us/pacific` are refused there
+  if (!zone.split("/").every((part) => /^[A-Z0-9+-]/.test(part))) {
+    return false;
+  }
+  try {
+    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
+    return typeof resolved !== "string" || resolved === zone
+      || resolved.toLowerCase() !== zone.toLowerCase();
+  } catch (error) {
+    return false;
+  }
+}
+
+/** Each consumed HTTP operation and aggregate flow a call step can name, with what is known. */
+function callTargets(document) {
+  const targets = new Map();
+  consumed(document, (adapter) => {
+    if (typeof adapter.namespace !== "string") {
+      return;
+    }
+    entries(adapter.resources).forEach(({ value: resource }) => {
+      if (!isObject(resource)) {
+        return;
+      }
+      entries(resource.operations).forEach(({ key, value: operation }) => {
+        const name = isObject(operation) && typeof operation.name === "string" ? operation.name : key;
+        if (isObject(operation) && typeof operation.method === "string") {
+          const method = operation.method.toUpperCase();
+          targets.set(adapter.namespace + "." + name, {
+            safe: ["GET", "HEAD", "OPTIONS"].includes(method),
+            idempotent: ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"].includes(method),
+            how: method,
+          });
+        }
+      });
+    });
+  });
+  namedFlows(document, (name, flow) => {
+    if (isObject(flow.semantics)) {
+      const safe = flow.semantics.safe === true;
+      targets.set(name, {
+        safe,
+        idempotent: safe || flow.semantics.idempotent === true,
+        known: safe || typeof flow.semantics.idempotent === "boolean"
+          || flow.semantics.safe === false,
+        how: "semantics",
+      });
+    }
+  });
+  return targets;
+}
+
+function inputs(flow) {
+  return entries(flow.inputParameters).filter(({ value }) => isObject(value))
+    .map(({ key, value }) => ({ name: typeof value.name === "string" ? value.name : key, value }));
+}
+
+function checkSchedules(document, check, results) {
+  const mode = controlMode(document);
+  const targets = callTargets(document);
+  namedFlows(document, (flowName, flow, path) => {
+    const on = flow.on;
+    if (!isObject(on) || !isObject(on.schedule)) {
+      return;
+    }
+    const schedule = on.schedule;
+    const at = path.concat("on", "schedule");
+    const steps = allSteps(flow.steps, path.concat("steps"), []);
+    const calls = steps.filter(({ step }) => step.type === "call" && typeof step.what === "string");
+    if (check === "schedule-one-form") {
+      const forms = ["cron", "everyMs"].filter((form) => schedule[form] !== undefined);
+      if (forms.length !== 1) {
+        results.push({
+          message: "The schedule of flow '" + flowName + "' declares "
+            + (forms.length === 0 ? "neither" : "both") + " cron and everyMs. Declare exactly one.",
+          path: at,
+        });
+      }
+      ["event", "events"].filter((field) => on[field] !== undefined).forEach((field) => {
+        results.push({
+          message: "The trigger of flow '" + flowName + "' declares schedule beside " + field
+            + ": a flow starts on a schedule or on events, not both. Start a second flow on the "
+            + "events, or emit an event from the scheduled flow.",
+          path: path.concat("on", field),
+        });
+      });
+    } else if (check === "schedule-cron-valid") {
+      if (typeof schedule.cron === "string") {
+        const problem = cronProblem(schedule.cron);
+        if (problem) {
+          results.push({
+            message: "The cron of the schedule of flow '" + flowName + "' is not valid: " + problem
+              + ".",
+            path: at.concat("cron"),
+          });
+        }
+      }
+      if (typeof schedule.timezone === "string" && !isTimeZone(schedule.timezone)) {
+        results.push({
+          message: "The timezone '" + schedule.timezone + "' of the schedule of flow '" + flowName
+            + "' is not an IANA time zone, such as Europe/Paris.",
+          path: at.concat("timezone"),
+        });
+      }
+    } else if (check === "schedule-min-period") {
+      if (typeof schedule.everyMs === "number" && schedule.everyMs < MIN_PERIOD_MS) {
+        results.push({
+          message: "The everyMs of the schedule of flow '" + flowName + "' is " + schedule.everyMs
+            + ": a schedule fires once a minute at most (" + MIN_PERIOD_MS + ").",
+          path: at.concat("everyMs"),
+        });
+      }
+    } else if (check === "schedule-inputs-bound") {
+      const bound = isObject(on.with) ? Object.keys(on.with) : [];
+      inputs(flow).forEach(({ name, value }) => {
+        if (value.required === true && value.default === undefined && !bound.includes(name)) {
+          results.push({
+            message: "The required input '" + name + "' of flow '" + flowName + "' is not bound "
+              + "by on.with, so its schedule could never start the flow. Bind it from the firing "
+              + "(such as $.data.scheduledAt), give it a default, or make it optional.",
+            path: path.concat("on"),
+          });
+        }
+      });
+    } else if (check === "schedule-no-stateful-options") {
+      ["correlate", "complete", "withinMs", "onTimeout", "window", "groupBy", "debounce",
+        "throttle", "maxEvents", "onOverflow", "keyTtlMs", "ordered"]
+        .filter((option) => on[option] !== undefined).forEach((option) => {
+          results.push({
+            message: "The trigger of flow '" + flowName + "' declares schedule beside " + option
+              + ", which only a trigger on events reads. Remove " + option + ".",
+            path: path.concat("on", option),
+          });
+        });
+    } else if (check === "schedule-needs-durability") {
+      if (mode === "none" || mode === "memory") {
+        results.push({
+          message: "The schedule of flow '" + flowName + "' runs under durability mode '" + mode
+            + "': each replica fires it, and a restart starts from now, so catchUp never applies. "
+            + "Declare 'local', or 'distributed' for several replicas.",
+          path: at,
+        });
+      }
+    } else if (check === "schedule-replay-idempotent") {
+      const replays = [schedule.catchUp === "all" ? "catchUp: all" : null,
+        schedule.overlap === "allow" ? "overlap: allow" : null].filter((policy) => policy !== null);
+      const own = isObject(flow.semantics) ? flow.semantics : {};
+      if (replays.length === 0 || own.safe === true || own.idempotent === true) {
+        return;
+      }
+      calls.forEach(({ step, path: stepPath }) => {
+        const target = targets.get(step.what);
+        if (target && target.known !== false && !target.safe && !target.idempotent) {
+          results.push({
+            message: "The schedule of flow '" + flowName + "' declares " + replays.join(" and ")
+              + ", so its runs can repeat or overlap, but step '" + step.name + "' calls '"
+              + step.what + "', which is neither safe nor idempotent (" + target.how + "). Make "
+              + "the call idempotent, such as with a key from $.data.scheduledAt, or declare "
+              + "semantics.idempotent on the flow once it is.",
+            path: stepPath.concat("what"),
+          });
+        }
+      });
+    } else if (check === "schedule-has-effect") {
+      const leaves = steps.filter(({ step }) => ["call", "emit", "script"].includes(step.type));
+      const idle = leaves.length > 0 && leaves.every(({ step }) => {
+        const target = step.type === "call" ? targets.get(step.what) : null;
+        return target !== null && target !== undefined && target.known !== false && target.safe;
+      });
+      if (idle) {
+        results.push({
+          message: "The scheduled flow '" + flowName + "' emits no event and makes only safe "
+            + "calls: its runs leave nothing behind. Emit an event with what it found, or call "
+            + "the operation that acts on it.",
+          path: path.concat("steps"),
+        });
+      }
+    }
   });
 }

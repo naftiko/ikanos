@@ -1,0 +1,175 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Schedules: violations"
+  description: "Flows whose schedule (on.schedule) breaks a rule, under durability mode none"
+capability:
+  consumes:
+    - type: http
+      namespace: ledger
+      baseUri: "https://ledger.shipyard.example/api"
+      resources:
+        days:
+          path: /days/{{day}}
+          operations:
+            get-day:
+              method: GET
+            reconcile-day:
+              method: POST
+  aggregates:
+    - title: Finance
+      namespace: finance
+      events:
+        reconciliation-done:
+          description: A day was reconciled
+          kind: domain
+          outputParameters:
+            day: { type: string, required: true }
+      flows:
+        # ikanos-schedule-one-form: both forms
+        both-forms:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 * * *", everyMs: 86400000 }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-one-form: no form
+        no-form:
+          description: Reconciles a day
+          on:
+            schedule: { overlap: skip }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-one-form: a schedule beside an event
+        beside-event:
+          description: Reconciles a day
+          on:
+            event: finance.reconciliation-done
+            schedule: { cron: "0 2 * * *" }
+          steps:
+            - name: reconcile
+              type: call
+              what: ledger.reconcile-day
+        # ikanos-schedule-cron-valid: an hour out of range and an unknown zone
+        bad-cron:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 25 * * *", timezone: "Europe/Lutece" }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-cron-valid: a seconds field
+        six-fields:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 0 2 * * *" }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-cron-valid: 31 February never comes
+        never-comes:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 31 2 *" }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-cron-valid: a zone name in the wrong case, which the engine refuses
+        wrong-case:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 * * *", timezone: "europe/paris" }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-cron-valid: a link name in the wrong case, which the engine refuses
+        wrong-case-link:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 * * *", timezone: "us/pacific" }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-min-period: every second
+        too-often:
+          description: Reconciles a day
+          on:
+            schedule: { everyMs: 1000 }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-inputs-bound: a required input the schedule does not bind
+        unbound:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 * * *" }
+          inputParameters:
+            day: { type: string, description: The day, required: true }
+            ledger: { type: string, description: The ledger, required: true, default: "main" }
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "{{day}}" }
+        # ikanos-schedule-no-stateful-options: debounce, keyTtlMs and maxEvents beside a schedule
+        stateful:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 * * *" }
+            debounce: 1000
+            keyTtlMs: 60000
+            maxEvents: 10
+          steps:
+            - name: publish
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "today" }
+        # ikanos-schedule-replay-idempotent: every missed day posts again
+        replays:
+          description: Reconciles a day
+          on:
+            schedule: { cron: "0 2 * * *", catchUp: all, overlap: allow }
+            with: { day: "$.data.scheduledAt" }
+          inputParameters:
+            day: { type: string, description: The day, required: true }
+          steps:
+            - name: reconcile
+              type: call
+              what: ledger.reconcile-day
+              with: { day: "{{day}}" }
+        # ikanos-schedule-has-effect: reads a day and leaves nothing behind
+        idle:
+          description: Reads a day
+          on:
+            schedule: { everyMs: 3600000 }
+          steps:
+            - name: read
+              type: call
+              what: ledger.get-day
+              with: { day: "today" }
+  exposes:
+    - type: mcp
+      namespace: finance-mcp
+      address: localhost
+      port: 3001
+      tools:
+        reconcile:
+          description: Reconciles a day
+          ref: finance.replays

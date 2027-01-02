@@ -1,0 +1,82 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Schedules: compliant"
+  description: "Flows started on a schedule (on.schedule) that break no schedule rule"
+capability:
+  consumes:
+    - type: http
+      namespace: ledger
+      baseUri: "https://ledger.shipyard.example/api"
+      resources:
+        days:
+          path: /days/{{day}}
+          operations:
+            get-day:
+              method: GET
+            reconcile-day:
+              method: POST
+            close-day:
+              method: PUT
+  aggregates:
+    - title: Finance
+      namespace: finance
+      events:
+        reconciliation-done:
+          description: A day was reconciled
+          kind: domain
+          outputParameters:
+            day: { type: string, required: true }
+      flows:
+        nightly-reconcile:
+          description: Reconciles the day's ledger every night
+          on:
+            schedule:
+              cron: "0 2 * * MON-FRI"
+              timezone: Europe/Paris
+              overlap: skip
+              catchUp: one
+              jitterMs: 30000
+            when: "!data.manual"
+            with: { day: "$.data.scheduledAt" }
+          inputParameters:
+            day: { type: string, description: The day, required: true }
+          steps:
+            - name: reconcile
+              type: call
+              what: ledger.reconcile-day
+              with: { day: "{{day}}" }
+            - name: report
+              type: emit
+              event: finance.reconciliation-done
+              with: { day: "{{day}}" }
+        hourly-close:
+          description: Closes the hour that ended, each missed hour included
+          on:
+            schedule:
+              everyMs: 3600000
+              startAt: "2027-01-01T00:00:00Z"
+              overlap: queue
+              catchUp: all
+              maxCatchUp: 24
+            with: { day: "$.data.scheduledAt" }
+          inputParameters:
+            day: { type: string, description: The hour, required: true }
+          steps:
+            - name: close
+              type: call
+              what: ledger.close-day
+              with: { day: "{{day}}" }
+  exposes:
+    - type: mcp
+      namespace: finance-mcp
+      address: localhost
+      port: 3001
+      tools:
+        reconcile:
+          description: Reconciles a day
+          ref: finance.nightly-reconcile
+    - type: control
+      address: localhost
+      port: 9090
+      durability:
+        mode: local

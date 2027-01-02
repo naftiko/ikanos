@@ -93,6 +93,9 @@ public class ControlServerAdapter extends ServerAdapter {
                     EventsResource.ASYNCAPI)) {
                 router.attach("/events/" + view, EventsResource.class);
             }
+            // The schedules of flows (on.schedule): their list, pause, resume and run now
+            router.attach("/events/schedules", SchedulesResource.class);
+            router.attach("/events/schedules/{flow}/{action}", SchedulesResource.class);
         }
 
         // Observability endpoints — metrics and traces live under observability
@@ -155,7 +158,8 @@ public class ControlServerAdapter extends ServerAdapter {
 
     /**
      * Whether the capability declares MCP Events: event sources it consumes, event contracts of
-     * its aggregates, or events it exposes.
+     * its aggregates, flows that start on events or on a schedule ({@code on}), or events it
+     * exposes.
      */
     static boolean declaresEvents(Capability capability) {
         if (consumesEvents(capability)) {
@@ -167,10 +171,14 @@ public class ControlServerAdapter extends ServerAdapter {
         var spec = capability.getSpec().getCapability();
         boolean contracts = spec.getAggregates() != null && spec.getAggregates().values()
                 .stream().anyMatch(aggregate -> !aggregate.getEvents().isEmpty());
+        boolean triggered = spec.getAggregates() != null && spec.getAggregates().values()
+                .stream().anyMatch(aggregate -> aggregate.getFlows() != null
+                        && aggregate.getFlows().values().stream()
+                                .anyMatch(flow -> flow.getOn() != null));
         boolean exposed = spec.getExposes() != null && spec.getExposes().stream()
                 .anyMatch(server -> server instanceof McpServerSpec mcp
                         && !mcp.getEvents().isEmpty());
-        return contracts || exposed;
+        return contracts || triggered || exposed;
     }
 
     boolean isMetricsEnabled(ObservabilitySpec observability) {
