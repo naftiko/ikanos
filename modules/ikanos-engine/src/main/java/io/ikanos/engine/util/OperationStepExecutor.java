@@ -1565,6 +1565,22 @@ public class OperationStepExecutor {
      * than letting later steps read an empty or unrelated body.</p>
      */
     public static void failIfUnsuccessful(String stepName, ConsumedResult result) {
+        failIfUnsuccessful(stepName, "Step '" + stepName + "'", result);
+    }
+
+    /**
+     * Throws {@link StepFailedException} when the result of a flow's single {@code call:} is not
+     * 2xx, as {@link #failIfUnsuccessful} does for a call step, for a caller that has no one to
+     * answer the upstream's error to, such as an event (#1625). The message names the operation
+     * and the status, never the upstream body.
+     *
+     * @param operation the qualified name of the operation or flow the {@code call:} names
+     */
+    public static void failCallIfUnsuccessful(String operation, ConsumedResult result) {
+        failIfUnsuccessful(null, "Call to '" + operation + "'", result);
+    }
+
+    private static void failIfUnsuccessful(String stepName, String what, ConsumedResult result) {
         if (result != null && result.isSuccessful()) {
             return;
         }
@@ -1580,7 +1596,8 @@ public class OperationStepExecutor {
             }
             result.release();
         }
-        throw new StepFailedException(stepName, code, cause, body);
+        throw new StepFailedException(stepName, code, StepFailedException.message(what, code),
+                cause, body);
     }
 
     /**
@@ -1647,7 +1664,8 @@ public class OperationStepExecutor {
 
     /**
      * Thrown when a call step in an orchestrated sequence receives a non-2xx response (or no
-     * response at all). The remaining steps are not executed (#739).
+     * response at all). The remaining steps are not executed (#739). The single {@code call:} of
+     * a flow that an event started fails with it too ({@link #failCallIfUnsuccessful}).
      *
      * <p>The message names the step and the HTTP status, never the upstream body. The body of an
      * upstream HTTP error is kept in {@link #getUpstreamBody()} for MCP tools, which return it to
@@ -1675,7 +1693,8 @@ public class OperationStepExecutor {
 
         StepFailedException(String stepName, int statusCode, Throwable cause,
                 String upstreamBody) {
-            this(stepName, statusCode, message(stepName, statusCode), cause, upstreamBody);
+            this(stepName, statusCode, message("Step '" + stepName + "'", statusCode), cause,
+                    upstreamBody);
         }
 
         StepFailedException(String stepName, int statusCode, String message,
@@ -1721,21 +1740,22 @@ public class OperationStepExecutor {
             return new StepFailedException(step, status, message, null, null);
         }
 
-        private static String message(String stepName, int statusCode) {
+        private static String message(String what, int statusCode) {
             if (statusCode <= 0) {
-                return "Step '" + stepName + "' failed: no response received";
+                return what + " failed: no response received";
             }
             // Restlet reports a connection failure with a connector code (1000-1099), not an
             // HTTP status.
             if (Status.isConnectorError(statusCode)) {
-                return "Step '" + stepName + "' failed: connector error " + statusCode;
+                return what + " failed: connector error " + statusCode;
             }
-            return "Step '" + stepName + "' failed with HTTP " + statusCode;
+            return what + " failed with HTTP " + statusCode;
         }
 
         /**
          * @return the name of the step that failed; for a failure inside a called flow, the
-         *         name of the calling step (the innermost step is in the cause chain)
+         *         name of the calling step (the innermost step is in the cause chain);
+         *         {@code null} for the single {@code call:} of a flow without steps
          */
         public String getStepName() {
             return stepName;

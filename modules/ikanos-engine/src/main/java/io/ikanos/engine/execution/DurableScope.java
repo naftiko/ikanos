@@ -176,7 +176,9 @@ public final class DurableScope {
 
     /**
      * The execution the steps of attempt {@code attempt} of {@code root} run as, which exists
-     * once the attempt started.
+     * once the attempt started a step. A flow that is a single {@code call} runs no step, so it
+     * has none, unless the call uses it: for the steps of the flow it calls, or for the run a
+     * consumed MCP tool journals ({@link #runJournaled}).
      *
      * @param attempt the attempt, 1 for the first
      */

@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Test;
 import java.io.InputStream;
@@ -29,8 +30,10 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 import org.restlet.representation.InputRepresentation;
 import org.restlet.representation.StringRepresentation;
+import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Outcome;
+import io.ikanos.engine.consumes.contract.ContractResult;
 import io.ikanos.engine.consumes.http.HttpConsumedResult;
 import io.ikanos.engine.util.OperationStepExecutor.StepFailedException;
 
@@ -101,6 +104,33 @@ public class OperationStepExecutorFailIfUnsuccessfulTest {
                 .failIfUnsuccessful("step", new HttpConsumedResult(null, response)));
 
         assertTrue(!body.isAvailable(), "the upstream body should be released");
+    }
+
+    /**
+     * What each adapter that returns its errors reports (#1625): the reason of a gRPC, GraphQL or
+     * Smithy failure can quote the upstream, so the message leaves it out.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "404 | Call to 'orders.get' failed with HTTP 404",
+            "304 | Call to 'orders.get' failed with HTTP 304",
+            "0   | Call to 'orders.get' failed: no response received"})
+    public void failCallShouldNameTheOperationAndTheStatusOnly(int code, String message) {
+        ConsumedResult result = ContractResult.failure(ConsumedOperationView.NONE, code,
+                "secret reason", null, "NOT_FOUND");
+
+        StepFailedException error = assertThrows(StepFailedException.class,
+                () -> OperationStepExecutor.failCallIfUnsuccessful("orders.get", result));
+
+        assertEquals(message, error.getMessage());
+        assertEquals(code, error.getStatusCode());
+        assertNull(error.getStepName());
+    }
+
+    @Test
+    public void failCallShouldPassOn2xx() {
+        assertDoesNotThrow(
+                () -> OperationStepExecutor.failCallIfUnsuccessful("orders.get", result(204)));
     }
 
     /** REST and MCP resources never return the body, so it is released unread (#963 review). */

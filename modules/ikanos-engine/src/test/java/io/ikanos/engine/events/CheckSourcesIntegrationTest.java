@@ -155,6 +155,9 @@ class CheckSourcesIntegrationTest {
         changes.add(change);
     }
 
+    /** Whether the flow is a single {@code call}, with no steps. */
+    private boolean singleCall;
+
     /** An MCP adapter serving the departures, when a test reads them upstream. */
     private String exposedMcp = "";
 
@@ -229,6 +232,20 @@ class CheckSourcesIntegrationTest {
                 %s
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, exposedMcp,
                 controlPort, durability);
+        if (singleCall) {
+            String steps = """
+                          steps:
+                            - name: ship
+                              type: call
+                              what: registry.get-ship
+                            - name: publish
+                              type: emit
+                              event: voyages.ship-departed
+                              with: { imo: "{{imo}}" }
+                    """.indent(4);
+            assertTrue(yaml.contains(steps), yaml);
+            yaml = yaml.replace(steps, "          call: registry.get-ship\n");
+        }
         return new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
     }
 
@@ -347,6 +364,37 @@ class CheckSourcesIntegrationTest {
         assertEquals(0, deadLetters().size());
         assertEquals(404, control("POST", "/events/dead-letters/"
                 + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8)).statusCode());
+    }
+
+    @Test
+    void failedSingleCallShouldBeTriedAgainThenKeptAsADeadLetterAndReplayed() throws Exception {
+        singleCall = true;
+        start(local());
+        awaitFirstPoll();
+        shipsDown.set(true);
+
+        change("c1", "IMO1");
+        await(() -> !deadLettersNow().isEmpty(), "a dead letter");
+
+        assertEquals(2, shipCalls.get());
+        JsonNode letter = deadLetters().get(0);
+        assertEquals("voyages.record-departure", letter.path("flow").asString());
+        assertEquals("After 2 attempts: Call to 'registry.get-ship' failed with HTTP 503",
+                letter.path("failure").path("message").asString());
+
+        shipsDown.set(false);
+        assertEquals(202, control("POST", "/events/dead-letters/" + java.net.URLEncoder.encode(
+                letter.path("id").asString(), StandardCharsets.UTF_8)).statusCode());
+        await(() -> shipCalls.get() == 3, "the replayed call");
+        assertEquals(0, deadLetters().size());
+    }
+
+    private JsonNode deadLettersNow() {
+        try {
+            return deadLetters();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
