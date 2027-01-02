@@ -43,14 +43,20 @@ import tools.jackson.databind.node.ObjectNode;
  * @param key the ordering key of an event of a consumed source that declares one ({@code key}),
  *        on which a trigger with {@code on.ordered: key} runs one execution at a time, or
  *        {@code null}
+ * @param partition the partition of an event of a Kafka source ({@code topic-partition}), on
+ *        which a trigger with {@code on.ordered: partition} runs one execution at a time, or
+ *        {@code null}
  */
 public record EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
-        Map<String, String> trace, ObjectNode enrichment, String key) {
+        Map<String, String> trace, ObjectNode enrichment, String key, String partition) {
 
     static final String TRACE = "trace";
 
     /** The field of {@link #toJson} that holds the ordering key, when there is one. */
     public static final String KEY = "key";
+
+    /** The field of {@link #toJson} that holds the partition, when there is one. */
+    public static final String PARTITION = "partition";
 
     public EventEnvelope {
         Objects.requireNonNull(eventId, "eventId");
@@ -61,16 +67,28 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         enrichment = enrichment == null ? JsonNodeFactory.instance.objectNode() : enrichment;
     }
 
+    /** An event without partition. */
+    public EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
+            Map<String, String> trace, ObjectNode enrichment, String key) {
+        this(eventId, name, timestamp, data, trace, enrichment, key, null);
+    }
+
+    /** This event, of the partition {@code partition}. */
+    public EventEnvelope withPartition(String partition) {
+        return new EventEnvelope(eventId, name, timestamp, data, trace, enrichment, key,
+                partition);
+    }
+
     /** An event without ordering key. */
     public EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
             Map<String, String> trace, ObjectNode enrichment) {
-        this(eventId, name, timestamp, data, trace, enrichment, null);
+        this(eventId, name, timestamp, data, trace, enrichment, null, null);
     }
 
     /** An event without enrichment or ordering key. */
     public EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
             Map<String, String> trace) {
-        this(eventId, name, timestamp, data, trace, null, null);
+        this(eventId, name, timestamp, data, trace, null, null, null);
     }
 
     /** The envelope of an event read from the log. */
@@ -103,7 +121,7 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
 
     /**
      * The envelope as JSON, which a trigger's {@code with} reads as {@code $}, with the ordering
-     * key as {@value #KEY} when there is one.
+     * key as {@value #KEY} and the partition as {@value #PARTITION} when there are.
      */
     public ObjectNode toJson() {
         ObjectNode node = JsonNodeFactory.instance.objectNode();
@@ -113,6 +131,9 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         node.set(EventExpressions.DATA, data);
         if (key != null) {
             node.put(KEY, key);
+        }
+        if (partition != null) {
+            node.put(PARTITION, partition);
         }
         if (!trace.isEmpty()) {
             ObjectNode context = node.putObject(TRACE);
@@ -156,9 +177,11 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         node.path(TRACE).properties().forEach(entry -> trace.put(entry.getKey(),
                 entry.getValue().asString()));
         JsonNode key = node.get(KEY);
+        JsonNode partition = node.get(PARTITION);
         return new EventEnvelope(node.get(EventExpressions.EVENT_ID).asString(),
                 node.get(EventExpressions.NAME).asString(), timestamp,
                 node.get(EventExpressions.DATA), trace, null,
-                key != null && key.isString() ? key.asString() : null);
+                key != null && key.isString() ? key.asString() : null,
+                partition != null && partition.isString() ? partition.asString() : null);
     }
 }

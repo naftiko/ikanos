@@ -67,6 +67,24 @@ capability:
           key: "$.item.imo"
           outputParameters:
             imo: { type: string, mapping: "$.item.imo" }
+    - type: kafka
+      namespace: ais
+      bootstrapServers: "{{KAFKA_BROKERS}}"
+      events:
+        positions:
+          description: A ship reported its position
+          delivery:
+            type: kafka
+            topic: ais.positions
+          outputParameters:
+            imo: { type: string, mapping: "$.data.imo" }
+    - type: async
+      namespace: port
+      spec: ./port-asyncapi.yml
+      events:
+        berthing:
+          from: onShipBerthed
+          key: "$.data.imo"
   aggregates:
     - title: Voyages
       namespace: voyages
@@ -109,6 +127,32 @@ capability:
           on:
             event: registry.ship-registered
             ordered: key
+            with: { imo: "$.data.imo" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: get-ship
+              type: call
+              what: registry.get-ship
+              with: { imo_number: "{{imo}}" }
+        track-position:
+          description: Records the positions of each partition in order
+          on:
+            event: ais.positions
+            ordered: partition
+            with: { imo: "$.data.imo" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: get-ship
+              type: call
+              what: registry.get-ship
+              with: { imo_number: "{{imo}}" }
+        track-berthing:
+          description: Records the berthings of a ship one at a time
+          on:
+            event: port.berthing
+            ordered: partition
             with: { imo: "$.data.imo" }
           inputParameters:
             imo: { type: string, description: The ship's IMO number, required: true }

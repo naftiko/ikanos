@@ -134,6 +134,13 @@
         <module>modules/ikanos-script-graalvm</module>
         <module>modules/ikanos-script-js</module>
         <module>modules/ikanos-script-python</module>
+        <!--
+          The broker connectors follow the same rule (#1481): ikanos-engine holds the BrokerClient
+          SPI of the events runtime and no broker client, and the consumes type kafka runs in
+          ikanos-client-kafka, a ClientAdapterFactory found with java.util.ServiceLoader, which
+          writes its jar and its runtime dependencies to target/lib, for the image's /app/lib.
+        -->
+        <module>modules/ikanos-client-kafka</module>
     </modules>
 
     <properties>
@@ -162,6 +169,7 @@
         <opentelemetry.version>1.67.0</opentelemetry.version>
         <graalvm.polyglot.version>25.0.1</graalvm.polyglot.version>
         <groovy.version>4.0.28</groovy.version>
+        <kafka.version>4.4.0</kafka.version>
         <!-- CEL, the language of step guards (onlyIf). Its generated code needs protobuf-java 4.36+ -->
         <cel.version>0.15.0</cel.version>
         <!-- Polychro runs ikanos-rules.yml in the ruleset tests; same version as the CI lint job -->
@@ -629,6 +637,33 @@
                 <groupId>org.apache.groovy</groupId>
                 <artifactId>groovy</artifactId>
                 <version>${groovy.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kafka</groupId>
+                <artifactId>kafka-clients</artifactId>
+                <version>${kafka.version}</version>
+            </dependency>
+            <!-- The test fixtures the in-process cluster uses (its Gradle metadata asks for them) -->
+            <dependency>
+                <groupId>org.apache.kafka</groupId>
+                <artifactId>kafka-clients</artifactId>
+                <version>${kafka.version}</version>
+                <classifier>test-fixtures</classifier>
+                <scope>test</scope>
+            </dependency>
+            <!-- An in-process KRaft cluster for the Kafka source tests, without Docker -->
+            <dependency>
+                <groupId>org.apache.kafka</groupId>
+                <artifactId>kafka-test-common-runtime</artifactId>
+                <version>${kafka.version}</version>
+                <scope>test</scope>
+                <exclusions>
+                    <!-- Newer than the JUnit platform of the build -->
+                    <exclusion>
+                        <groupId>org.junit.platform</groupId>
+                        <artifactId>junit-platform-launcher</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
 
             <!-- Test -->

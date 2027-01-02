@@ -68,6 +68,7 @@ final class SourceMapping {
     private final String payloadRoot;
     private final String defaultEventId;
     private final String defaultTimestamp;
+    private final String defaultKey;
 
     /**
      * @param name the source's event name, {@code namespace.source}
@@ -80,6 +81,18 @@ final class SourceMapping {
     SourceMapping(String name, EventSourceSpec source, Clock clock, long evaluationLimit,
             Map<String, CelType> types, String payloadRoot, String defaultEventId,
             String defaultTimestamp) {
+        this(name, source, clock, evaluationLimit, types, payloadRoot, defaultEventId,
+                defaultTimestamp, null);
+    }
+
+    /**
+     * @param defaultKey the JSONPath of the ordering key when none is declared, or {@code null}
+     *        for none
+     */
+    SourceMapping(String name, EventSourceSpec source, Clock clock, long evaluationLimit,
+            Map<String, CelType> types, String payloadRoot, String defaultEventId,
+            String defaultTimestamp, String defaultKey) {
+        this.defaultKey = defaultKey;
         this.name = name;
         this.source = source;
         this.clock = clock;
@@ -136,16 +149,18 @@ final class SourceMapping {
     }
 
     /**
-     * The ordering key of the delivery ({@code key}), or {@code null} when the source declares
-     * none. When it gives no value here, the key is empty: the event then shares the empty key
-     * with the other events that have none, so an ordered trigger still runs them one at a time.
+     * The ordering key of the delivery ({@code key}, else the delivery type's own, such as a
+     * Kafka record's key), or {@code null} when there is none. When it gives no value here, the
+     * key is empty: the event then shares the empty key with the other events that have none,
+     * so an ordered trigger still runs them one at a time.
      */
     private String key(ObjectNode delivery, Map<String, Object> roots) {
-        if (source.getKey() == null) {
+        String expression = source.getKey() != null ? source.getKey() : defaultKey;
+        if (expression == null) {
             return null;
         }
         try {
-            String key = read("key", source.getKey(), delivery, roots);
+            String key = read("key", expression, delivery, roots);
             return key == null ? "" : key;
         } catch (RuntimeException e) {
             // A CEL key that fails on this delivery orders the event with the others that have
