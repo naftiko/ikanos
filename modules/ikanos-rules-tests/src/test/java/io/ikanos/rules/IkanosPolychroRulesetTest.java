@@ -3093,6 +3093,38 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void definitionsAndOutputMappingRulesShouldNotFireForCompliantStepOutputs() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-step-outputs-compliant.yaml", "warn");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-definitions-"), result.output());
+        assertFalse(result.output().contains("ikanos-output-mapping-"), result.output());
+    }
+
+    @Test
+    public void definitionsAndOutputMappingRulesShouldCheckStepOutputsWhenTheyBreakTheRules() {
+        LintResult result = lintFixture("rules/polychro-step-outputs-violations.yaml");
+        String output = result.output();
+        assertTrue(result.exitCode() != 0, output);
+        assertTrue(output.lines().anyMatch(line ->
+            line.contains("ikanos-definitions-reference-exists") && line.contains("commits")),
+            output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("ikanos-definitions-unused")
+            && line.contains("'commit'")), output);
+        assertTrue(output.lines().anyMatch(line ->
+            line.contains("  warn  ikanos-output-mapping-inputs  ")
+                && line.contains("tool 'pull-request-read', step 'files': placeholder {{statuz}}")),
+            output);
+        assertTrue(output.lines().anyMatch(line ->
+            line.contains("  warn  ikanos-output-mapping-inputs  ")
+                && line.contains("prompt 'review-file', step 'file': placeholder {{statuz}}")),
+            output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("ikanos-definitions-mappings")
+            && line.contains("prompt 'review-file': 'schema:', 'mappings' and 'mappingSets' are"
+                + " not supported in the output of an MCP prompt step")), output);
+    }
+
+    @Test
     public void outputMappingRulesShouldNotFireOnWellPlacedPlaceholdersAndStaticValues() {
         LintResult result = lintFixture("rules/polychro-output-mappings-compliant.yaml");
         assertFalse(result.output().contains("ikanos-output-mapping-"),

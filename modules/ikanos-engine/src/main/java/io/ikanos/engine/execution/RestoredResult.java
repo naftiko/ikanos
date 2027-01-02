@@ -54,9 +54,14 @@ final class RestoredResult implements ConsumedResult {
         this(200, null, body);
     }
 
+    /**
+     * @param mediaType the journaled media type: when present, the response had a body, so a JSON
+     *        {@code null} body is kept, as a step projection that selected nothing answers it
+     */
     RestoredResult(int status, String mediaType, JsonNode body) {
         this.status = status;
-        this.body = body == null || body.isNull() || body.isMissingNode() ? null : body;
+        this.body = body == null || body.isMissingNode() || (body.isNull() && mediaType == null)
+                ? null : body;
         this.mediaType = this.body == null ? null
                 : mediaType != null ? mediaType : "application/json";
     }

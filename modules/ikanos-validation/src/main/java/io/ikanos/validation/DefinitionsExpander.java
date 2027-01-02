@@ -37,12 +37,16 @@ import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.util.NestedSteps;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.StepOutputMappingSpec;
 import io.ikanos.spec.util.StructureSpec;
 
@@ -308,6 +312,10 @@ public final class DefinitionsExpander {
                         : mcp.getResources().entrySet()) {
                     ns.rejectResourceSchemas(resource.getKey(), resource.getValue());
                 }
+                for (Map.Entry<String, McpServerPromptSpec> prompt
+                        : mcp.getPrompts().entrySet()) {
+                    ns.rejectPromptSchemas(prompt.getKey(), prompt.getValue());
+                }
                 ns.finish();
             } else if (server instanceof RestServerSpec rest) {
                 Namespace ns = new Namespace("REST adapter '" + rest.getNamespace() + "'",
@@ -435,6 +443,7 @@ public final class DefinitionsExpander {
             }
             tool.setOutputParameters(outputs);
             expandStepMappings(location, tool.getMappings(), outputs, orchestrated);
+            expandStepOutputs(location, tool.getSteps());
         }
 
         void expandFlow(AggregateFlowSpec flow) {
@@ -453,6 +462,7 @@ public final class DefinitionsExpander {
                     !orchestrated && flow.getCall() != null, flow.getOutputParameters()));
             expandStepMappings(location, flow.getMappings(), flow.getOutputParameters(),
                     orchestrated);
+            expandStepOutputs(location, flow.getSteps());
         }
 
         /**
@@ -503,6 +513,23 @@ public final class DefinitionsExpander {
                     operation.getOutputParameters()));
             expandStepMappings(location, operation.getMappings(),
                     operation.getOutputParameters(), orchestrated);
+            expandStepOutputs(location, operation.getSteps());
+        }
+
+        /**
+         * Expand the outputs of the call steps of a unit, at any depth (#1463): each is a mapped
+         * output, as a call-mode tool's, so it takes {@code schema:} with {@code mappings} and
+         * {@code mappingSets}.
+         */
+        void expandStepOutputs(String location, Map<String, OperationStepSpec> steps) {
+            for (OperationStepSpec step : NestedSteps.all(steps)) {
+                if (step instanceof OperationStepCallSpec call
+                        && !call.getOutputParameters().isEmpty()) {
+                    call.setOutputParameters(expandOutputs(
+                            location + ", step '" + call.getName() + "'", false, true,
+                            call.getOutputParameters()));
+                }
+            }
         }
 
         /**
@@ -774,19 +801,51 @@ public final class DefinitionsExpander {
 
         /**
          * Report {@code schema:}, {@code mappings} or {@code mappingSets} anywhere in the outputs
-         * of an MCP resource:
-         * definitions do not reach resources, so the reference would never be expanded.
+         * of an MCP resource or of its call steps: definitions do not reach resources, so the
+         * reference would never be expanded.
          */
         void rejectResourceSchemas(String key, McpServerResourceSpec resource) {
             String name = resource.getName() != null ? resource.getName() : key;
-            for (OutputParameterSpec output : resource.getOutputParameters()) {
+            List<OutputParameterSpec> all = new ArrayList<>(resource.getOutputParameters());
+            for (OperationStepSpec step : NestedSteps.all(resource.getSteps())) {
+                if (step instanceof OperationStepCallSpec call) {
+                    all.addAll(call.getOutputParameters());
+                }
+            }
+            for (OutputParameterSpec output : all) {
                 markListedMappingSets(output);
             }
-            for (OutputParameterSpec output : resource.getOutputParameters()) {
+            for (OutputParameterSpec output : all) {
                 if (referencesSchema(output) || hasMappings(output)) {
                     errors.add(owner + ", resource '" + name + "': 'schema:', 'mappings' and"
                             + " 'mappingSets' are not supported in an MCP resource output. Declare"
                             + " the output inline.");
+                    return;
+                }
+            }
+        }
+
+        /**
+         * Report {@code schema:}, {@code mappings} or {@code mappingSets} anywhere in the outputs
+         * of the call steps of an MCP prompt (#1463): definitions do not reach prompts, so the
+         * reference would never be expanded.
+         */
+        void rejectPromptSchemas(String key, McpServerPromptSpec prompt) {
+            String name = prompt.getName() != null ? prompt.getName() : key;
+            List<OutputParameterSpec> all = new ArrayList<>();
+            for (OperationStepSpec step : NestedSteps.all(prompt.getSteps())) {
+                if (step instanceof OperationStepCallSpec call) {
+                    all.addAll(call.getOutputParameters());
+                }
+            }
+            for (OutputParameterSpec output : all) {
+                markListedMappingSets(output);
+            }
+            for (OutputParameterSpec output : all) {
+                if (referencesSchema(output) || hasMappings(output)) {
+                    errors.add(owner + ", prompt '" + name + "': 'schema:', 'mappings' and"
+                            + " 'mappingSets' are not supported in the output of an MCP prompt"
+                            + " step. Declare the output inline.");
                     return;
                 }
             }

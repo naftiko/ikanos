@@ -415,6 +415,10 @@ public class ResourceRestlet extends Restlet {
                 sendError(response, Status.CLIENT_ERROR_CONFLICT,
                         "The caller declined the question", "Caller declined", e);
                 return true;
+            } catch (OutputSelectionException e) {
+                // A select: single output of a step matched no element, or several (#1463)
+                sendSelectionError(response, e);
+                return true;
             } catch (RuntimeException e) {
                 sendError(response, Status.SERVER_ERROR_INTERNAL,
                         "Error while handling a consumed call",

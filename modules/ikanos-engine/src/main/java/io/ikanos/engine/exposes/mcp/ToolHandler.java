@@ -499,6 +499,9 @@ public class ToolHandler {
             throw e;
         } catch (OperationStepExecutor.StepFailedException e) {
             return stepFailedResult(e, "Step failed for tool '" + toolName + "'");
+        } catch (OutputSelectionException e) {
+            // A select: single output of a step matched no element, or several (#1463)
+            return textResult(e.getMessage(), true);
         } catch (Exception e) {
             return errorResult("Error during consumed call",
                     "Error during consumed call for tool '" + toolName + "'", e);
