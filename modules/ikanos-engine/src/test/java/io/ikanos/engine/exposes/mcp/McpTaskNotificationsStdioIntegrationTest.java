@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.ikanos.Capability;
@@ -22,6 +23,11 @@ import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +51,7 @@ class McpTaskNotificationsStdioIntegrationTest {
 
     private McpServerAdapter adapter;
     private McpStdioSession session;
+    private LateResponse output;
     private int nextId = 1000;
 
     @BeforeEach
@@ -102,7 +109,7 @@ class McpTaskNotificationsStdioIntegrationTest {
                 adapter = mcp;
             }
         }
-        session = new McpStdioSession(adapter);
+        session = new McpStdioSession(adapter, stream -> output = new LateResponse(stream));
     }
 
     @AfterEach
@@ -112,6 +119,16 @@ class McpTaskNotificationsStdioIntegrationTest {
 
     @Test
     void aSubscriptionShouldCarryItsIdAndEndWithTheRequestsResponse() throws Exception {
+        completeTheTaskOfASubscription(false);
+    }
+
+    /** The response to {@code tasks/update} may come after everything the subscription sends. */
+    @Test
+    void aSubscriptionShouldEndTheSameWhenTheUpdateIsAnsweredLast() throws Exception {
+        completeTheTaskOfASubscription(true);
+    }
+
+    private void completeTheTaskOfASubscription(boolean updateAnsweredLast) throws Exception {
         String taskId = createTask();
         int listenId = send("subscriptions/listen",
                 "{\"notifications\":{\"taskIds\":[\"" + taskId + "\"]}}");
@@ -123,6 +140,9 @@ class McpTaskNotificationsStdioIntegrationTest {
                 .asString());
         take(status("input_required"));
 
+        if (updateAnsweredLast) {
+            output.holdUntilToldTheStreamEnded(nextId);
+        }
         int updateId = send("tasks/update", "{\"taskId\":\"" + taskId
                 + "\",\"inputResponses\":{\"steps/confirm\":{\"action\":\"accept\","
                 + "\"content\":{\"confirmed\":true}}}}");
@@ -131,6 +151,7 @@ class McpTaskNotificationsStdioIntegrationTest {
         JsonNode completed = null;
         JsonNode updated = null;
         JsonNode end = null;
+        JsonNode cancelled = null;
         while (completed == null || updated == null || end == null) {
             JsonNode message = take(any -> true);
             if (status("completed").test(message)) {
@@ -140,13 +161,20 @@ class McpTaskNotificationsStdioIntegrationTest {
             } else if (message.path("id").asInt(-1) == listenId) {
                 assertNotNull(completed, "The request is answered after the last notification");
                 end = message;
+            } else if (isCancelled(message)) {
+                assertNotNull(end, "The client is told after the request is answered");
+                assertNull(cancelled, "Once only");
+                cancelled = message;
             }
         }
         assertEquals(listenId, completed.path("params").path("_meta").path(KEY).asInt());
         assertTrue(end.has("result"), "Every task ended: the request is answered");
         assertEquals("complete", end.path("result").path("resultType").asString());
         awaitNoStream();
-        assertToldTheStreamEnded(listenId, "Every task of the subscription has ended");
+        if (cancelled == null) {
+            cancelled = take(McpTaskNotificationsStdioIntegrationTest::isCancelled);
+        }
+        assertToldTheStreamEnded(cancelled, listenId, "Every task of the subscription has ended");
     }
 
     @Test
@@ -200,8 +228,12 @@ class McpTaskNotificationsStdioIntegrationTest {
      * connector does not.
      */
     private void assertToldTheStreamEnded(int listenId, String reason) throws Exception {
-        JsonNode cancelled = take(message -> "notifications/cancelled"
-                .equals(message.path("method").asString("")));
+        assertToldTheStreamEnded(take(McpTaskNotificationsStdioIntegrationTest::isCancelled),
+                listenId, reason);
+    }
+
+    private void assertToldTheStreamEnded(JsonNode cancelled, int listenId, String reason)
+            throws Exception {
         assertEquals(listenId, cancelled.path("params").path("requestId").asInt(-1));
         assertEquals(reason, cancelled.path("params").path("reason").asString());
         String more = session.poll(500);
@@ -253,6 +285,60 @@ class McpTaskNotificationsStdioIntegrationTest {
                 return message;
             }
         }
+    }
+
+    /**
+     * The server's output, which can hold one response back until the client was told that a stream
+     * ended: the server answers from several threads, so that order happens, but rarely. When the
+     * server writes in that order by itself, the response is passed on as it comes.
+     */
+    private static final class LateResponse extends FilterOutputStream {
+        private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+        private int heldId = -1;
+        private byte[] held;
+        private boolean told;
+
+        LateResponse(OutputStream out) {
+            super(out);
+        }
+
+        synchronized void holdUntilToldTheStreamEnded(int id) {
+            heldId = id;
+            told = false;
+        }
+
+        @Override
+        public synchronized void write(int b) throws IOException {
+            line.write(b);
+            if (b != '\n') {
+                return;
+            }
+            byte[] bytes = line.toByteArray();
+            line.reset();
+            JsonNode message = JSON.readTree(new String(bytes, StandardCharsets.UTF_8));
+            told |= isCancelled(message);
+            if (!told && heldId >= 0 && message.path("id").asInt(-1) == heldId) {
+                held = bytes;
+                heldId = -1;
+                return;
+            }
+            out.write(bytes);
+            if (held != null && told) {
+                out.write(held);
+                held = null;
+            }
+        }
+
+        @Override
+        public synchronized void write(byte[] bytes, int offset, int length) throws IOException {
+            for (int i = offset; i < offset + length; i++) {
+                write(bytes[i]);
+            }
+        }
+    }
+
+    private static boolean isCancelled(JsonNode message) {
+        return "notifications/cancelled".equals(message.path("method").asString(""));
     }
 
     private static Predicate<JsonNode> status(String status) {
