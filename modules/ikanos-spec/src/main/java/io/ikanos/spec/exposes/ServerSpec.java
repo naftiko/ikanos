@@ -154,8 +154,13 @@ public abstract class ServerSpec {
 
     @JsonProperty("port")
     void setDeclaredPort(Object value) {
-        if (value instanceof Integer number) {
-            setPort(number);
+        if (value == null) {
+            setPort(0); // an empty `port:` is no port, as for the int it was before
+            return;
+        }
+        // 3001.0 is a whole number too, for YAML and for the schema
+        if (value instanceof Number number && number.doubleValue() == number.intValue()) {
+            setPort(number.intValue());
             return;
         }
         String text = String.valueOf(value).strip();

@@ -30,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.VersionHelper;
 import io.ikanos.utils.TestUtils;
 
@@ -105,6 +106,36 @@ class CapabilityExposePortTest {
 
         assertEquals("The port of the exposed adapter 'api' ({{PROT}}) has no value: declare its"
                 + " variable in capability.binds, and set it.", error.getMessage());
+    }
+
+    /** The store would stay open behind a capability that did not load. */
+    @Test
+    void aWrongPortShouldFailBeforeTheDurabilityStoreOpens() throws Exception {
+        Path file = tempDir.resolve("config.yaml");
+        Files.writeString(file, "port: none\n");
+        // A `local` mode without store.path is refused when its store is opened
+        IkanosSpec spec = TestUtils.parseYaml("""
+                ikanos: "%s"
+                info:
+                  title: Control port
+                capability:
+                  binds:
+                  - namespace: env
+                    location: "%s"
+                    keys: { PORT: port }
+                  exposes:
+                  - type: control
+                    address: localhost
+                    port: "{{PORT}}"
+                    durability:
+                      mode: local
+                """.formatted(VersionHelper.getSchemaVersion(), file.toUri()));
+
+        IllegalArgumentException error =
+                assertThrows(IllegalArgumentException.class, () -> new Capability(spec));
+
+        assertTrue(error.getMessage().contains("'control' ({{PORT}}) is not bound"),
+                error.getMessage());
     }
 
     @ParameterizedTest

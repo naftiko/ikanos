@@ -34,7 +34,7 @@ class ServerSpecPortTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"3001", "\"3001\""})
+    @ValueSource(strings = {"3001", "3001.0", "\"3001\""})
     void aNumberShouldBeThePort(String port) throws Exception {
         ServerSpec server = read(port);
 
@@ -43,6 +43,14 @@ class ServerSpecPortTest {
         JsonNode written = IkanosMappers.json().valueToTree(server);
         assertEquals(3001, written.path("port").asInt());
         assertTrue(written.path("port").isInt());
+    }
+
+    @Test
+    void anEmptyPortShouldBeNoPort() throws Exception {
+        ServerSpec server = read("");
+
+        assertEquals(0, server.getPort());
+        assertNull(server.getPortTemplate());
     }
 
     /** An imported adapter is deep-copied through the serializer, before the port is resolved. */
@@ -66,7 +74,7 @@ class ServerSpecPortTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"http", "\"80{{PORT}}\"", "\"{{#a}}1{{/a}}\""})
+    @ValueSource(strings = {"http", "80.5", "\"80{{PORT}}\"", "\"{{#a}}1{{/a}}\""})
     void anotherTextShouldBeRefused(String port) {
         Exception error = assertThrows(Exception.class, () -> read(port));
 

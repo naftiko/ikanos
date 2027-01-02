@@ -305,14 +305,19 @@ public class Capability {
         // Each key by name, {{KEY}}, and under its namespace, {{namespace.KEY}} (#942)
         this.bindings.set(bindingResolver.resolveBindings(spec.getCapability().getBinds(), context));
         this.sealingKey.set(sealingKey(durabilitySpec, this.bindings.get()));
+        // The digest is taken before the operator's port and address change the spec in memory, so
+        // a durable run's journal still matches the same file served elsewhere.
+        this.specDigest.set(specDigest(spec));
+        // A port may come from a bound variable (#1646). A wrong one fails here, before any
+        // store, tunnel or socket opens.
+        ExposePorts.resolve(spec, this.bindings.get());
         // Opened once the bindings are known, which hold a shared store's URL and credentials. A
         // missing store module fails the load here rather than running a durable contract
         // without a journal.
         if (durabilityPort != null) {
-            this.durability.set(Durability.fromSpec(durabilitySpec, specDigest(spec),
+            this.durability.set(Durability.fromSpec(durabilitySpec, this.specDigest.get(),
                     this.bindings.get()));
         }
-        this.specDigest.set(specDigest(spec));
 
         // Initialize client adapters first
         List<ClientAdapter> clientList = new CopyOnWriteArrayList<>();
@@ -332,10 +337,6 @@ public class Capability {
         // lifecycle method (e.g. start()/init()) that runs after the constructor
         // returns. The AtomicReference migration (S3077) addresses field-level
         // visibility, not this construction-time publication ordering.
-        // A port may come from a bound variable. Resolved after the spec digest too, so a
-        // durable run's journal still matches the same file served on another port (#1646).
-        ExposePorts.resolve(spec, this.bindings.get());
-
         // The address the operator gives replaces the file's on every listener. It is
         // set after the spec digest, so a durable run's journal still matches the same file.
         boolean addressOverridden = exposeAddress.isPresent()

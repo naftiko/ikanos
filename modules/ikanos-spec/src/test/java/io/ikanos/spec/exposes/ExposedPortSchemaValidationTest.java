@@ -77,6 +77,40 @@ class ExposedPortSchemaValidationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"mcp", "control"})
+    void theOtherAdaptersShouldTakeAPlaceholderToo(String type) throws Exception {
+        String rest = "mcp".equals(type) ? """
+
+                      namespace: tools
+                      tools:
+                        ping:
+                          description: Ping
+                          outputParameters:
+                            status: { type: string, value: ok }
+                """ : "";
+        List<Error> accepted = validateAdapter(type, "\"{{PORT}}\"", rest);
+        List<Error> refused = validateAdapter(type, "\"80{{PORT}}\"", rest);
+
+        assertEquals(List.of(), accepted);
+        assertFalse(refused.isEmpty());
+    }
+
+    private static List<Error> validateAdapter(String type, String port, String rest)
+            throws Exception {
+        return schema.validate(IkanosMappers.yaml().readTree("""
+                ikanos: "%s"
+                info:
+                  title: "Schema test"
+                  description: "Schema test"
+                capability:
+                  exposes:
+                    - type: %s
+                      address: localhost
+                      port: %s%s
+                """.formatted(VersionHelper.getSchemaVersion(), type, port, rest)));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"0", "65536", "\"3001\"", "\"80{{PORT}}\"", "http"})
     void anotherValueShouldBeRefused(String port) throws Exception {
         assertFalse(validate(port).isEmpty(), port);
