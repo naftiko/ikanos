@@ -71,7 +71,8 @@ import io.ikanos.spec.util.StructureSpec;
  *       {@code type} ({@code integer} becomes {@code number}), its {@code properties}, and its
  *       {@code items} when they are objects with properties. Input-only keywords
  *       ({@code description}, {@code enum}, {@code format}, {@code minimum}, {@code maximum},
- *       {@code required}, {@code additionalProperties}) do not apply to an output.</li>
+ *       {@code minLength}, {@code maxLength}, {@code pattern}, {@code required},
+ *       {@code additionalProperties}) do not apply to an output.</li>
  *   <li>In a mapped (call-mode) output, its {@code items} or a property, {@code schema:} comes
  *       with {@code mappings} (#1036): each key a path in the schema (property names joined by
  *       {@code .}, {@code []} for an array's items), each value the {@code mapping} that node
@@ -2030,6 +2031,8 @@ public final class DefinitionsExpander {
             addIf(extra, "format", param.getFormat() != null);
             addIf(extra, "minimum", param.getMinimum() != null);
             addIf(extra, "maximum", param.getMaximum() != null);
+            addIf(extra, "minLength", param.getMinLength() != null);
+            addIf(extra, "pattern", param.getPattern() != null);
             addIf(extra, "additionalProperties", param.getAdditionalProperties() != null);
             addIf(extra, "accept", !param.getAccept().isEmpty());
             addIf(extra, "maxSize", param.getMaxSize() != null);

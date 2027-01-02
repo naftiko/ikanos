@@ -2681,6 +2681,21 @@
           "type": "number",
           "description": "Inclusive upper bound for a number or integer parameter. Advertised to MCP clients in the tool's inputSchema; not enforced by Ikanos, which does not validate tool arguments against it."
         },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Fewest characters a string parameter takes. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`, or a call made through the `call-tool` tool of `toolSearch`."
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Most characters a string parameter takes. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`, or a call made through the `call-tool` tool of `toolSearch`."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regular expression a string parameter must contain a match of: anchor it with `^` and `$` to constrain the whole value. Ikanos runs it as a Java regular expression and clients may read it as a JavaScript one, so keep to the syntax both share. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`, or a call made through the `call-tool` tool of `toolSearch`. One that does not compile stops the capability from loading. Keep it simple: an expression with nested repetitions, such as `(a+)+$`, can take very long on a crafted value, and `maxLength` does not prevent it. Prefer `[ab]*` to `(a|b)*`, which fails on a long value."
+        },
         "items": {
           "$ref": "#/$defs/McpToolInputSchema",
           "description": "Schema of each element of an array parameter."
@@ -2724,7 +2739,7 @@
     },
     "McpToolInputSchema": {
       "type": "object",
-      "description": "Nested JSON Schema for MCP tool inputs (array items and object properties). A bounded subset of JSON Schema, copied as written into the tool's inputSchema. Unlike the parameter level, `required` here is the array of required property names. Like the parameter-level keywords, `enum`, `examples`, `format`, `minimum`, `maximum`, `required` and `additionalProperties` are advertised to MCP clients and not enforced by Ikanos. A nested schema may instead reference a schema of the `definitions` with `schema: name`, optionally with a `description` that replaces the schema's.",
+      "description": "Nested JSON Schema for MCP tool inputs (array items and object properties). A bounded subset of JSON Schema, copied as written into the tool's inputSchema. Unlike the parameter level, `required` here is the array of required property names. Like the parameter-level keywords, `enum`, `examples`, `format`, `minimum`, `maximum`, `required` and `additionalProperties` are advertised to MCP clients and not enforced by Ikanos. `minLength`, `maxLength` and `pattern` act as on a parameter. A nested schema may instead reference a schema of the `definitions` with `schema: name`, optionally with a `description` that replaces the schema's.",
       "properties": {
         "type": {
           "type": "string",
@@ -2758,6 +2773,18 @@
         },
         "maximum": {
           "type": "number"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1
         },
         "items": {
           "$ref": "#/$defs/McpToolInputSchema"
@@ -2907,7 +2934,7 @@
             "$ref": "#/$defs/McpToolInputSchema"
           },
           "minProperties": 1,
-          "description": "Named schemas, keyed by schema name, each declared like a nested tool input schema (`required` is the list of required properties). Used with `schema: name`; a schema may use another, but schemas must not reference each other in a cycle. Composition (`allOf`) is not supported: a reference stands for the whole schema.\n\n**In an orchestrated output** \u2014 A schema gives only what an orchestrated output declares: its `type` (`integer` becomes `number`), its `properties`, and its `items` when they are objects with properties. The same holds for `items: { schema: name }`: a schema that is not an object with properties gives no `items`. Input-only keywords (`description`, `enum`, `format`, `minimum`, `maximum`, `required`, `additionalProperties`) do not apply there.\n\n**In a mapped output** \u2014 `schema: name` with `mappings` or `mappingSets` gives a mapped (call-mode) output the schema's `type` (`integer` becomes `number`), `properties` and `items` of any type, each node with the `mapping` its path is bound to. Input-only keywords do not apply there either."
+          "description": "Named schemas, keyed by schema name, each declared like a nested tool input schema (`required` is the list of required properties). Used with `schema: name`; a schema may use another, but schemas must not reference each other in a cycle. Composition (`allOf`) is not supported: a reference stands for the whole schema.\n\n**In an orchestrated output** \u2014 A schema gives only what an orchestrated output declares: its `type` (`integer` becomes `number`), its `properties`, and its `items` when they are objects with properties. The same holds for `items: { schema: name }`: a schema that is not an object with properties gives no `items`. Input-only keywords (`description`, `enum`, `format`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `required`, `additionalProperties`) do not apply there.\n\n**In a mapped output** \u2014 `schema: name` with `mappings` or `mappingSets` gives a mapped (call-mode) output the schema's `type` (`integer` becomes `number`), `properties` and `items` of any type, each node with the `mapping` its path is bound to. Input-only keywords do not apply there either."
         },
         "mappingSets": {
           "type": "object",

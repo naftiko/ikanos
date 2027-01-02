@@ -1753,6 +1753,20 @@ public class OasExportBuilderTest {
     }
 
     @Test
+    void buildInputSchemaShouldKeepLengthsAndPattern() {
+        InputParameterSpec key = input("key", "string");
+        key.setMinLength(1);
+        key.setMaxLength("255");
+        key.setPattern("^[A-Z]+$");
+
+        io.swagger.v3.oas.models.media.Schema<?> schema = builder.buildInputSchema(key);
+
+        assertEquals(1, schema.getMinLength());
+        assertEquals(255, schema.getMaxLength());
+        assertEquals("^[A-Z]+$", schema.getPattern());
+    }
+
+    @Test
     void buildInputSchemaShouldKeepEnumAndFormat() {
         InputParameterSpec status = input("status", "string");
         status.getEnumeration().addAll(List.of("active", "laid-up"));

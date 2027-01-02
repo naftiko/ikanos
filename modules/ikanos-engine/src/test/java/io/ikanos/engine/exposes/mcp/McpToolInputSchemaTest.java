@@ -214,6 +214,29 @@ class McpToolInputSchemaTest {
     }
 
     @Test
+    void forParametersShouldEmitLengthsAndPatternAtEveryLevel() throws Exception {
+        JsonNode schema = schemaOf("""
+                - name: key
+                  type: string
+                  description: "Key."
+                  minLength: 1
+                  maxLength: 255
+                  pattern: "^[A-Za-z0-9_]+$"
+                - name: labels
+                  type: array
+                  description: "Labels."
+                  items: { type: string, maxLength: 25 }
+                """).path("properties");
+
+        assertEquals(JSON.readTree("""
+                {"type":"string","description":"Key.","minLength":1,"maxLength":255,
+                 "pattern":"^[A-Za-z0-9_]+$"}
+                """), schema.path("key"));
+        assertEquals(JSON.readTree("{\"type\":\"string\",\"maxLength\":25}"),
+                schema.path("labels").path("items"));
+    }
+
+    @Test
     void forParametersShouldEmitExamplesWithTheParameterType() throws Exception {
         JsonNode schema = schemaOf("""
                 - name: severity

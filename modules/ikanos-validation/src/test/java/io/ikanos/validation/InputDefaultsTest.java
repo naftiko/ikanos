@@ -400,6 +400,51 @@ class InputDefaultsTest {
     }
 
     @Test
+    void findPatternErrorsShouldNameEveryPatternThatDoesNotCompile() throws Exception {
+        List<String> errors = InputDefaults.findPatternErrors(spec("""
+                key: { type: string, description: Key, pattern: "^[A-Za-z0-9_]+$" }
+                code: { type: string, description: Code, pattern: "[a-" }
+                labels:
+                  type: object
+                  description: Labels
+                  properties:
+                    teams: { type: array, items: { type: string, pattern: "(" } }
+                """));
+
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.get(0).startsWith("MCP tool 'crm.ask-account' input parameter 'code':"
+                + " pattern '[a-' is not a regular expression: "), errors.get(0));
+        assertTrue(errors.get(1).startsWith("MCP tool 'crm.ask-account' input parameter 'labels':"
+                + " property 'teams': items: pattern '(' is not a regular expression: "),
+                errors.get(1));
+    }
+
+    @Test
+    void findPatternErrorsShouldCompileAPatternAsTheMcpServerDoes() throws Exception {
+        // Java alone refuses \p{Letter} and takes [a[b]$], whose $ the validator rewrites
+        List<String> errors = InputDefaults.findPatternErrors(spec("""
+                word: { type: string, description: Word, pattern: '^\\p{Letter}+$' }
+                code: { type: string, description: Code, pattern: '[a[b]$]' }
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("'code': pattern '[a[b]$]'"), errors.get(0));
+    }
+
+    @Test
+    void validateShouldRefuseAPatternThatDoesNotCompile() throws Exception {
+        IkanosSpec spec = spec("""
+                code: { type: string, description: Code, pattern: "(" }
+                """);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> InputDefaults.validate(spec));
+
+        assertTrue(error.getMessage().contains("Invalid input pattern: MCP tool"
+                + " 'crm.ask-account' input parameter 'code'"), error.getMessage());
+    }
+
+    @Test
     void findExampleErrorsShouldNameEveryMismatchedExampleWithItsLocation() throws Exception {
         List<String> errors = InputDefaults.findExampleErrors(spec("""
                 size: { type: integer, description: Size, examples: [25.0, 2.5] }

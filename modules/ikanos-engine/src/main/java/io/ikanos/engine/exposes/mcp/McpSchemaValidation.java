@@ -131,7 +131,14 @@ final class McpSchemaValidation extends McpJsonDefaults {
         @Override
         public ValidationResponse validate(Map<String, Object> schema, Object structuredContent) {
             if (delegate != null) {
-                return delegate.validate(schema, structuredContent);
+                try {
+                    return delegate.validate(schema, structuredContent);
+                } catch (StackOverflowError e) {
+                    // java.util.regex recurses on a repeated group such as (a|b)*, once per
+                    // repetition: a long value is refused, not answered with a server error
+                    return ValidationResponse.asInvalid(
+                            "A value is too long to match against its pattern");
+                }
             }
             // What the SDK's validator answers for a valid value: the value as JSON
             try {

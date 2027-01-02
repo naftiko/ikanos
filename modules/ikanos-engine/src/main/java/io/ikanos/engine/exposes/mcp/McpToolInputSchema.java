@@ -98,6 +98,15 @@ final class McpToolInputSchema {
         if (param.getMaximum() != null) {
             property.put("maximum", param.getMaximum());
         }
+        if (param.getMinLength() != null) {
+            property.put("minLength", param.getMinLength());
+        }
+        if (param.maxLengthAsInteger() != null) {
+            property.put("maxLength", param.maxLengthAsInteger());
+        }
+        if (param.getPattern() != null) {
+            property.put("pattern", param.getPattern());
+        }
         if (param.getItems() != null) {
             property.put("items", propertySchema(param.getItems()));
         }

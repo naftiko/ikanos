@@ -21,6 +21,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+import com.networknt.schema.regex.JDKRegularExpressionFactory;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
@@ -118,7 +121,7 @@ public final class InputDefaults {
     /**
      * @param spec the capability spec; {@code null} is a no-op
      * @throws IllegalArgumentException listing every default and every example that does not
-     *         match its parameter
+     *         match its parameter, and every {@code pattern} that is not a regular expression
      */
     public static void validate(IkanosSpec spec) {
         List<String> problems = new ArrayList<>();
@@ -131,6 +134,11 @@ public final class InputDefaults {
         if (!exampleErrors.isEmpty()) {
             problems.add("Invalid input example" + (exampleErrors.size() > 1 ? "s" : "") + ": "
                     + String.join("; ", exampleErrors));
+        }
+        List<String> patternErrors = findPatternErrors(spec);
+        if (!patternErrors.isEmpty()) {
+            problems.add("Invalid input pattern" + (patternErrors.size() > 1 ? "s" : "") + ": "
+                    + String.join("; ", patternErrors));
         }
         if (!problems.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", problems));
@@ -168,6 +176,56 @@ public final class InputDefaults {
             }
         });
         return errors;
+    }
+
+    /**
+     * A {@code pattern} that does not compile would only fail when a tool is called, so it is
+     * refused at load (#1394).
+     *
+     * @param spec the capability spec, may be null
+     * @return one message per {@code pattern}, on a parameter or on its nested {@code items} and
+     *         {@code properties}, that is not a regular expression
+     */
+    public static List<String> findPatternErrors(IkanosSpec spec) {
+        List<String> errors = new ArrayList<>();
+        forEachParameter(spec, (label, param) -> collectPatternErrors(param, label + ": ", errors));
+        return errors;
+    }
+
+    private static void collectPatternErrors(InputParameterSpec param, String location,
+            List<String> errors) {
+        if (param.getPattern() != null) {
+            try {
+                compilePattern(param.getPattern());
+            } catch (PatternSyntaxException e) {
+                errors.add(location + "pattern '" + param.getPattern()
+                        + "' is not a regular expression: " + e.getDescription());
+            }
+        }
+        if (param.getItems() != null) {
+            collectPatternErrors(param.getItems(), location + "items: ", errors);
+        }
+        for (InputParameterSpec child : param.getProperties()) {
+            if (child != null) {
+                collectPatternErrors(child, location + "property '" + child.getName() + "': ",
+                        errors);
+            }
+        }
+    }
+
+    /**
+     * Compile a pattern as the validator of the MCP server does, which rewrites some constructs
+     * first: {@code $} becomes {@code \z}, and {@code \p{Letter}} becomes {@code \p{L}}.
+     *
+     * @throws PatternSyntaxException when it is not a regular expression
+     */
+    private static void compilePattern(String pattern) {
+        try {
+            JDKRegularExpressionFactory.getInstance().getRegularExpression(pattern);
+        } catch (LinkageError olderNetworknt) {
+            // A host that pins networknt 1.x: its MCP server does not check arguments either
+            Pattern.compile(pattern);
+        }
     }
 
     /**
