@@ -274,17 +274,17 @@ public final class EventsRuntime {
         awaitSteps.forEach(step -> names.addAll(step.getEventNames()));
         this.awaited = this.awaits == null ? Set.of() : Set.copyOf(names);
         Map<String, DurableTimers.Handler> handlers = new LinkedHashMap<>();
-        if (this.stateful != null) {
+        // The timers an earlier spec left too: without a handler, one is claimed over and over
+        if (kept != null) {
             handlers.put(StatefulTriggers.TIMER_KIND, kept::fire);
         }
         if (waits != null) {
-            // Those of the waits an earlier spec left too: unhandled, one is claimed for good
             handlers.put(AwaitedEvents.TIMER_KIND, waits::fire);
         }
         this.timing = this.stateful != null || this.awaits != null;
         this.timers = handlers.isEmpty() ? null
                 : new DurableTimers(stores.queue(), runner.owner(), handlers);
-        if (this.stateful != null) {
+        if (kept != null) {
             kept.useTimers(timers);
             kept.onOverflow(operations::overflow);
         }

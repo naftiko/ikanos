@@ -394,6 +394,9 @@ class RunsAcrossRedeployTest {
         next.executions.resume();
         runs.forEach(id -> arrive(old, id));
         clock.pass(OtherVersionRuns.GRACE);
+        // Left to be woken until then, so this sweep fails them
+        next.executions.resume();
+        clock.pass(next.runner.leaseFor().multipliedBy(OtherVersionRuns.WAKE_SWEEPS));
 
         Thread sweep = Thread.ofVirtual().start(next.executions::resume);
         for (int i = runs.size() - 1; i >= 0; i--) {
@@ -410,6 +413,35 @@ class RunsAcrossRedeployTest {
                 .count();
         assertEquals(failed, next.letters.list(100).size());
         assertEquals(20 + 20 - failed, ran.size(), "one that failed did not run again");
+    }
+
+    /** The wake comes once the failure is decided and before the parked run is taken from it. */
+    @Test
+    void aRunWokenAfterItsDeadLetterWasRecordedShouldGoOn() throws Exception {
+        Stores stores = shared();
+        Replica old = new Replica(stores, "v1", flow(true));
+        ExecutionId id = parked(old, "e1");
+        Replica next = new Replica(stores, "v2", flow(false));
+        DeadLetters letters = Mockito.spy(next.letters);
+        Mockito.doAnswer(call -> {
+            call.callRealMethod();
+            arrive(old, id);
+            old.executions.wake(id);
+            return null;
+        }).when(letters).ofRun(Mockito.any(), Mockito.any(), Mockito.any());
+        TriggeredExecutions executions = new TriggeredExecutions(next.runner, clock,
+                Map.of(REF, next.trigger), Map.of(), letters, new Idle());
+        executions.resume();
+        clock.pass(OtherVersionRuns.GRACE);
+        executions.resume();
+
+        Mockito.verify(letters).ofRun(Mockito.any(), Mockito.any(), Mockito.any());
+        await(() -> {
+            old.executions.resume();
+            return old.status(id).isTerminal();
+        }, "the run ends");
+        assertEquals(ExecutionStatus.COMPLETED, old.status(id));
+        assertEquals(List.of(), next.letters.list(10));
     }
 
     @Test

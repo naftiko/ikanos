@@ -515,10 +515,11 @@ class CheckSourcesIntegrationTest {
                           ref: voyages.ship-departed
                 """.formatted(mcpPort);
         start("      durability:\n        mode: memory\n");
+        // Both read from now: a change before the first poll departs nowhere, and a departure
+        // before the fleet's first checkpoint, that of its subscription, is never seen
+        awaitFirstPoll();
         consumer = fleet(mcpPort);
         consumer.start();
-        // The fleet reads from now: its first checkpoint is that of the subscription, and a
-        // departure before it is never seen
         await(() -> consumer.getEvents().checkpoints().read("shipyard.departures").isPresent(),
                 "the fleet subscribed");
 
