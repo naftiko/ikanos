@@ -342,6 +342,33 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void schedulesShouldNeverPassAnOwnersLimitWhenReplicasRace() throws Exception {
+        Stores other = replica();
+        AtomicInteger turn = new AtomicInteger();
+
+        List<Boolean> created = race(() -> {
+            int mine = turn.incrementAndGet();
+            return (mine % 2 == 0 ? stores : other).schedules().create(
+                    schedule("s" + mine, "a.one", "owner-a", NOW), 3);
+        });
+
+        assertEquals(3, created.stream().filter(Boolean::booleanValue).count());
+        assertEquals(3, stores.schedules().listOwned("owner-a", List.of("a.one")).size());
+    }
+
+    @Test
+    void schedulesShouldAdvanceOnceWhenReplicasRace() throws Exception {
+        Stores other = replica();
+        stores.schedules().create(schedule("s1", "a.one", "owner-a", NOW), 3);
+        AtomicInteger turn = new AtomicInteger();
+
+        List<Boolean> advanced = race(() -> (turn.incrementAndGet() % 2 == 0 ? stores : other)
+                .schedules().advance("s1", NOW, NOW.plusSeconds(60), NOW, "started"));
+
+        assertEquals(1, advanced.stream().filter(Boolean::booleanValue).count());
+    }
+
+    @Test
     void inboxShouldDeliverAnUpdateOnceWhenReplicasRace() throws Exception {
         Stores other = replica();
         AtomicInteger turn = new AtomicInteger();

@@ -1,0 +1,101 @@
+---
+# Schedules callers create at run time.
+#
+# The flow `sales.check-quote-reply` is `schedulable`: a caller may have it run later, once (`at`)
+# or repeatedly (`cron`), within the three bounds its author sets. Two MCP adapters let callers
+# do so. On each, `schedule-quote-check` creates a schedule, and `list-schedules` and
+# `cancel-schedule`, generated from `schedules`, manage the caller's own.
+#
+#   - sales-agent: `authentication: oauth2` names each caller, so a caller only ever sees and
+#     cancels its own schedules. The same issuer and subject is the same caller on every such
+#     adapter of the capability, and `maxPerPrincipal` counts its schedules over all of them.
+#   - sales-local: `transport: stdio` authenticates nobody, so the adapter cannot tell its callers
+#     apart. The capability would not load without `schedules.sharedOwner: true`, which says that
+#     they own their schedules together: right for a server one agent runs on its own machine.
+#
+# Schedules are kept in the durability store, so `durability.mode` is `local` or `distributed`,
+# with a `sealingKey` that encrypts their inputs. The inputs of each run are also recorded with its
+# execution, as for any durable run, and are not encrypted there.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Quote follow-up (MCP schedules example)"
+  description: "Lets agents check later whether a quote was answered"
+
+capability:
+  binds:
+    - namespace: env
+      keys:
+        SEALING_KEY: SEALING_KEY
+
+  consumes:
+    - type: http
+      namespace: quotes
+      description: The quotes of the sales team
+      baseUri: "https://quotes.shipyard.example/api"
+      resources:
+        quote:
+          path: /quotes/{{quoteId}}
+          operations:
+            get-quote:
+              method: GET
+
+  aggregates:
+    - title: Sales
+      namespace: sales
+      flows:
+        check-quote-reply:
+          description: Checks whether a quote was answered
+          semantics: { safe: true }
+          schedulable:
+            forms: [at, cron]
+            minIntervalMs: 3600000
+            maxPerPrincipal: 20
+            maxLifetimeMs: 7776000000
+          inputParameters:
+            quoteId: { type: string, description: The quote to check, required: true }
+          steps:
+            - name: quote
+              type: call
+              what: quotes.get-quote
+              with: { quoteId: "{{quoteId}}" }
+
+  exposes:
+    - type: mcp
+      namespace: sales-agent
+      description: Follows up on quotes
+      address: localhost
+      port: 3001
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
+        scopes: ["quotes:schedule"]
+      tools:
+        schedule-quote-check:
+          description: Check a quote's reply later, once or on a schedule.
+          schedule: sales.check-quote-reply
+          authorization: { scopes: ["quotes:schedule"] }
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+
+    - type: mcp
+      namespace: sales-local
+      description: Follows up on quotes, for the agent on this machine
+      transport: stdio
+      tools:
+        schedule-quote-check:
+          description: Check a quote's reply later, once or on a schedule.
+          schedule: sales.check-quote-reply
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        sharedOwner: true
+
+    - type: control
+      address: localhost
+      port: 9090
+      durability:
+        mode: local
+        sealingKey: "{{SEALING_KEY}}"

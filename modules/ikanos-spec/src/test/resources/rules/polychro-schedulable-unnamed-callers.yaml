@@ -1,0 +1,164 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Schedulable: callers nobody names"
+  description: "Schedule tools on adapters that cannot tell their callers apart, or that share an owner they need not"
+binds:
+  - namespace: env
+    keys:
+      SEALING_KEY: SEALING_KEY
+      TOKEN: TOKEN
+capability:
+  aggregates:
+    - title: Sales
+      namespace: sales
+      flows:
+        check:
+          description: Checks a quote
+          schedulable:
+            forms: [at]
+            minIntervalMs: 3600000
+            maxPerPrincipal: 20
+            maxLifetimeMs: 7776000000
+          outputParameters:
+            done: { type: string, value: "yes" }
+  exposes:
+    - type: mcp
+      namespace: no-authentication
+      address: localhost
+      port: 3001
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: mcp
+      namespace: with-bearer
+      address: localhost
+      port: 3002
+      authentication: { type: bearer, token: "{{TOKEN}}" }
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: mcp
+      namespace: with-apikey
+      address: localhost
+      port: 3003
+      authentication: { type: apikey, key: X-Key, value: "{{TOKEN}}", placement: header }
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: mcp
+      namespace: with-basic
+      address: localhost
+      port: 3004
+      authentication: { type: basic, username: desk, password: "{{TOKEN}}" }
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: mcp
+      namespace: with-digest
+      address: localhost
+      port: 3005
+      authentication: { type: digest, username: desk, password: "{{TOKEN}}" }
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: mcp
+      namespace: over-stdio
+      transport: stdio
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: mcp
+      namespace: no-schedules
+      address: localhost
+      port: 3007
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+    - type: mcp
+      namespace: needless-oauth2
+      address: localhost
+      port: 3008
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        sharedOwner: true
+    - type: mcp
+      namespace: needless-forwarded
+      address: localhost
+      port: 3009
+      trust:
+        mode: forwarded
+        agentIdentityHeader: X-Agent-Id
+        trustedNetworks: ["10.20.0.0/16"]
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        sharedOwner: true
+    - type: mcp
+      namespace: gateway-with-a-token
+      address: localhost
+      port: 3010
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
+        scopes: ["schedules:admin"]
+      trust:
+        mode: forwarded
+        agentIdentityHeader: X-Agent-Id
+        trustedNetworks: ["10.20.0.0/16"]
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        adminScope: "schedules:admin"
+    - type: control
+      address: localhost
+      port: 9090
+      durability:
+        mode: local
+        sealingKey: "{{SEALING_KEY}}"

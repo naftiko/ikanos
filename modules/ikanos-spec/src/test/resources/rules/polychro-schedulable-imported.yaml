@@ -1,0 +1,28 @@
+# A schedule tool on a flow of an aggregate another file declares: nothing to report here.
+ikanos: "1.0.0-beta12"
+info:
+  title: Quote follow-up
+  description: Lets agents check later whether a quote was answered
+capability:
+  aggregates:
+    - from: ./polychro-schedulable-aggregates.yaml
+      import: sales
+      as: shop
+  exposes:
+    - type: mcp
+      namespace: sales-agent
+      address: localhost
+      port: 3001
+      authentication:
+        type: oauth2
+        authorizationServerUri: "https://idp.shipyard.example"
+        resource: "https://sales.shipyard.example/mcp"
+        scopes: ["schedules:admin"]
+      tools:
+        schedule-quote-check:
+          description: Check a quote's reply later, once or on a schedule.
+          schedule: shop.check-quote-reply
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+        adminScope: "schedules:admin"

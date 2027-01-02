@@ -228,6 +228,17 @@ public class EngineMetrics {
                     }
                 });
 
+        meter.gaugeBuilder("ikanos.schedules.active").ofLongs()
+                .setDescription("Schedules callers created at run time that are still to run,"
+                        + " by flow")
+                .buildWithCallback(gauge -> {
+                    if (enabled) {
+                        EventGauges.sources().forEach(source -> source.activeSchedules()
+                                .forEach((flow, count) -> gauge.record(count,
+                                        flowAttributes(flow))));
+                    }
+                });
+
         // Read on each collection: when the client certificate of each started consumed mtls
         // adapter expires, so an operator can alert before calls start failing (#379)
         meter.gaugeBuilder("ikanos.mtls.certificate.expiry.seconds")

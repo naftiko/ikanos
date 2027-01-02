@@ -3523,6 +3523,117 @@ public class IkanosPolychroRulesetTest {
             FLOWS + "idle.steps"));
     }
 
+    // ── Schedules callers create (schedulable) ──
+
+    private static final String SCHEDULABLE_VIOLATIONS =
+        "rules/polychro-schedulable-violations.yaml";
+
+    @Test
+    public void schedulableBoundsDeclaredRuleShouldFireOnMissingBoundsAndMissingForms() {
+        assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-bounds-declared", List.of(
+            FLOWS + "no-bounds.schedulable", FLOWS + "no-forms.schedulable"));
+    }
+
+    @Test
+    public void schedulableNeedsDurabilityRuleShouldFireOnEachSchedulableFlowUnderMemory() {
+        assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-needs-durability", Stream.of(
+            "no-bounds", "no-forms", "reads-caller", "titles-caller", "reaches-caller", "asks-caller",
+            "bad-inputs", "remind-quote")
+            .map(flow -> FLOWS + flow + ".schedulable").toList());
+    }
+
+    @Test
+    public void schedulableNeedsDurabilityRuleShouldFireWithoutASealingKey() {
+        assertFiresOn("rules/polychro-schedulable-no-sealing-key.yaml",
+            "ikanos-schedulable-needs-durability", List.of(FLOWS + "check.schedulable"));
+    }
+
+    @Test
+    public void schedulableNeedsServiceIdentityRuleShouldFireOnAFlowThatReachesTheCallersToken() {
+        assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-needs-service-identity",
+            List.of(FLOWS + "reads-caller.schedulable", FLOWS + "titles-caller.schedulable",
+                FLOWS + "reaches-caller.schedulable",
+                FLOWS + "asks-caller.schedulable"));
+    }
+
+    @Test
+    public void schedulableInputsRuleShouldFireOnInputsAScheduleCannotKeep() {
+        assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-inputs", List.of(
+            FLOWS + "bad-inputs.schedulable.with.tenant",
+            FLOWS + "bad-inputs.inputParameters.schedule",
+            FLOWS + "bad-inputs.inputParameters.scan"));
+    }
+
+    @Test
+    public void schedulableToolTargetRuleShouldFireOnAnUnknownFlowAndOnOneNotSchedulable() {
+        assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-tool-target", List.of(
+            "$.capability.exposes[0].tools.schedule-unknown.schedule",
+            "$.capability.exposes[0].tools.schedule-not-schedulable.schedule",
+            "$.capability.exposes[1].tools.schedule-reminder.hints.readOnly"));
+    }
+
+    @Test
+    public void schedulableRulesShouldLeaveWhatAnotherFileDeclaresAlone() {
+        for (String document : List.of("rules/polychro-schedulable-imported.yaml",
+                "rules/polychro-schedulable-aggregates.yaml",
+                "rules/polychro-schedulable-exposes.yaml")) {
+            for (String rule : List.of("ikanos-schedulable-tool-target",
+                    "ikanos-schedulable-list-cancel", "ikanos-oauth2-scopes-not-enforced",
+                    "ikanos-schedulable-needs-durability")) {
+                assertFiresOn(document, rule, List.of());
+            }
+        }
+    }
+
+    @Test
+    public void schedulableListCancelRuleShouldFireOnMissingClashingAndUnusedSchedules() {
+        assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-list-cancel", List.of(
+            "$.capability.exposes[0].tools.schedule-reminder.schedule",
+            "$.capability.exposes[1].schedules.cancel",
+            "$.capability.exposes[1].schedules.cancel",
+            "$.capability.exposes[1].schedules.list",
+            "$.capability.exposes[2].schedules",
+            "$.capability.exposes[2].schedules.adminScope",
+            "$.capability.exposes[3].schedules.adminScope"));
+    }
+
+    @Test
+    public void schedulableNeedsNamedCallerRuleShouldFireOnCallersNobodyNamesAndNeedlessSharing() {
+        String exposes = "$.capability.exposes[";
+        assertFiresOn("rules/polychro-schedulable-unnamed-callers.yaml",
+            "ikanos-schedulable-needs-named-caller", List.of(
+                exposes + "0].schedules", exposes + "1].schedules", exposes + "2].schedules",
+                exposes + "3].schedules", exposes + "4].schedules", exposes + "5].schedules",
+                exposes + "6].tools.schedule-check.schedule",
+                exposes + "7].schedules.sharedOwner", exposes + "8].schedules.sharedOwner",
+                exposes + "9].schedules"));
+        assertFiresOn("rules/polychro-schedulable-unnamed-callers.yaml",
+            "ikanos-schedulable-list-cancel", List.of(
+                exposes + "6].tools.schedule-check.schedule", exposes + "9].schedules.adminScope"));
+    }
+
+    @Test
+    public void schedulableRulesShouldPassTheShippedSchedulesExample() {
+        LintResult result = lint(
+            "src/main/resources/schemas/examples/capability-mcp-schedules.yml", "warn");
+        assertEquals(0, result.exitCode(), result.output());
+    }
+
+    @Test
+    public void schedulableConfirmUnsafeRuleShouldWarnOnAnUnsafeFlowWithoutConfirmation() {
+        assertFiresOn(SCHEDULABLE_VIOLATIONS, "ikanos-schedulable-confirm-unsafe", List.of(
+            "$.capability.exposes[0].tools.schedule-reminder"));
+    }
+
+    @Test
+    public void schedulableRulesShouldNotFireOnTheCompliantFixture() {
+        String output = lintFixtureAtSeverity("rules/polychro-schedulable-compliant.yaml", "info")
+            .output();
+        assertFalse(output.contains("ikanos-schedulable-"), output);
+        assertFalse(output.contains("ikanos-mcp-tool-inferred-call"),
+            "A schedule tool calls no consumed operation: " + output);
+    }
+
     @Test
     public void scheduleRulesShouldNotFireOnTheCompliantFixture() {
         String output = lintFixtureAtSeverity("rules/polychro-schedules-compliant.yaml", "info")
