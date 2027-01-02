@@ -1,0 +1,102 @@
+# Spectral fixture — ikanos-s3-write-exposure (#1550) MUST FIRE 4 times:
+#   the read-only MCP tool save-note, which calls an S3 put;
+#   the MCP resource upload-link, which calls a presignPut;
+#   the REST GET operation remove, which calls an S3 delete;
+#   the safe flow tidy, which calls the delete.
+# MUST NOT FIRE on read-note (a get behind a read-only tool) nor on the REST
+# DELETE operation that calls the delete.
+ikanos: "1.0.0-beta12"
+info:
+  title: "S3 write exposure — violations"
+  description: "Fixture where read-only claims reach S3 writes."
+capability:
+  consumes:
+    - type: s3
+      namespace: notes
+      description: "Notes bucket."
+      bucket: notes
+      region: us-east-1
+      authentication:
+        type: awsCredentialChain
+      resources:
+        note:
+          key: "notes/{{id}}.txt"
+          operations:
+            read-note:
+              description: "Reads one note."
+              action: get
+            save-note:
+              description: "Writes one note."
+              action: put
+              body: "{{text}}"
+            delete-note:
+              description: "Deletes one note."
+              action: delete
+            upload-link:
+              description: "Signs an upload URL for one note."
+              action: presignPut
+  aggregates:
+    - namespace: notes-flows
+      flows:
+        tidy:
+          description: "Deletes one note."
+          semantics: { safe: true }
+          inputParameters:
+            id: { type: string, description: "Note ID." }
+          call: notes.delete-note
+          with:
+            id: "{{id}}"
+  exposes:
+    - type: mcp
+      namespace: notes-mcp
+      address: localhost
+      port: 3000
+      tools:
+        read-note:
+          description: "Reads the text of one note by its ID."
+          hints: { readOnly: true }
+          inputParameters:
+            id: { type: string, required: true, description: "Note ID." }
+          call: notes.read-note
+          with:
+            id: "{{id}}"
+        save-note:
+          description: "Writes the text of one note by its ID."
+          hints: { readOnly: true }
+          inputParameters:
+            id: { type: string, required: true, description: "Note ID." }
+            text: { type: string, required: true, description: "Note text." }
+          call: notes.save-note
+          with:
+            id: "{{id}}"
+            text: "{{text}}"
+      resources:
+        upload-link:
+          uri: "notes://upload-link"
+          description: "An upload URL for the default note."
+          call: notes.upload-link
+          with:
+            id: "default"
+    - type: rest
+      namespace: notes-rest
+      address: localhost
+      port: 8080
+      resources:
+        note:
+          path: "/notes/{{id}}"
+          description: "One note."
+          operations:
+            remove:
+              method: GET
+              inputParameters:
+                id: { in: path, type: string, description: "Note ID." }
+              call: notes.delete-note
+              with:
+                id: "{{id}}"
+            delete:
+              method: DELETE
+              inputParameters:
+                id: { in: path, type: string, description: "Note ID." }
+              call: notes.delete-note
+              with:
+                id: "{{id}}"

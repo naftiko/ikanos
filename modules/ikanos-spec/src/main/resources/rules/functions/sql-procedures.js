@@ -30,13 +30,18 @@
  *   an aggregate flow declaring `semantics.safe: true`. A target reaches a
  *   procedure through its `call`, its steps' `what`, its `ref`, and any flow
  *   those name, followed transitively.
+ * - `s3-exposure` (`ikanos-s3-write-exposure`): the same check for the S3
+ *   operations that write (#1550): `put`, `delete` and `presignPut`.
  */
 export default function sqlProcedures(targetVal, opts) {
   if (!targetVal || typeof targetVal !== "object") {
     return;
   }
   if (opts && opts.check === "exposure") {
-    return checkExposure(targetVal);
+    return checkExposure(targetVal, SQL);
+  }
+  if (opts && opts.check === "s3-exposure") {
+    return checkExposure(targetVal, S3);
   }
   const check = opts && opts.check === "positions" ? checkPositions : checkPlaceholders;
   const results = [];
@@ -81,20 +86,47 @@ function dialectOf(adapter) {
   };
 }
 
-function writeProcedures(targetVal) {
+/** What writes, per consumed type, and how a message names it. */
+const SQL = { label: "SQL write procedure", writes: sqlWrites };
+const S3 = { label: "S3 write operation", writes: s3Writes };
+const S3_WRITE_ACTIONS = new Set(["put", "delete", "presignPut"]);
+
+function sqlWrites(adapter, writes) {
+  if (adapter.type !== "sql" || !isObject(adapter.procedures)) {
+    return;
+  }
+  for (const [name, procedure] of Object.entries(adapter.procedures)) {
+    if (isObject(procedure) && procedure.readOnly === false) {
+      writes.add(adapter.namespace + "." + name);
+    }
+  }
+}
+
+function s3Writes(adapter, writes) {
+  if (adapter.type !== "s3" || !isObject(adapter.resources)) {
+    return;
+  }
+  for (const resource of Object.values(adapter.resources)) {
+    if (!isObject(resource) || !isObject(resource.operations)) {
+      continue;
+    }
+    for (const [name, operation] of Object.entries(resource.operations)) {
+      if (isObject(operation) && S3_WRITE_ACTIONS.has(operation.action)) {
+        writes.add(adapter.namespace + "." + name);
+      }
+    }
+  }
+}
+
+function writeProcedures(targetVal, kind) {
   const writes = new Set();
   const collect = (consumes) => {
     if (!Array.isArray(consumes)) {
       return;
     }
     for (const adapter of consumes) {
-      if (!adapter || adapter.type !== "sql" || !isObject(adapter.procedures)) {
-        continue;
-      }
-      for (const [name, procedure] of Object.entries(adapter.procedures)) {
-        if (isObject(procedure) && procedure.readOnly === false) {
-          writes.add(adapter.namespace + "." + name);
-        }
+      if (isObject(adapter)) {
+        kind.writes(adapter, writes);
       }
     }
   };
@@ -196,8 +228,8 @@ function writeReached(target, writes, flows) {
   return null;
 }
 
-function checkExposure(targetVal) {
-  const writes = writeProcedures(targetVal);
+function checkExposure(targetVal, kind) {
+  const writes = writeProcedures(targetVal, kind);
   const results = [];
   if (writes.size === 0 || !isObject(targetVal.capability)) {
     return results;
@@ -218,12 +250,12 @@ function checkExposure(targetVal) {
         }
         if (isObject(tool) && isObject(tool.hints) && tool.hints.readOnly === true) {
           results.push({
-            message: "MCP tool '" + name + "' claims hints.readOnly: true but calls SQL write procedure '" + write + "'.",
+            message: "MCP tool '" + name + "' claims hints.readOnly: true but calls " + kind.label + " '" + write + "'.",
             path: [...base, "tools", name, "hints", "readOnly"],
           });
         } else if (inheritsReadOnly(tool, adapter, capability)) {
           results.push({
-            message: "MCP tool '" + name + "' inherits hints.readOnly: true from its exposes block but calls SQL write procedure '" + write + "'; declare hints.readOnly: false on the tool.",
+            message: "MCP tool '" + name + "' inherits hints.readOnly: true from its exposes block but calls " + kind.label + " '" + write + "'; declare hints.readOnly: false on the tool.",
             path: [...base, "tools", name],
           });
         }
@@ -234,7 +266,7 @@ function checkExposure(targetVal) {
         const write = writeReached(resource, writes, flows);
         if (write) {
           results.push({
-            message: "MCP resource '" + name + "' calls SQL write procedure '" + write + "'; reading a resource must not change data.",
+            message: "MCP resource '" + name + "' calls " + kind.label + " '" + write + "'; reading a resource must not change data.",
             path: [...base, "resources", name],
           });
         }
@@ -245,7 +277,7 @@ function checkExposure(targetVal) {
         const write = writeReached(prompt, writes, flows);
         if (write) {
           results.push({
-            message: "MCP prompt '" + name + "' calls SQL write procedure '" + write + "'; getting a prompt must not change data.",
+            message: "MCP prompt '" + name + "' calls " + kind.label + " '" + write + "'; getting a prompt must not change data.",
             path: [...base, "prompts", name],
           });
         }
@@ -260,7 +292,7 @@ function checkExposure(targetVal) {
           const write = writeReached(operation, writes, flows);
           if (write && (method === "GET" || method === "HEAD")) {
             results.push({
-              message: "REST operation '" + name + "' uses " + method + " but calls SQL write procedure '" + write + "'.",
+              message: "REST operation '" + name + "' uses " + method + " but calls " + kind.label + " '" + write + "'.",
               path: [...base, "resources", resourceName, "operations", name, "method"],
             });
           }
@@ -275,7 +307,7 @@ function checkExposure(targetVal) {
     const write = flows.reach(capability.aggregates[index].namespace + "." + name);
     if (write) {
       results.push({
-        message: "Aggregate flow '" + name + "' declares semantics.safe: true but calls SQL write procedure '" + write + "'.",
+        message: "Aggregate flow '" + name + "' declares semantics.safe: true but calls " + kind.label + " '" + write + "'.",
         path: ["capability", "aggregates", index, "flows", name, "semantics", "safe"],
       });
     }

@@ -23,6 +23,7 @@ import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
+import io.ikanos.spec.consumes.s3.S3ClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
 
@@ -53,6 +54,9 @@ public final class ClientSpecTypes {
 
     /** The built-in consumed Smithy type; its runtime is the optional ikanos-client-smithy. */
     public static final String SMITHY = SmithyClientSpec.TYPE;
+
+    /** The built-in consumed S3 object store type; its runtime is the optional ikanos-client-s3. */
+    public static final String S3 = S3ClientSpec.TYPE;
 
     /**
      * The built-in consumed OpenAPI type; expanded into a {@code type: http} adapter when the
@@ -111,6 +115,7 @@ public final class ClientSpecTypes {
         map.put(GRPC, GrpcClientSpec.class);
         map.put(GRAPHQL, GraphqlClientSpec.class);
         map.put(SMITHY, SmithyClientSpec.class);
+        map.put(S3, S3ClientSpec.class);
         map.put(OAS, OasClientSpec.class);
         for (ClientSpecType provider : providers) {
             String type = provider.type();
