@@ -320,6 +320,17 @@ public final class JournaledRunner implements Runner {
         }
     }
 
+    /**
+     * Sets the status of an execution to {@code next} if it is {@code expected}, atomically:
+     * of two processes parking and waking an execution at once, one wins.
+     *
+     * @return whether it was {@code expected} and is now {@code next}
+     */
+    public boolean compareAndSetStatus(ExecutionId executionId, ExecutionStatus expected,
+            ExecutionStatus next) {
+        return stores.index().compareAndSetStatus(executionId, expected, next);
+    }
+
     /** The recorded status of an execution. */
     public Optional<ExecutionStatus> status(ExecutionId executionId) {
         return stores.index().find(executionId).map(ExecutionRecord::status);

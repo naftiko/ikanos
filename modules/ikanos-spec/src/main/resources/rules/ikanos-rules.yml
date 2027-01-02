@@ -3148,6 +3148,52 @@ rules:
         check: event-stateful-durability
         mode: memory
 
+  ikanos-event-await-key-match:
+    message: "{{error}}"
+    description: >
+      An `await` step's `match` must hold a top-level `==` between a field of
+      the arriving event and a value known when the step starts, such as
+      `event.data.imo == imo`, alone or among `&&` conditions (not under `||`
+      or `!`): the engine finds the waits an arriving event ends through it,
+      without a scan, and refuses a capability whose match has none.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: await-key-match
+
+  ikanos-event-await-durability:
+    message: "{{error}}"
+    description: >
+      An `await` step parks its execution until its event arrives or it
+      times out, and keeps its wait in the durability store. Under
+      durability mode `none` there is no store: the engine refuses the
+      capability. Declare `local` (or `memory`).
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: await-durability
+
+  ikanos-event-await-memory:
+    message: "{{error}}"
+    description: >
+      Under durability mode `memory`, an `await` step's wait and its parked
+      execution live in process memory: a restart loses them, and the flow
+      never goes on. Declare `local` or `distributed` to keep them.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: await-durability
+        mode: memory
+
   ikanos-event-ordered-redundant:
     message: "{{error}}"
     description: >

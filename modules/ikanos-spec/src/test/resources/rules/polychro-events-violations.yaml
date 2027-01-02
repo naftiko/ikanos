@@ -60,6 +60,8 @@ capability:
                 name: event
                 type: call
                 what: registry.get-ship
+            # ikanos-event-await-key-match: no == between the event and a known value
+            # ikanos-event-await-durability: a wait under durability mode none
             - name: wait
               type: await
               event: voyages.ship-departed

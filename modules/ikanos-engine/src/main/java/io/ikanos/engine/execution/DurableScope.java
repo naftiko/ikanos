@@ -86,12 +86,42 @@ public final class DurableScope {
         }
     }
 
+    /**
+     * Thrown once the steps of a flow wait for an event (an {@code await} step): an
+     * {@link Error}, like {@link Stopped}, so no outcome is journaled for the action that runs
+     * the flow, and the execution is parked until the event, or the wait's timeout, wakes it.
+     */
+    public static final class Parked extends Error {
+        private static final long serialVersionUID = 1L;
+        private final transient ExecutionId steps;
+
+        public Parked(ExecutionId steps) {
+            super("Waiting for an event", null, false, false);
+            this.steps = steps;
+        }
+
+        /** The execution of the steps that wait, where the event is delivered. */
+        public ExecutionId steps() {
+            return steps;
+        }
+    }
+
+    /**
+     * Where the action in progress runs: the execution the scope belongs to, and the execution
+     * and path of the action.
+     */
+    public record Position(ExecutionId root, ExecutionId execution, NodePath path) {
+    }
+
     private final JournaledRunner runner;
     private final ExecutionId root;
     private final ExecutionId next;
     /** What {@link #next} is in the first attempt of the work: the action key it gives. */
     private final String key;
     private final BooleanSupplier stopping;
+    /** The execution and path of the action this scope runs the step runs of, if any. */
+    private ExecutionId actionExecution;
+    private NodePath actionPath;
     private int uses;
     /** The keys of the step runs this scope numbered, by their execution ID. */
     private final java.util.Map<String, String> keys = new java.util.HashMap<>();
@@ -140,9 +170,19 @@ public final class DurableScope {
             throw new IllegalArgumentException("An attempt starts at 1: " + attempt);
         }
         String steps = root.value() + "/steps";
-        return within(new DurableScope(runner, root,
-                bounded(root, attempt == 1 ? steps : steps + "@" + attempt), steps, stopping),
+        return within(new DurableScope(runner, root, steps(root, attempt), steps, stopping),
                 work);
+    }
+
+    /**
+     * The execution the steps of attempt {@code attempt} of {@code root} run as, which exists
+     * once the attempt started.
+     *
+     * @param attempt the attempt, 1 for the first
+     */
+    public static ExecutionId steps(ExecutionId root, int attempt) {
+        String steps = root.value() + "/steps";
+        return bounded(root, attempt == 1 ? steps : steps + "@" + attempt);
     }
 
     /** Throws {@link Stopped} when the scope is stopping, before an action starts. */
@@ -292,9 +332,20 @@ public final class DurableScope {
 
     /** The scope of the step runs started by the action at {@code path} of {@code execution}. */
     DurableScope child(ExecutionId execution, NodePath path) {
-        return new DurableScope(runner, root,
+        DurableScope child = new DurableScope(runner, root,
                 bounded(root, execution.value() + "/" + path.value()),
                 keyOf(execution) + "/" + path.value(), stopping);
+        child.actionExecution = execution;
+        child.actionPath = path;
+        return child;
+    }
+
+    /** Where the action in progress runs, or empty when no journal is kept. */
+    public static java.util.Optional<Position> action() {
+        DurableScope scope = current();
+        return scope == null || scope.actionExecution == null ? java.util.Optional.empty()
+                : java.util.Optional.of(new Position(scope.root, scope.actionExecution,
+                        scope.actionPath));
     }
 
     /**

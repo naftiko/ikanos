@@ -185,6 +185,15 @@ public final class EventsValidator {
             }
         }
         flows.forEach((name, flow) -> checkFlow(name, flow, index, flows, findings));
+        io.ikanos.spec.exposes.control.ScriptingManagementSpec scripting = scripting(spec);
+        String location = scripting == null ? null : scripting.getDefaultLocation();
+        String language = scripting == null ? null : scripting.getDefaultLanguage();
+        flows.forEach((name, flow) -> {
+            if (flow.getOn() != null) {
+                EventScripts.check(NestedSteps.all(flow.getSteps()), "flow '" + name + "'",
+                        location, language, findings.warnings());
+            }
+        });
         List<ServerSpec> exposes = spec.getCapability().getExposes();
         if (exposes != null) {
             for (ServerSpec server : exposes) {
@@ -197,6 +206,22 @@ public final class EventsValidator {
             }
         }
         return findings;
+    }
+
+    /** The {@code management.scripting} of the control port, or {@code null}. */
+    private static io.ikanos.spec.exposes.control.ScriptingManagementSpec scripting(
+            IkanosSpec spec) {
+        if (spec.getCapability().getExposes() == null) {
+            return null;
+        }
+        for (ServerSpec server : spec.getCapability().getExposes()) {
+            if (server instanceof io.ikanos.spec.exposes.control.ControlServerSpec control
+                    && control.getManagement() != null
+                    && control.getManagement().getScripting() != null) {
+                return control.getManagement().getScripting();
+            }
+        }
+        return null;
     }
 
     /**
@@ -302,13 +327,14 @@ public final class EventsValidator {
     }
 
     /**
-     * The places of a capability that declare what the engine does not run yet: {@code await}
-     * steps (phase 3) and Kafka share groups. The engine runs the rest: aggregate contracts and
-     * {@code emit} steps, webhook, poll, upstream MCP, stream and Kafka sources, flow triggers,
-     * ordered ones included, and exposed MCP {@code events}.
+     * The places of a capability that declare what the engine does not run yet: an
+     * {@code await} step's {@code lookbackMs} (B4: consumed events are not kept to look back on)
+     * and Kafka share groups. The engine runs the rest: aggregate contracts, {@code emit} and
+     * {@code await} steps, webhook, poll, upstream MCP, stream and Kafka sources, flow triggers,
+     * ordered and stateful ones included, and exposed MCP {@code events}.
      *
-     * @return each place, such as {@code "step 'wait' (await) of flow 'voyages.clear'"}; empty
-     *         when none
+     * @return each place, such as {@code "the lookbackMs of step 'wait' (await) of flow
+     *         'voyages.clear'"}; empty when none
      */
     public static List<String> notRunYet(IkanosSpec spec) {
         List<String> places = new ArrayList<>();
@@ -334,9 +360,10 @@ public final class EventsValidator {
                 for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
                     String where = "flow '" + aggregate.getNamespace() + "." + flow.getName() + "'";
                     for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
-                        if (step instanceof OperationStepAwaitSpec) {
-                            places.add("step '" + step.getName() + "' (" + step.getType()
-                                    + ") of " + where);
+                        if (step instanceof OperationStepAwaitSpec await
+                                && await.getLookbackMs() != null) {
+                            places.add("the lookbackMs of step '" + step.getName() + "' ("
+                                    + step.getType() + ") of " + where);
                         }
                     }
                 }
@@ -719,6 +746,7 @@ public final class EventsValidator {
                         + " calls.");
             }
         }
+        calledAwait(findings, where, flow, flows);
         Set<String> visible = visibleNames(flow, steps);
         boolean awaits = false;
         for (OperationStepSpec step : steps) {
@@ -734,6 +762,7 @@ public final class EventsValidator {
                 }
             } else if (step instanceof OperationStepAwaitSpec await) {
                 awaits = true;
+                awaitPlace(findings, stepWhere, flow, on, await);
                 List<String> events = await.getEventNames();
                 for (String event : events) {
                     if (!index.exists(event)) {
@@ -760,6 +789,41 @@ public final class EventsValidator {
         if (awaits) {
             reserved(findings, where, AWAIT_ROOTS, inputNames(flow), steps,
                     "its await steps read the arriving event under that name");
+        }
+    }
+
+    /**
+     * Where an {@code await} step runs: a top-level step of a flow that starts on events, whose
+     * execution is parked while it waits, not an ordered one, whose lane it would hold; and its
+     * {@code match} holds an equality an arriving event finds its waits through
+     * ({@link AwaitMatch}).
+     */
+    private static void awaitPlace(Findings findings, String stepWhere, AggregateFlowSpec flow,
+            FlowTriggerSpec on, OperationStepAwaitSpec await) {
+        if (on == null) {
+            findings.errors().add("The await " + stepWhere + " is in a flow that does not start"
+                    + " on events (on): only an execution started by an event waits for"
+                    + " another. Declare on, or move the step to such a flow.");
+        } else if (on.getOrdered() != null) {
+            findings.errors().add("The await " + stepWhere + " is in a flow ordered by "
+                    + on.getOrdered() + ": a waiting execution would hold its lane. Remove"
+                    + " ordered, or the await.");
+        }
+        if (flow.getSteps() == null || flow.getSteps().values().stream().noneMatch(step -> step == await)) {
+            findings.errors().add("The await " + stepWhere + " is nested in another step: an"
+                    + " await is a top-level step of its flow.");
+        }
+        if (await.getMatch() != null && StepGuard.parseError(await.getMatch()) == null
+                && AwaitMatch.of(await.getMatch()) == null) {
+            findings.errors().add("The match of the await " + stepWhere + " has no top-level =="
+                    + " between a field of the event and a value known when the step starts,"
+                    + " such as event.data.imo == imo, through which an arriving event finds"
+                    + " its waits (not under || or !).");
+        }
+        if (await.getOnTimeout() != null && !OperationStepAwaitSpec.TIMEOUT_FAIL.equals(
+                await.getOnTimeout()) && !await.continuesOnTimeout()) {
+            findings.errors().add("The await " + stepWhere + " declares onTimeout '"
+                    + await.getOnTimeout() + "': use fail or continue.");
         }
     }
 
@@ -946,6 +1010,41 @@ public final class EventsValidator {
             case "onOverflow" -> on.getOnOverflow() != null;
             default -> false;
         };
+    }
+
+    /**
+     * A flow that calls a flow with an {@code await} step, as its {@code call} or from a step at
+     * any depth: the await would park the caller's execution, inside the step that calls (a
+     * {@code forEach} item, a {@code parallel} track), or holding the caller's lane, so the
+     * checks of {@link #awaitPlace} would not hold. An await runs in the flow an event starts.
+     */
+    private static void calledAwait(Findings findings, String where, AggregateFlowSpec flow,
+            Map<String, AggregateFlowSpec> flows) {
+        Set<String> called = new LinkedHashSet<>();
+        if (flow.getCall() != null && flow.getCall().getOperation() != null) {
+            called.add(flow.getCall().getOperation());
+        }
+        for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
+            if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
+                called.add(call.getCall());
+            }
+        }
+        for (String name : called) {
+            AggregateFlowSpec callee = flows.get(name);
+            if (callee == null) {
+                continue;
+            }
+            for (OperationStepSpec step : NestedSteps.all(callee.getSteps())) {
+                if (step instanceof OperationStepAwaitSpec) {
+                    findings.errors().add(where.substring(0, 1).toUpperCase() + where.substring(1)
+                            + " calls flow '" + name + "', whose step '" + step.getName()
+                            + "' awaits an event: an await runs only in the flow an event"
+                            + " starts, not in a flow another calls. Move the await to the"
+                            + " flow that starts on events.");
+                    break;
+                }
+            }
+        }
     }
 
     /**

@@ -42,6 +42,8 @@ import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
 import io.ikanos.engine.events.EventsRuntime;
 import io.ikanos.engine.execution.ClientRequests;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.StepInterpreter;
 import io.ikanos.engine.execution.Elicitation;
 import io.ikanos.engine.execution.ExecutionTree;
 import io.ikanos.engine.execution.Executions;
@@ -72,6 +74,7 @@ import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
 import io.ikanos.spec.util.OperationStepParallelSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepEmitSpec;
 import io.ikanos.spec.util.OperationStepRootsSpec;
 import io.ikanos.spec.util.OperationStepSampleSpec;
@@ -646,6 +649,10 @@ public class OperationStepExecutor {
             case OperationStepEmitSpec emitStep -> {
                 return storeOutput(emitStep.getName(), emit(emitStep, run), run);
             }
+            case OperationStepAwaitSpec awaitStep -> {
+                // Registers the wait; the step's output is what arrives
+                return awaitEvent(awaitStep, run);
+            }
             default -> {
                 // Ignore unsupported step types
                 return null;
@@ -684,6 +691,23 @@ public class OperationStepExecutor {
             }
         }
         return events.emitter().emit(step.getEvent(), payload);
+    }
+
+    /**
+     * Registers the wait of an {@code await} step, in the flow's journaled run.
+     *
+     * @return what the registration recorded: the wait's deadline
+     */
+    private JsonNode awaitEvent(OperationStepAwaitSpec step, StepRun run) {
+        EventsRuntime events = capability.getEvents();
+        DurableScope.Position at = DurableScope.action().orElse(null);
+        if (events == null || events.awaits() == null || at == null) {
+            throw new IllegalStateException("Step '" + step.getName() + "' awaits an event,"
+                    + " which only a flow started by an event (on) does, under durability mode"
+                    + " 'memory', 'local' or 'distributed'");
+        }
+        return events.awaits().register(step, at.root(), at.execution(),
+                StepInterpreter.arrival(at.path()), run.runtimeParameters());
     }
 
     /**
