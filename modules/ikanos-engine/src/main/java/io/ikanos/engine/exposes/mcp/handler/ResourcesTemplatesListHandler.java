@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp.handler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.mcp.McpAppsMetadata;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -26,6 +27,7 @@ import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * The resources/templates/list handler.
@@ -55,6 +57,11 @@ public class ResourcesTemplatesListHandler extends McpCallHandler {
             }
             if (spec.getMimeType() != null) {
                 node.put("mimeType", spec.getMimeType());
+            }
+            // The resource's meta (#1290), as resources/list and resources/read carry it
+            Map<String, Object> meta = McpAppsMetadata.resourceMeta(spec.getMeta());
+            if (meta != null) {
+                node.set("_meta", MAPPER.valueToTree(meta));
             }
             templatesArray.add(node);
         }

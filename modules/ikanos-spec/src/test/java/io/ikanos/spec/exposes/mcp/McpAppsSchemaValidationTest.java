@@ -102,76 +102,122 @@ class McpAppsSchemaValidationTest {
     }
 
     private static final String RESOURCE_UI_FULL = """
-            ui:
-              csp:
-                connectDomains: ["https://api.weather.test"]
-                resourceDomains: ["https://*.cdn.test"]
-                frameDomains: []
-                baseUriDomains: []
-              permissions:
-                clipboardWrite: true
-                camera: false
-              domain: "abc.claudemcpcontent.com"
-              prefersBorder: true
+            meta:
+              ui:
+                csp:
+                  connectDomains: ["https://api.weather.test"]
+                  resourceDomains: ["https://*.cdn.test"]
+                  frameDomains: []
+                  baseUriDomains: []
+                permissions:
+                  clipboardWrite: true
+                  camera: false
+                domain: "abc.claudemcpcontent.com"
+                prefersBorder: true
             """;
 
     @Test
     void schemaShouldAcceptToolUiAndResourceUi() throws Exception {
         List<Error> errors = validate("""
-                ui:
-                  resourceUri: "ui://weather/forecast/index.html"
-                  visibility: ["model", "app"]
+                meta:
+                  ui:
+                    resourceUri: "ui://weather/forecast/index.html"
+                    visibility: ["model", "app"]
                 """, RESOURCE_UI_FULL);
         assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
     }
 
     @Test
-    void schemaShouldRejectToolUiResourceUriWithoutUiScheme() throws Exception {
+    void schemaShouldAcceptCustomMetaKeysNextToUi() throws Exception {
+        List<Error> errors = validate("""
+                meta:
+                  ui:
+                    resourceUri: "ui://weather/forecast/index.html"
+                  openai/widgetAccessible: true
+                  vendor/hints:
+                    layout: "card"
+                """, """
+                meta:
+                  openai/widgetDescription: "Forecast chart"
+                """);
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
+    void schemaShouldRejectToolUiOutsideMeta() throws Exception {
         List<Error> errors = validate("""
                 ui:
-                  resourceUri: "https://weather.test/index.html"
-                """, "ui: {}");
+                  resourceUri: "ui://weather/forecast/index.html"
+                """, "meta: {ui: {}}");
+        assertFalse(errors.isEmpty(), "ui moved under meta in 1.0.0-beta12");
+    }
+
+    @Test
+    void schemaShouldRejectResourceUiOutsideMeta() throws Exception {
+        List<Error> errors = validate("""
+                meta:
+                  ui:
+                    resourceUri: "ui://weather/forecast/index.html"
+                """, """
+                ui:
+                  prefersBorder: true
+                """);
+        assertFalse(errors.isEmpty(), "ui moved under meta in 1.0.0-beta12");
+    }
+
+    @Test
+    void schemaShouldRejectToolUiResourceUriWithoutUiScheme() throws Exception {
+        List<Error> errors = validate("""
+                meta:
+                  ui:
+                    resourceUri: "https://weather.test/index.html"
+                """, "meta: {ui: {}}");
         assertFalse(errors.isEmpty(), "A non-ui:// resourceUri must be rejected");
     }
 
     @Test
     void schemaShouldRejectToolUiWithoutResourceUri() throws Exception {
         List<Error> errors = validate("""
-                ui:
-                  visibility: ["app"]
-                """, "ui: {}");
+                meta:
+                  ui:
+                    visibility: ["app"]
+                """, "meta: {ui: {}}");
         assertFalse(errors.isEmpty(), "ui.resourceUri is required");
     }
 
     @Test
     void schemaShouldRejectUnknownVisibilityValue() throws Exception {
         List<Error> errors = validate("""
-                ui:
-                  resourceUri: "ui://weather/forecast/index.html"
-                  visibility: ["user"]
-                """, "ui: {}");
+                meta:
+                  ui:
+                    resourceUri: "ui://weather/forecast/index.html"
+                    visibility: ["user"]
+                """, "meta: {ui: {}}");
         assertFalse(errors.isEmpty(), "visibility only accepts model and app");
     }
 
     @Test
     void schemaShouldRejectEmptyVisibility() throws Exception {
         List<Error> errors = validate("""
-                ui:
-                  resourceUri: "ui://weather/forecast/index.html"
-                  visibility: []
-                """, "ui: {}");
+                meta:
+                  ui:
+                    resourceUri: "ui://weather/forecast/index.html"
+                    visibility: []
+                """, "meta: {ui: {}}");
         assertFalse(errors.isEmpty(), "visibility must have at least one item");
     }
 
     @Test
     void schemaShouldRejectUnknownPermission() throws Exception {
         List<Error> errors = validate("""
-                ui:
-                  resourceUri: "ui://weather/forecast/index.html"
+                meta:
+                  ui:
+                    resourceUri: "ui://weather/forecast/index.html"
                 """, """
-                ui:
-                  permissions:
-                    notifications: true
+                meta:
+                  ui:
+                    permissions:
+                      notifications: true
                 """);
         assertFalse(errors.isEmpty(), "Unknown permission keys must be rejected");
     }
@@ -179,11 +225,13 @@ class McpAppsSchemaValidationTest {
     @Test
     void schemaShouldRejectUnknownResourceUiKey() throws Exception {
         List<Error> errors = validate("""
-                ui:
-                  resourceUri: "ui://weather/forecast/index.html"
+                meta:
+                  ui:
+                    resourceUri: "ui://weather/forecast/index.html"
                 """, """
-                ui:
-                  html: "<p>inline</p>"
+                meta:
+                  ui:
+                    html: "<p>inline</p>"
                 """);
         assertFalse(errors.isEmpty(), "Inline HTML is not supported in v1");
     }

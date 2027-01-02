@@ -32,11 +32,13 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
+import io.ikanos.spec.exposes.mcp.McpResourceMetaSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiCspSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiPermissionsSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
+import io.ikanos.spec.exposes.mcp.McpToolMetaSpec;
 import io.ikanos.spec.exposes.mcp.McpToolUiSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -54,13 +56,14 @@ class McpAppsMetadataTest {
     // ── toolMeta ─────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    void toolMetaShouldReturnNullWhenUiIsAbsent() {
+    void toolMetaShouldReturnNullWhenMetaIsAbsentOrEmpty() {
         assertNull(McpAppsMetadata.toolMeta(null));
+        assertNull(McpAppsMetadata.toolMeta(new McpToolMetaSpec()));
     }
 
     @Test
     void toolMetaShouldEmitResourceUriOnlyWhenVisibilityIsNotAuthored() {
-        Map<String, Object> meta = McpAppsMetadata.toolMeta(new McpToolUiSpec(VIEW_URI));
+        Map<String, Object> meta = McpAppsMetadata.toolMeta(toolMeta(new McpToolUiSpec(VIEW_URI)));
 
         assertEquals(Map.of("ui", Map.of("resourceUri", VIEW_URI)), meta);
     }
@@ -70,10 +73,32 @@ class McpAppsMetadataTest {
         McpToolUiSpec ui = new McpToolUiSpec(VIEW_URI);
         ui.setVisibility(List.of("app"));
 
-        Map<String, Object> meta = McpAppsMetadata.toolMeta(ui);
+        Map<String, Object> meta = McpAppsMetadata.toolMeta(toolMeta(ui));
 
         assertEquals(Map.of("ui", Map.of("resourceUri", VIEW_URI, "visibility", List.of("app"))),
                 meta);
+    }
+
+    @Test
+    void toolMetaShouldEmitCustomKeysAfterUiInDeclarationOrder() {
+        McpToolMetaSpec spec = toolMeta(new McpToolUiSpec(VIEW_URI));
+        spec.putAdditional("openai/widgetAccessible", true);
+        spec.putAdditional("vendor/hints", Map.of("layout", "card"));
+
+        Map<String, Object> meta = McpAppsMetadata.toolMeta(spec);
+
+        assertEquals(List.of("ui", "openai/widgetAccessible", "vendor/hints"),
+                List.copyOf(meta.keySet()));
+        assertEquals(Boolean.TRUE, meta.get("openai/widgetAccessible"));
+        assertEquals(Map.of("layout", "card"), meta.get("vendor/hints"));
+    }
+
+    @Test
+    void toolMetaShouldEmitCustomKeysWhenUiIsAbsent() {
+        McpToolMetaSpec spec = new McpToolMetaSpec();
+        spec.putAdditional("openai/widgetAccessible", true);
+
+        assertEquals(Map.of("openai/widgetAccessible", true), McpAppsMetadata.toolMeta(spec));
     }
 
     // ── resourceMeta ─────────────────────────────────────────────────────────────────────────────
@@ -81,7 +106,16 @@ class McpAppsMetadataTest {
     @Test
     void resourceMetaShouldReturnNullWhenUiIsEmpty() {
         assertNull(McpAppsMetadata.resourceMeta(null));
-        assertNull(McpAppsMetadata.resourceMeta(new McpResourceUiSpec()));
+        assertNull(McpAppsMetadata.resourceMeta(resourceMeta(new McpResourceUiSpec())));
+    }
+
+    @Test
+    void resourceMetaShouldEmitCustomKeysWhenUiIsEmpty() {
+        McpResourceMetaSpec spec = resourceMeta(new McpResourceUiSpec());
+        spec.putAdditional("openai/widgetDescription", "Checkout");
+
+        assertEquals(Map.of("openai/widgetDescription", "Checkout"),
+                McpAppsMetadata.resourceMeta(spec));
     }
 
     @Test
@@ -92,7 +126,7 @@ class McpAppsMetadataTest {
         McpResourceUiSpec ui = new McpResourceUiSpec();
         ui.setPermissions(permissions);
 
-        Map<String, Object> meta = McpAppsMetadata.resourceMeta(ui);
+        Map<String, Object> meta = McpAppsMetadata.resourceMeta(resourceMeta(ui));
 
         assertEquals(Map.of("ui", Map.of("permissions", Map.of("clipboardWrite", Map.of()))),
                 meta);
@@ -110,7 +144,7 @@ class McpAppsMetadataTest {
 
         @SuppressWarnings("unchecked")
         Map<String, Object> uiNode =
-                (Map<String, Object>) McpAppsMetadata.resourceMeta(ui).get("ui");
+                (Map<String, Object>) McpAppsMetadata.resourceMeta(resourceMeta(ui)).get("ui");
 
         assertEquals(Map.of("resourceDomains", List.of("https://cdn.test"), "frameDomains",
                 List.of()), uiNode.get("csp"));
@@ -286,7 +320,19 @@ class McpAppsMetadataTest {
 
     private static McpServerToolSpec uiTool(String resourceUri) {
         McpServerToolSpec tool = new McpServerToolSpec("get-forecast", null, "Forecast");
-        tool.setUi(new McpToolUiSpec(resourceUri));
+        tool.setMeta(toolMeta(new McpToolUiSpec(resourceUri)));
         return tool;
+    }
+
+    private static McpToolMetaSpec toolMeta(McpToolUiSpec ui) {
+        McpToolMetaSpec meta = new McpToolMetaSpec();
+        meta.setUi(ui);
+        return meta;
+    }
+
+    private static McpResourceMetaSpec resourceMeta(McpResourceUiSpec ui) {
+        McpResourceMetaSpec meta = new McpResourceMetaSpec();
+        meta.setUi(ui);
+        return meta;
     }
 }

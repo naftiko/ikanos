@@ -1832,7 +1832,7 @@ rules:
     description: >
       MCP Apps hosts only render views served as `text/html;profile=mcp-app`.
       An exposed MCP resource whose `uri` starts with `ui://` must declare that
-      `mimeType`. The engine refuses to start when a tool's `ui.resourceUri`
+      `mimeType`. The engine refuses to start when a tool's `meta.ui.resourceUri`
       resolves to a different type; this rule surfaces the error in the editor.
     severity: error
     recommended: true
@@ -1875,7 +1875,7 @@ rules:
       function: mcp-resource-ref
 
   ikanos-mcp-ui-tool-output-parameters:
-    message: "An MCP tool with `ui` should declare `outputParameters`."
+    message: "An MCP tool with `meta.ui` should declare `outputParameters`."
     description: >
       Without `outputParameters`, the tool returns text only and advertises no
       `outputSchema`, so its MCP Apps view receives no typed `structuredContent`
@@ -1884,7 +1884,7 @@ rules:
     recommended: true
     # Every tool is targeted and the condition is in the schema: `tools` is a map, and
     # Polychro applies a JSONPath filter (`[?(...)]`) to array elements only. On a map,
-    # it tests the map itself, so `tools[?(@.ui)]` selected nothing.
+    # it tests the map itself, so `tools[?(@.meta.ui)]` selected nothing.
     given:
       - "$.capability.exposes[?(@.type == 'mcp')].tools.*"
       - "$.exposes[?(@.type == 'mcp')].tools.*"
@@ -1893,7 +1893,10 @@ rules:
       functionOptions:
         schema:
           if:
-            required: ["ui"]
+            required: ["meta"]
+            properties:
+              meta:
+                required: ["ui"]
           then:
             required: ["outputParameters"]
 
@@ -1907,12 +1910,32 @@ rules:
     severity: info
     recommended: true
     given:
-      - "$.capability.exposes[?(@.type == 'mcp')].resources[*].ui.csp.connectDomains"
-      - "$.exposes[?(@.type == 'mcp')].resources[*].ui.csp.connectDomains"
+      - "$.capability.exposes[?(@.type == 'mcp')].resources[*].meta.ui.csp.connectDomains"
+      - "$.exposes[?(@.type == 'mcp')].resources[*].meta.ui.csp.connectDomains"
     then:
       function: length
       functionOptions:
         max: 0
+
+  ikanos-mcp-ui-moved:
+    message: "The 'ui' block of MCP tools and resources moved to 'meta.ui' in Ikanos 1.0.0-beta12. Write it as `meta: { ui: ... }`; see https://github.com/naftiko/ikanos/issues/1290."
+    description: >
+      `meta` maps one-to-one to the `_meta` a tool or resource emits: the MCP
+      Apps metadata is `meta.ui`, next to any free-form key. The engine and
+      `ikanos validate` refuse a `ui` block outside `meta` with this message.
+      The schema alone only reports it as an unknown property, so this rule
+      gives Polychro lint runs and editors the same migration guidance. The
+      message is kept identical to `McpMetaSpec.UI_MOVED` by a test.
+    severity: error
+    recommended: true
+    given:
+      - "$.capability.exposes[?(@.type == 'mcp')].tools.*"
+      - "$.capability.exposes[?(@.type == 'mcp')].resources.*"
+      - "$.exposes[?(@.type == 'mcp')].tools.*"
+      - "$.exposes[?(@.type == 'mcp')].resources.*"
+    then:
+      field: "ui"
+      function: falsy
 
   # Agent Skills over MCP (SEP-2640) — skills served by an exposed MCP adapter
 

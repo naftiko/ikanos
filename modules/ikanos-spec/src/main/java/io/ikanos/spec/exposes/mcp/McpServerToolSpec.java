@@ -63,7 +63,7 @@ public class McpServerToolSpec {
     private final AtomicReference<ServerCallSpec> call = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
     private final AtomicReference<McpToolHintsSpec> hints = new AtomicReference<>();
-    private final AtomicReference<McpToolUiSpec> ui = new AtomicReference<>();
+    private final AtomicReference<McpToolMetaSpec> meta = new AtomicReference<>();
     private final AtomicReference<McpToolDownloadSpec> download = new AtomicReference<>();
     private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
 
@@ -237,9 +237,26 @@ public class McpServerToolSpec {
     public McpToolHintsSpec getHints() { return hints.get(); }
     public void setHints(McpToolHintsSpec hints) { this.hints.set(hints); }
 
+    /** The tool's {@code meta}, emitted as its {@code _meta}, or {@code null} (#1290). */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public McpToolUiSpec getUi() { return ui.get(); }
-    public void setUi(McpToolUiSpec ui) { this.ui.set(ui); }
+    public McpToolMetaSpec getMeta() { return meta.get(); }
+    public void setMeta(McpToolMetaSpec meta) { this.meta.set(meta); }
+
+    /** The MCP Apps metadata in {@code meta.ui}, or {@code null} when not declared. */
+    @JsonIgnore
+    public McpToolUiSpec getUi() {
+        McpToolMetaSpec value = meta.get();
+        return value != null ? value.getUi() : null;
+    }
+
+    /**
+     * Refuses the {@code ui} block that 1.0.0-beta12 moved to {@code meta.ui} (#1290), with a
+     * message naming the migration instead of silently ignoring it.
+     */
+    @JsonProperty("ui")
+    void rejectUi(Object ignored) {
+        throw new IllegalArgumentException(McpMetaSpec.UI_MOVED);
+    }
 
     /**
      * @return the output properties that describe a file the consumed API serves (experimental

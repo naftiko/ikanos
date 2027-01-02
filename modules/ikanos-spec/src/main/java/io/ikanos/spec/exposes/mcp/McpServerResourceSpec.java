@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
 
@@ -57,7 +58,7 @@ public class McpServerResourceSpec {
     private final AtomicReference<String> ref = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
     private final AtomicReference<String> location = new AtomicReference<>();
-    private final AtomicReference<McpResourceUiSpec> ui = new AtomicReference<>();
+    private final AtomicReference<McpResourceMetaSpec> meta = new AtomicReference<>();
     private final AtomicReference<Integer> ttlMs = new AtomicReference<>();
     private final AtomicReference<String> cacheScope = new AtomicReference<>();
     private final AtomicReference<Boolean> ttlFromUpstream = new AtomicReference<>();
@@ -131,9 +132,26 @@ public class McpServerResourceSpec {
     public String getLocation() { return location.get(); }
     public void setLocation(String location) { this.location.set(location); }
 
+    /** The resource's {@code meta}, emitted as its {@code _meta}, or {@code null} (#1290). */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public McpResourceUiSpec getUi() { return ui.get(); }
-    public void setUi(McpResourceUiSpec ui) { this.ui.set(ui); }
+    public McpResourceMetaSpec getMeta() { return meta.get(); }
+    public void setMeta(McpResourceMetaSpec meta) { this.meta.set(meta); }
+
+    /** The MCP Apps metadata in {@code meta.ui}, or {@code null} when not declared. */
+    @JsonIgnore
+    public McpResourceUiSpec getUi() {
+        McpResourceMetaSpec value = meta.get();
+        return value != null ? value.getUi() : null;
+    }
+
+    /**
+     * Refuses the {@code ui} block that 1.0.0-beta12 moved to {@code meta.ui} (#1290), with a
+     * message naming the migration instead of silently ignoring it.
+     */
+    @JsonProperty("ui")
+    void rejectUi(Object ignored) {
+        throw new IllegalArgumentException(McpMetaSpec.UI_MOVED);
+    }
 
     /** Freshness hint for reads of this resource, or {@code null} to use the adapter's. */
     @JsonInclude(JsonInclude.Include.NON_NULL)

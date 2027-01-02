@@ -24,19 +24,22 @@ import tools.jackson.databind.JsonNode;
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.spec.exposes.mcp.McpResourceUiCspSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiPermissionsSpec;
+import io.ikanos.spec.exposes.mcp.McpResourceMetaSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
+import io.ikanos.spec.exposes.mcp.McpToolMetaSpec;
 import io.ikanos.spec.exposes.mcp.McpToolUiSpec;
 import io.modelcontextprotocol.spec.McpSchema;
 
 /**
  * Server-side support for the MCP Apps extension (SEP-1865, {@code io.modelcontextprotocol/ui}).
  *
- * <p>Builds the {@code _meta.ui} objects emitted on tools and resources, and validates at load
- * time that every tool's {@code ui.resourceUri} resolves to a declared static {@code ui://} view
- * served as {@code text/html;profile=mcp-app}. The iframe protocol ({@code ui/initialize},
- * {@code ui/notifications/*}, ...) runs between host and view and is not implemented here.</p>
+ * <p>Builds the {@code _meta} objects emitted on tools and resources from their {@code meta}
+ * blocks, and validates at load time that every tool's {@code meta.ui.resourceUri} resolves to a
+ * declared static {@code ui://} view served as {@code text/html;profile=mcp-app}. The iframe
+ * protocol ({@code ui/initialize}, {@code ui/notifications/*}, ...) runs between host and view
+ * and is not implemented here.</p>
  */
 public final class McpAppsMetadata {
 
@@ -52,10 +55,36 @@ public final class McpAppsMetadata {
     private McpAppsMetadata() {}
 
     /**
-     * Build the tool-level {@code _meta} map ({@code {"ui": {...}}}) from a tool's {@code ui}
-     * block, or {@code null} when the tool declares none.
+     * Build a tool's {@code _meta} from its {@code meta} block (#1290): {@code ui} from
+     * {@code meta.ui}, then every free-form key as written. {@code null} when nothing is left.
      */
-    public static Map<String, Object> toolMeta(McpToolUiSpec ui) {
+    public static Map<String, Object> toolMeta(McpToolMetaSpec meta) {
+        return meta == null ? null : merge(toolUiNode(meta.getUi()), meta.getAdditional());
+    }
+
+    /**
+     * Build a resource's {@code _meta} from its {@code meta} block (#1290): {@code ui} from
+     * {@code meta.ui}, then every free-form key as written. {@code null} when nothing is left.
+     */
+    public static Map<String, Object> resourceMeta(McpResourceMetaSpec meta) {
+        return meta == null ? null : merge(resourceUiNode(meta.getUi()), meta.getAdditional());
+    }
+
+    /** {@code {"ui": uiNode}} then the free-form keys, or {@code null} when both are empty. */
+    static Map<String, Object> merge(Map<String, Object> uiNode, Map<String, Object> additional) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        if (uiNode != null) {
+            meta.put("ui", uiNode);
+        }
+        meta.putAll(additional);
+        return meta.isEmpty() ? null : meta;
+    }
+
+    /**
+     * Build the {@code _meta.ui} object of a tool from its {@code meta.ui} block, or {@code null}
+     * when the tool declares none.
+     */
+    static Map<String, Object> toolUiNode(McpToolUiSpec ui) {
         if (ui == null || ui.getResourceUri() == null) {
             return null;
         }
@@ -64,17 +93,15 @@ public final class McpAppsMetadata {
         if (!ui.getVisibility().isEmpty()) {
             uiNode.put("visibility", List.copyOf(ui.getVisibility()));
         }
-        Map<String, Object> meta = new LinkedHashMap<>();
-        meta.put("ui", uiNode);
-        return meta;
+        return uiNode;
     }
 
     /**
-     * Build the resource-level {@code _meta} map ({@code {"ui": {...}}}) from a resource's
-     * {@code ui} block, or {@code null} when the block is absent or empty. Permissions authored as
-     * {@code true} are emitted as empty objects (the SEP's presence-flag shape).
+     * Build the {@code _meta.ui} object of a resource from its {@code meta.ui} block, or
+     * {@code null} when the block is absent or empty. Permissions authored as {@code true} are
+     * emitted as empty objects (the SEP's presence-flag shape).
      */
-    public static Map<String, Object> resourceMeta(McpResourceUiSpec ui) {
+    static Map<String, Object> resourceUiNode(McpResourceUiSpec ui) {
         if (ui == null) {
             return null;
         }
@@ -95,12 +122,7 @@ public final class McpAppsMetadata {
             uiNode.put("prefersBorder", ui.getPrefersBorder());
         }
 
-        if (uiNode.isEmpty()) {
-            return null;
-        }
-        Map<String, Object> meta = new LinkedHashMap<>();
-        meta.put("ui", uiNode);
-        return meta;
+        return uiNode.isEmpty() ? null : uiNode;
     }
 
     static Map<String, Object> cspNode(McpResourceUiCspSpec csp) {
@@ -140,8 +162,8 @@ public final class McpAppsMetadata {
     }
 
     /**
-     * Whether a tool's {@code ui.visibility} leaves out {@code model}: only its view may call it,
-     * and a host that renders MCP Apps hides it from the model.
+     * Whether a tool's {@code meta.ui.visibility} leaves out {@code model}: only its view may call
+     * it, and a host that renders MCP Apps hides it from the model.
      */
     public static boolean isAppOnly(McpToolUiSpec ui) {
         return ui != null && !ui.getVisibility().isEmpty()
@@ -179,7 +201,7 @@ public final class McpAppsMetadata {
         return false;
     }
 
-    /** Whether at least one tool declares a {@code ui} block. */
+    /** Whether at least one tool declares a {@code meta.ui} block. */
     public static boolean anyToolDeclaresUi(Collection<McpServerToolSpec> tools) {
         if (tools == null) {
             return false;
@@ -233,8 +255,8 @@ public final class McpAppsMetadata {
      * <ol>
      * <li>A resource whose {@code uri} starts with {@code ui://} must be static ({@code location}).
      * Upstream-fetched views are out of scope for v1.</li>
-     * <li>Every tool {@code ui.resourceUri} must match a URI listed by {@code resources/list} (for
-     * static directories, the expanded file URI).</li>
+     * <li>Every tool {@code meta.ui.resourceUri} must match a URI listed by
+     * {@code resources/list} (for static directories, the expanded file URI).</li>
      * <li>That URI must start with {@code ui://}.</li>
      * <li>Its effective MIME type must be {@code text/html;profile=mcp-app}.</li>
      * </ol>
@@ -269,22 +291,23 @@ public final class McpAppsMetadata {
             String resourceUri = tool.getUi().getResourceUri();
             if (resourceUri == null || resourceUri.isBlank()) {
                 throw new IllegalStateException(
-                        "MCP tool '" + tool.getName() + "' declares 'ui' without 'resourceUri'.");
+                        "MCP tool '" + tool.getName()
+                                + "' declares 'meta.ui' without 'resourceUri'.");
             }
             if (!isUiUri(resourceUri)) {
                 throw new IllegalStateException("MCP tool '" + tool.getName()
-                        + "' ui.resourceUri '" + resourceUri + "' must start with ui://.");
+                        + "' meta.ui.resourceUri '" + resourceUri + "' must start with ui://.");
             }
             ResourceHandler.ResourceDescriptor descriptor = byUri.get(resourceUri);
             if (descriptor == null) {
                 throw new IllegalStateException("MCP tool '" + tool.getName()
-                        + "' ui.resourceUri '" + resourceUri
+                        + "' meta.ui.resourceUri '" + resourceUri
                         + "' does not match any declared resource. Declared resource URIs: "
                         + byUri.keySet());
             }
             if (!isViewMimeType(descriptor.mimeType())) {
                 throw new IllegalStateException("MCP tool '" + tool.getName()
-                        + "' ui.resourceUri '" + resourceUri + "' resolves to MIME type '"
+                        + "' meta.ui.resourceUri '" + resourceUri + "' resolves to MIME type '"
                         + descriptor.mimeType() + "'; MCP Apps views must declare mimeType '"
                         + VIEW_MIME_TYPE + "'.");
             }

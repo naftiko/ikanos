@@ -1,0 +1,40 @@
+# Polychro fixture — ikanos-mcp-ui-moved MUST FIRE:
+#   a tool and a resource still declare `ui` outside `meta` (moved in 1.0.0-beta12, #1290).
+ikanos: "1.0.0-beta12"
+info:
+  title: "MCP Apps ui outside meta — violation"
+  description: "Fixture that still declares the ui blocks moved under meta in 1.0.0-beta12."
+capability:
+  consumes:
+    - type: http
+      namespace: weather-api
+      description: "Weather API."
+      baseUri: https://api.weather.test
+      resources:
+        forecast:
+          path: /v1/forecast
+          operations:
+            get-forecast:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: weather
+      port: 3001
+      resources:
+        forecast-view:
+          title: Forecast view
+          description: Interactive forecast chart.
+          uri: ui://weather/forecast
+          location: file:///opt/capabilities/weather/ui/forecast
+          mimeType: text/html;profile=mcp-app
+          ui:
+            prefersBorder: true
+      tools:
+        get-forecast:
+          description: Seven-day forecast.
+          call: weather-api.get-forecast
+          ui:
+            resourceUri: ui://weather/forecast/index.html
+          outputParameters:
+            - type: string
+              mapping: $.summary
