@@ -189,6 +189,12 @@ public class SqlClientAdapter extends ClientAdapter {
                 throw new IllegalArgumentException(where
                         + " declares maxAffectedRows, which only applies with readOnly: false");
             }
+            if (procedure.getRows() != null
+                    && !List.of(SqlProcedureSpec.ROWS_MANY, SqlProcedureSpec.ROWS_ONE,
+                            SqlProcedureSpec.ROWS_OPTIONAL).contains(procedure.getRows())) {
+                throw new IllegalArgumentException(where + " declares rows: '"
+                        + procedure.getRows() + "'; use one, optional or many");
+            }
             if (hasStored && procedure.getMaxAffectedRows() != null) {
                 throw new IllegalArgumentException(where + " declares maxAffectedRows on a"
                         + " storedProcedure; drivers do not report the rows a procedure changes,"
@@ -198,9 +204,43 @@ public class SqlClientAdapter extends ClientAdapter {
                     .forEach(input -> SqlBind.targetType(input, where));
             Procedure parsed = hasStatement ? statementProcedure(procedure, where, dialect)
                     : storedProcedure(procedure, where);
+            checkRowCountDeclaration(parsed, where, dialect);
             built.put(procedure.getName(), parsed);
         }
         return built;
+    }
+
+    /**
+     * Refuse a declared row count that no call could meet (#1547): {@code rows} counts the rows
+     * of {@code rows} in the row document, which a write statement fills only through
+     * {@code RETURNING} or {@code OUTPUT}, and a stored procedure that returns a cursor through an
+     * {@code OUT} parameter never fills. Nor does a PostgreSQL stored procedure with
+     * {@code OUT} parameters: pgjdbc reads the function's one row into them and returns no
+     * result set.
+     */
+    static void checkRowCountDeclaration(Procedure procedure, String where,
+            SqlStatement.Dialect dialect) {
+        String rows = procedure.spec().getRows();
+        if (rows == null || SqlProcedureSpec.ROWS_MANY.equals(rows)) {
+            return;
+        }
+        if (procedure.statement() != null && !procedure.readOnly()
+                && !procedure.statement().mayReturnRows()) {
+            throw new IllegalArgumentException(where + " declares rows: " + rows + ", but a"
+                    + " write returns rows only with RETURNING or OUTPUT; rows counts the rows"
+                    + " returned, not the rows changed (see maxAffectedRows)");
+        }
+        if (returnsCursor(procedure)) {
+            throw new IllegalArgumentException(where + " declares rows: " + rows + ", but it"
+                    + " returns its rows through a cursor OUT parameter, which rows does not"
+                    + " count");
+        }
+        if (dialect == SqlStatement.Dialect.POSTGRESQL && procedure.statement() == null
+                && !procedure.outs().isEmpty()) {
+            throw new IllegalArgumentException(where + " declares rows: " + rows + ", but on"
+                    + " PostgreSQL a stored procedure with outParameters returns its row through"
+                    + " them, which rows does not count");
+        }
     }
 
     static Procedure statementProcedure(SqlProcedureSpec procedure, String where,
@@ -533,12 +573,20 @@ public class SqlClientAdapter extends ClientAdapter {
             ObjectNode document;
             if (firstResultSet(statement)) {
                 try (ResultSet rows = statement.getResultSet()) {
-                    document = SqlRowDocument.read(rows);
+                    // Two rows are enough to break a count of one: read no further. Not
+                    // Statement.setMaxRows, which SQL Server applies as SET ROWCOUNT to every
+                    // statement of a stored procedure
+                    document = SqlRowDocument.read(rows,
+                            declaresAtMostOneRow(procedure) ? 2 : 0);
                 }
             } else {
                 document = SqlRowDocument.empty();
             }
             drainResults(statement);
+            ConsumedResult wrongCount = checkRowCount(procedure, document);
+            if (wrongCount != null) {
+                return wrongCount;
+            }
             if (statement instanceof CallableStatement call && !procedure.outs().isEmpty()) {
                 ObjectNode out = document.putObject(SqlRowDocument.OUT);
                 for (SqlOutParameterSpec param : procedure.outs()) {
@@ -549,6 +597,41 @@ public class SqlClientAdapter extends ClientAdapter {
             }
             return SqlConsumedResult.success(procedure.view(), document);
         }
+    }
+
+    /** Whether the procedure declares {@code rows: one} or {@code optional}. */
+    static boolean declaresAtMostOneRow(Procedure procedure) {
+        String rows = procedure.spec().getRows();
+        return SqlProcedureSpec.ROWS_ONE.equals(rows)
+                || SqlProcedureSpec.ROWS_OPTIONAL.equals(rows);
+    }
+
+    /**
+     * Holds a call to the row count its procedure declares with {@code rows} (#1547): with
+     * {@code one}, no row is {@code 404} (the outcome {@code not-found}); with {@code one} or
+     * {@code optional}, more than one row is a {@code 502}, since the data breaks the procedure's
+     * promise. {@code many}, the default, takes any number.
+     *
+     * @return the failed result, or {@code null} when the count is what the procedure declares
+     */
+    ConsumedResult checkRowCount(Procedure procedure, ObjectNode document) {
+        String declared = procedure.spec().getRows();
+        if (declared == null || SqlProcedureSpec.ROWS_MANY.equals(declared)) {
+            return null;
+        }
+        JsonNode rows = document.get(SqlRowDocument.ROWS);
+        int count = rows != null && rows.isArray() ? rows.size() : 0;
+        if (count == 0 && SqlProcedureSpec.ROWS_ONE.equals(declared)) {
+            return SqlConsumedResult.noRow(procedure.view());
+        }
+        if (count > 1) {
+            LOGGER.warning("SQL procedure " + getNamespace() + "." + procedure.name()
+                    + " returned " + count + " rows, more than its rows: " + declared
+                    + " allows");
+            return SqlConsumedResult.failure(procedure.view(), new SqlClientException(
+                    "returned " + count + " rows, more than rows: " + declared + " allows"));
+        }
+        return null;
     }
 
     /**
@@ -686,6 +769,11 @@ public class SqlClientAdapter extends ClientAdapter {
                         + " would change " + rowCount + " rows, more than maxAffectedRows " + max
                         + "; rolled back");
                 return SqlConsumedResult.tooManyRows(procedure.view(), rowCount, max);
+            }
+            // A write that breaks its declared row count is not successful, so it rolls back
+            ConsumedResult wrongCount = checkRowCount(procedure, document);
+            if (wrongCount != null) {
+                return wrongCount;
             }
             if (keys != null) {
                 document.set(SqlRowDocument.GENERATED_KEYS, keys);

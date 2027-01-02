@@ -62,6 +62,13 @@ capability:
             id: { type: string }
           outputParameters:
             updated: { type: number, value: "$.rowCount" }
+        close-order:
+          description: Closes one order, counted as one returned row.
+          readOnly: false
+          rows: one
+          statement: update orders set status = 'CLOSED' where id = {{id}}
+          inputParameters:
+            id: { type: string }
   exposes:
     - type: mcp
       namespace: erp-mcp

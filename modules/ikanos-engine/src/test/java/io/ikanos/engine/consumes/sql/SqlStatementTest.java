@@ -638,6 +638,30 @@ class SqlStatementTest {
     }
 
     @Test
+    void mayReturnRowsShouldReadAnyOutputOrReturningOnEveryDatabase() {
+        SqlStatement.Dialect sqlServer = SqlStatement.Dialect.SQLSERVER;
+        assertTrue(SqlStatement.parse("update t set a = 1 output case when inserted.a < 0"
+                + " then 'low' else 'ok' end as state, inserted.id where id = {{id}}",
+                sqlServer).mayReturnRows());
+        assertTrue(SqlStatement.parse("update t set a = 1 output /* audit */ deleted.id"
+                + " where id = {{id}}", sqlServer).mayReturnRows());
+        assertTrue(SqlStatement.parse("insert into t (a) output sysutcdatetime() as at,"
+                + " inserted.id values ({{a}})", sqlServer).mayReturnRows());
+        assertFalse(SqlStatement.parse("update t set a = 1 where id = {{id}}", sqlServer)
+                .mayReturnRows());
+        assertTrue(SqlStatement.parse("update t set a = 1 where id = {{id}} returning id",
+                SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
+        assertFalse(SqlStatement.parse("update t set a = 1 where id = {{id}}",
+                SqlStatement.Dialect.POSTGRESQL).mayReturnRows());
+        // A wrapper driver (jdbc:otel:sqlserver:) reads as the standard dialect
+        assertTrue(SqlStatement.parse("update t set a = 1 output inserted.id where id = {{id}}",
+                SqlStatement.Dialect.STANDARD).mayReturnRows());
+        // A word inside parentheses is no clause
+        assertFalse(SqlStatement.parse("update t set a = (select output from s) where id = {{id}}",
+                SqlStatement.Dialect.STANDARD).mayReturnRows());
+    }
+
+    @Test
     void returnsRowsShouldNotReadOutputColumnsAsAnOutputClause() {
         for (SqlStatement.Dialect dialect : SqlStatement.Dialect.values()) {
             assertFalse(SqlStatement.parse("insert into audit (output, inserted)"

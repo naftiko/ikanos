@@ -4541,6 +4541,16 @@
           "type": "integer",
           "minimum": 1,
           "description": "Write statements only: the most rows one call may change, as the driver counts them. Past it, the call rolls back and fails with 409, so nothing changes. A `storedProcedure` cannot declare it: drivers do not report the rows a procedure changes."
+        },
+        "rows": {
+          "type": "string",
+          "enum": [
+            "many",
+            "one",
+            "optional"
+          ],
+          "default": "many",
+          "description": "How many rows one call returns, counted in `rows` of the row document (on a write, the rows of a `RETURNING` or `OUTPUT` clause, never the rows changed). `many` (default): any number, none included, is a success. `one`: no row fails the call with 404 and the outcome `not-found`, which a step can accept with `successCriteria`; several rows fail it with 502. `optional`: zero or one row; several fail the call with 502. A write that breaks it rolls back. `one` and `optional` are refused at load on a write statement with no `RETURNING` or `OUTPUT`, which returns no rows (use `maxAffectedRows` to bound the rows changed), on a stored procedure that returns its rows through a cursor `OUT` parameter, and on PostgreSQL on a stored procedure with `outParameters`, whose row the driver reads into them."
         }
       },
       "required": [
@@ -4825,7 +4835,7 @@
             },
             "successCriteria": {
               "type": "array",
-              "description": "Conditions under which the call's result counts as a success; any one is enough. Without them, the step succeeds on a 2xx answer only. Each is a guard, like `onlyIf`, that may read `outcome.<step>`: the protocol-neutral outcome of a call step, one of `success`, `not-found`, `throttled`, `unreachable` or `failure`. An HTTP call's outcome follows its status: `success` for 2xx, `not-found` for 404 and 410, `throttled` for 429, `unreachable` when no answer came, `failure` otherwise. A SQL call reports `unreachable` for a timeout or a lost connection. A consumed MCP call reports `failure` when its tool answers `isError`, `not-found` for the JSON-RPC resource-not-found error, and the HTTP mapping above when the server answers with an error status. A flow called by `what:` that has a single `call:` and returns a result passes on that call's outcome (such as `not-found`), and an orchestrated flow that returns reports `success`. A flow that fails, through a step inside it or an MCP call that throws, fails the step whatever its criteria. A step accepted with another outcome than `success` has no output. Reading `outcome.<step>` of a step that does not exist, has not run yet or records no outcome (only call steps do, a choice whose path ends on one, and a parallel track holding either) is false, so the guard or criterion holds only if the rest of it does without that term, and validation warns about it.",
+              "description": "Conditions under which the call's result counts as a success; any one is enough. Without them, the step succeeds on a 2xx answer only. Each is a guard, like `onlyIf`, that may read `outcome.<step>`: the protocol-neutral outcome of a call step, one of `success`, `not-found`, `throttled`, `unreachable` or `failure`. An HTTP call's outcome follows its status: `success` for 2xx, `not-found` for 404 and 410, `throttled` for 429, `unreachable` when no answer came, `failure` otherwise. A SQL call reports `unreachable` for a timeout or a lost connection, and `not-found` when a procedure that declares `rows: one` finds no row. A consumed MCP call reports `failure` when its tool answers `isError`, `not-found` for the JSON-RPC resource-not-found error, and the HTTP mapping above when the server answers with an error status. A flow called by `what:` that has a single `call:` and returns a result passes on that call's outcome (such as `not-found`), and an orchestrated flow that returns reports `success`. A flow that fails, through a step inside it or an MCP call that throws, fails the step whatever its criteria. A step accepted with another outcome than `success` has no output. Reading `outcome.<step>` of a step that does not exist, has not run yet or records no outcome (only call steps do, a choice whose path ends on one, and a parallel track holding either) is false, so the guard or criterion holds only if the rest of it does without that term, and validation warns about it.",
               "items": {
                 "type": "string",
                 "minLength": 1
