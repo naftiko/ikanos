@@ -30,7 +30,7 @@ RULESET="modules/ikanos-spec/src/main/resources/rules/ikanos-rules.yml"
 # the capability of the scripting image check.
 INCLUDE='^(modules/(ikanos-docs/tutorial|ikanos-spec/src/main/resources/schemas|ikanos-spec/src/test/resources|ikanos-engine/src/test/resources)|\.github/e2e/resources/(features|scripting))/.*\.ya?ml$'
 # Not capabilities, or fixtures that must fail on purpose:
-# - secrets / sample data, OpenAPI documents, partial import sources
+# - secrets / sample data, OpenAPI and AsyncAPI documents, partial import sources
 # - capability-spurious-name.yml: invalid on purpose (schema test)
 # - yaml-aliases/: YAML aliases, which Ikanos rejects on purpose (#923)
 # - mcp-prompt-asking-resource-capability.yaml: a prompt that embeds a resource that asks, which
@@ -39,7 +39,7 @@ INCLUDE='^(modules/(ikanos-docs/tutorial|ikanos-spec/src/main/resources/schemas|
 #   resource that asks, refused at load on purpose (#1214)
 # - ikanos-spec/src/test/resources/rules/: ruleset test fixtures, some must fail
 #   (checked by IkanosPolychroRulesetTest instead)
-EXCLUDE='(secrets|sample-users|/openapi/|/imports/|/capability-spurious-name\.yml$|/yaml-aliases/|/mcp-prompt-asking-resource-capability\.yaml$|/mcp-tool-content-asking-resource-capability\.yaml$|^modules/ikanos-spec/src/test/resources/rules/)'
+EXCLUDE='(secrets|sample-users|/openapi/|/asyncapi/|/imports/|/capability-spurious-name\.yml$|/yaml-aliases/|/mcp-prompt-asking-resource-capability\.yaml$|/mcp-tool-content-asking-resource-capability\.yaml$|^modules/ikanos-spec/src/test/resources/rules/)'
 # Rules let through for the e2e capabilities, which are still linted against the schema and
 # every other rule. They are reported as ALLOWED and never fail the lint:
 # - ikanos-oauth2-https-authserver: the e2e Keycloak serves plain HTTP in CI, on purpose.

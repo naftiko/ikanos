@@ -19,7 +19,7 @@ import picocli.CommandLine.Command;
     name = "import",
     mixinStandardHelpOptions = true,
     description = "Import external specifications into Ikanos format.",
-    subcommands = {ImportOpenApiCommand.class}
+    subcommands = {ImportOpenApiCommand.class, ImportAsyncApiCommand.class}
 )
 public class ImportCommand implements Runnable {
 
