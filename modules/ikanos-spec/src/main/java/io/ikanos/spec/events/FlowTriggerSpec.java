@@ -27,7 +27,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * evaluated before an execution exists ({@code when}), how the envelope binds to the flow's
  * inputs ({@code with}) and how duplicates are dropped ({@code key}, {@code keyTtlMs}).
  *
- * <p>The engine refuses to load a trigger with {@code ordered} for now.</p>
+ * <p>With {@code ordered}, the executions of one key ({@code key}: the source's ordering key) or
+ * of one Kafka partition ({@code partition}) run one at a time, in the order their events
+ * arrived.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class FlowTriggerSpec {
@@ -39,6 +41,12 @@ public class FlowTriggerSpec {
     private volatile String key;
     private volatile Long keyTtlMs;
     private volatile String ordered;
+
+    /** {@code ordered}: one execution at a time per ordering key of the source. */
+    public static final String ORDERED_KEY = "key";
+
+    /** {@code ordered}: one execution at a time per Kafka partition. */
+    public static final String ORDERED_PARTITION = "partition";
 
     public String getEvent() { return event; }
     public void setEvent(String event) { this.event = event; }

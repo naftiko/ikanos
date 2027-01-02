@@ -87,11 +87,30 @@ import tools.jackson.databind.node.ObjectNode;
  * keep. Past the last attempt the execution fails, and stays as a dead letter
  * ({@link DeadLetters}); under {@code none} the attempts run in the same way, unjournaled, and
  * the event is kept in memory as a dead letter.</p>
+ *
+ * <p>The executions of an ordered trigger ({@code on.ordered}, plan item 33) run one at a time
+ * per lane, the flow and the event's ordering key ({@link OrderedLanes}), in the order they were
+ * started, and a restart resumes them in that order. Each is labelled with its lane
+ * ({@value #LANE}), so that on a shared store another replica takes a lane over only once no
+ * replica runs it: when no unfinished execution of the lane is leased.
+ * A new execution whose lane has another unfinished one that this process does not run is left
+ * for that takeover, and a replica that finds an execution of its lane taken over
+ * gives up the rest of the lane queued behind it. One race remains, needing a replica that
+ * stalls past its lease: it can still run while another took its lane over.</p>
  */
 final class TriggeredExecutions {
 
     /** Label naming the flow an execution runs, on each triggered execution. */
     static final String TRIGGER = "trigger";
+
+    /** Label naming, by a digest, the lane an execution of an ordered trigger runs in. */
+    static final String LANE = "lane";
+
+    /** The older executions of its lane a new ordered execution looks at, at most. */
+    static final int LANE_SCAN = 64;
+
+    /** The locks that lanes share, by the hash of their digest. */
+    private static final int LANE_GUARDS = 64;
 
     /** The entry recorded with an execution: {@code event:<namespace>.<flow>}. */
     static final String ENTRY_PREFIX = "event:";
@@ -133,6 +152,9 @@ final class TriggeredExecutions {
     private final Map<String, RetryPolicy> retries;
     private final DeadLetters deadLetters;
     private final ExecutorService workers;
+    private final OrderedLanes lanes;
+    /** Make a lane's check and dispatch one step with giving the lane up. */
+    private final Object[] laneGuards = new Object[LANE_GUARDS];
     private final Map<ExecutionId, Future<?>> running = new ConcurrentHashMap<>();
     private final AtomicBoolean draining = new AtomicBoolean();
     private final Map<String, Instant> seen = new LinkedHashMap<>(16, 0.75f, false) {
@@ -173,6 +195,8 @@ final class TriggeredExecutions {
         this.retries = Map.copyOf(retries);
         this.deadLetters = deadLetters;
         this.workers = workers;
+        this.lanes = new OrderedLanes(workers);
+        java.util.Arrays.setAll(laneGuards, i -> new Object());
     }
 
     /** The attempts of the flows the events of {@code name} start. */
@@ -237,8 +261,9 @@ final class TriggeredExecutions {
         String key = trigger.key(event);
         Duration ttl = trigger.keyTtl(checked);
         Map<String, Object> inputs = trigger.inputs(event);
+        String lane = trigger.lane(event);
         if (runner == null) {
-            return startDirect(trigger, key, ttl, event, inputs);
+            return startDirect(trigger, key, ttl, event, inputs, lane);
         }
         ObjectNode input = MAPPER.createObjectNode();
         input.set(EVENT, event.toJson());
@@ -261,14 +286,14 @@ final class TriggeredExecutions {
             boolean busy = false;
             try {
                 started = runner.start(ExecutionRequest.of(id, input),
-                        ENTRY_PREFIX + trigger.ref(), labels(trigger, event));
+                        ENTRY_PREFIX + trigger.ref(), labels(trigger, event, lane));
             } catch (ExecutionBusyException e) {
                 // Another replica holds it: decided below from what it recorded
                 started = false;
                 busy = true;
             }
             if (started) {
-                submit(id, trigger);
+                submitInLane(id, trigger, lane);
                 return true;
             }
             Optional<ExecutionRecord> record = runner.record(id);
@@ -313,7 +338,7 @@ final class TriggeredExecutions {
     }
 
     private boolean startDirect(FlowTrigger trigger, String key, Duration ttl,
-            EventEnvelope event, Map<String, Object> inputs) {
+            EventEnvelope event, Map<String, Object> inputs, String lane) {
         String remembered = trigger.ref() + "\n" + key;
         Instant now = clock.instant();
         synchronized (seen) {
@@ -335,12 +360,21 @@ final class TriggeredExecutions {
         });
         running.put(id, task);
         try {
-            workers.execute(task);
+            dispatch(lane, task);
         } catch (RuntimeException e) {
             running.remove(id, task);
             throw e;
         }
         return true;
+    }
+
+    /** Runs a task at once, or in its lane behind the ones started before it. */
+    private void dispatch(String lane, FutureTask<Void> task) {
+        if (lane == null) {
+            workers.execute(task);
+        } else {
+            lanes.execute(lane, task);
+        }
     }
 
     /**
@@ -372,13 +406,20 @@ final class TriggeredExecutions {
     }
 
     /**
-     * The labels of an execution of {@code trigger}: the flow, and the event's source when it
-     * keeps dead letters, so that the store lists the failed ones that are dead letters alone.
+     * The labels of an execution of {@code trigger}: the flow, the event's source when it keeps
+     * dead letters, so that the store lists the failed ones that are dead letters alone, and the
+     * lane of an ordered trigger.
      */
-    private Map<String, String> labels(FlowTrigger trigger, EventEnvelope event) {
-        return deadLetters.keeps(event.name())
-                ? Map.of(TRIGGER, trigger.ref(), DeadLetters.LABEL, event.name())
-                : Map.of(TRIGGER, trigger.ref());
+    private Map<String, String> labels(FlowTrigger trigger, EventEnvelope event, String lane) {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put(TRIGGER, trigger.ref());
+        if (deadLetters.keeps(event.name())) {
+            labels.put(DeadLetters.LABEL, event.name());
+        }
+        if (lane != null) {
+            labels.put(LANE, digest(lane));
+        }
+        return Map.copyOf(labels);
     }
 
     /**
@@ -421,6 +462,7 @@ final class TriggeredExecutions {
         @SuppressWarnings("unchecked")
         Map<String, Object> inputs = entry.inputs() == null ? Map.of()
                 : MAPPER.convertValue(entry.inputs(), Map.class);
+        String lane = trigger.lane(event);
         if (runner == null) {
             deadLetters.retire(entry.id());
             ExecutionId id = new ExecutionId("direct:" + java.util.UUID.randomUUID());
@@ -433,7 +475,7 @@ final class TriggeredExecutions {
                 return null;
             });
             running.put(id, task);
-            workers.execute(task);
+            dispatch(lane, task);
             return id.value();
         }
         ObjectNode input = MAPPER.createObjectNode();
@@ -441,10 +483,10 @@ final class TriggeredExecutions {
         input.set(INPUTS, MAPPER.valueToTree(inputs));
         ExecutionId id = DeadLetters.replayOf(entry.id());
         if (!runner.start(ExecutionRequest.of(id, input), ENTRY_PREFIX + trigger.ref(),
-                labels(trigger, event))) {
+                labels(trigger, event, lane))) {
             throw new DeadLetters.AlreadyReplayed(entry.id());
         }
-        submit(id, trigger);
+        submitInLane(id, trigger, lane);
         return id.value();
     }
 
@@ -459,7 +501,7 @@ final class TriggeredExecutions {
             return 0;
         }
         List<ExecutionRecord> unfinished = runner.isShared()
-                ? runner.listUnowned(ExecutionStatus.RUNNING, TRIGGER, RESUME_LIMIT)
+                ? freeLanes(runner.listUnowned(ExecutionStatus.RUNNING, TRIGGER, RESUME_LIMIT))
                 : runner.listLabelled(ExecutionStatus.RUNNING, TRIGGER, null, null,
                         RESUME_LIMIT);
         int resumed = 0;
@@ -473,6 +515,31 @@ final class TriggeredExecutions {
             }
         }
         return resumed;
+    }
+
+    /**
+     * Of the unowned executions of a shared store, oldest first, those this replica may run: an
+     * unordered one, or one of a lane that no replica runs, which is when every unfinished
+     * execution of the lane is unowned (of a longer lane, the oldest {@value #LANE_SCAN} and one
+     * more looked at: those a replica runs first). A lane one of whose executions another
+     * replica runs is left to it, with the executions waiting there.
+     */
+    private List<ExecutionRecord> freeLanes(List<ExecutionRecord> unowned) {
+        Map<String, Boolean> free = new java.util.HashMap<>();
+        java.util.Set<ExecutionId> ids = new java.util.HashSet<>();
+        unowned.forEach(record -> ids.add(record.executionId()));
+        List<ExecutionRecord> runnable = new ArrayList<>();
+        for (ExecutionRecord record : unowned) {
+            String lane = record.labels().get(LANE);
+            if (lane == null || free.computeIfAbsent(lane, l -> {
+                List<ExecutionRecord> all = runner.listLabelled(ExecutionStatus.RUNNING, LANE, l,
+                        null, LANE_SCAN + 1);
+                return all.stream().allMatch(each -> ids.contains(each.executionId()));
+            })) {
+                runnable.add(record);
+            }
+        }
+        return runnable;
     }
 
     /**
@@ -527,7 +594,17 @@ final class TriggeredExecutions {
                     "The capability changed since this execution started"));
             return false;
         }
-        submit(id, trigger);
+        String lane = null;
+        if (trigger.isOrdered()) {
+            JsonNode input = runner.input(id).map(JsonNode.class::cast).orElse(null);
+            try {
+                lane = trigger.lane(EventEnvelope.fromJson(input == null ? null
+                        : input.get(EVENT)));
+            } catch (IllegalArgumentException e) {
+                // Its envelope does not read: it fails in its run, without holding a lane
+            }
+        }
+        submit(id, trigger, lane);
         return true;
     }
 
@@ -536,7 +613,63 @@ final class TriggeredExecutions {
         return future != null && !future.isDone();
     }
 
-    private void submit(ExecutionId id, FlowTrigger trigger) {
+    /**
+     * Runs a new execution, unless, on a shared store, its lane has another unfinished execution
+     * that this process does not run: another replica runs the lane, or it is waiting to be
+     * taken over. The execution then stays unowned, and the replica that takes the lane over runs
+     * it in order ({@link #freeLanes}). Each replica records its execution before it looks, so
+     * of two replicas starting the same lane at once, at least one sees the other's and waits.
+     */
+    private void submitInLane(ExecutionId id, FlowTrigger trigger, String lane) {
+        if (lane == null || !runner.isShared()) {
+            submit(id, trigger, lane);
+            return;
+        }
+        // With yieldLane: a lane given up is never queued to again in between
+        synchronized (laneGuard(lane)) {
+            if (!othersElsewhere(id, digest(lane))) {
+                submit(id, trigger, lane);
+            }
+        }
+    }
+
+    /**
+     * Whether the lane has an unfinished execution other than {@code id}, older or newer, that
+     * this process does not run or queue. Past {@value #LANE_SCAN} of them, all its own, it
+     * counts as having one, so the execution waits for the takeover rather than risk running
+     * out of order.
+     */
+    private boolean othersElsewhere(ExecutionId id, String laneLabel) {
+        List<ExecutionRecord> lane = runner.listLabelled(ExecutionStatus.RUNNING, LANE,
+                laneLabel, null, LANE_SCAN + 1);
+        return lane.size() > LANE_SCAN || lane.stream()
+                .anyMatch(record -> !record.executionId().equals(id)
+                        && !running.containsKey(record.executionId()));
+    }
+
+    /**
+     * Gives a lane up to the replica that runs or took over its execution {@code id}: that one,
+     * and the executions queued here behind it, are no longer this process's, so they stay
+     * unowned for that replica's takeover rather than run beside it.
+     */
+    private void yieldLane(ExecutionId id, String lane) {
+        synchronized (laneGuard(lane)) {
+            running.remove(id);
+            for (Runnable task : lanes.drop(lane)) {
+                if (task instanceof FutureTask<?> future) {
+                    future.cancel(false);
+                    running.values().removeIf(each -> each == future);
+                }
+            }
+        }
+    }
+
+    /** The lock of a lane: only a start and a yield of the same lane exclude each other. */
+    private Object laneGuard(String lane) {
+        return laneGuards[Math.floorMod(lane.hashCode(), LANE_GUARDS)];
+    }
+
+    private void submit(ExecutionId id, FlowTrigger trigger, String lane) {
         FutureTask<Void> task = new FutureTask<>(() -> {
             try {
                 RetryPolicy policy = runner.input(id).map(JsonNode.class::cast)
@@ -545,7 +678,10 @@ final class TriggeredExecutions {
                 runner.run(ExecutionRequest.of(id, null), interpreter(policy.maxAttempts()),
                         request -> execute(id, trigger, policy, attemptOf(request.path())));
             } catch (ExecutionBusyException | DurableScope.Superseded e) {
-                // Another replica runs it, or took it over
+                // Another replica runs it, or took it over: the rest of its lane goes there too
+                if (lane != null) {
+                    yieldLane(id, lane);
+                }
             } finally {
                 running.remove(id);
             }
@@ -553,7 +689,7 @@ final class TriggeredExecutions {
         });
         running.put(id, task);
         try {
-            workers.execute(task);
+            dispatch(lane, task);
         } catch (RuntimeException e) {
             running.remove(id, task);
             throw e;

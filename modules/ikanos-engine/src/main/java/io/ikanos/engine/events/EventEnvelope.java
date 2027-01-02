@@ -40,11 +40,17 @@ import tools.jackson.databind.node.ObjectNode;
  * @param enrichment the outputs of the enrichment steps of a direct route, by step name, which
  *        the {@code mappings} of its subscribers read beside the envelope ({@code $.get-ship});
  *        empty for any other event
+ * @param key the ordering key of an event of a consumed source that declares one ({@code key}),
+ *        on which a trigger with {@code on.ordered: key} runs one execution at a time, or
+ *        {@code null}
  */
 public record EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
-        Map<String, String> trace, ObjectNode enrichment) {
+        Map<String, String> trace, ObjectNode enrichment, String key) {
 
     static final String TRACE = "trace";
+
+    /** The field of {@link #toJson} that holds the ordering key, when there is one. */
+    public static final String KEY = "key";
 
     public EventEnvelope {
         Objects.requireNonNull(eventId, "eventId");
@@ -55,10 +61,16 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         enrichment = enrichment == null ? JsonNodeFactory.instance.objectNode() : enrichment;
     }
 
-    /** An event without enrichment. */
+    /** An event without ordering key. */
+    public EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
+            Map<String, String> trace, ObjectNode enrichment) {
+        this(eventId, name, timestamp, data, trace, enrichment, null);
+    }
+
+    /** An event without enrichment or ordering key. */
     public EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
             Map<String, String> trace) {
-        this(eventId, name, timestamp, data, trace, null);
+        this(eventId, name, timestamp, data, trace, null, null);
     }
 
     /** The envelope of an event read from the log. */
@@ -89,13 +101,19 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         return roots;
     }
 
-    /** The envelope as JSON, which a trigger's {@code with} reads as {@code $}. */
+    /**
+     * The envelope as JSON, which a trigger's {@code with} reads as {@code $}, with the ordering
+     * key as {@value #KEY} when there is one.
+     */
     public ObjectNode toJson() {
         ObjectNode node = JsonNodeFactory.instance.objectNode();
         node.put(EventExpressions.EVENT_ID, eventId);
         node.put(EventExpressions.NAME, name);
         node.put(EventExpressions.TIMESTAMP, timestamp.toString());
         node.set(EventExpressions.DATA, data);
+        if (key != null) {
+            node.put(KEY, key);
+        }
         if (!trace.isEmpty()) {
             ObjectNode context = node.putObject(TRACE);
             trace.forEach(context::put);
@@ -137,8 +155,10 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         Map<String, String> trace = new LinkedHashMap<>();
         node.path(TRACE).properties().forEach(entry -> trace.put(entry.getKey(),
                 entry.getValue().asString()));
+        JsonNode key = node.get(KEY);
         return new EventEnvelope(node.get(EventExpressions.EVENT_ID).asString(),
                 node.get(EventExpressions.NAME).asString(), timestamp,
-                node.get(EventExpressions.DATA), trace);
+                node.get(EventExpressions.DATA), trace, null,
+                key != null && key.isString() ? key.asString() : null);
     }
 }

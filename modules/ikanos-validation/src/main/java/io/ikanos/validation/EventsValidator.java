@@ -14,6 +14,7 @@
 package io.ikanos.validation;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +29,8 @@ import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.aggregates.ImportedAggregateSpec;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.http.ImportedConsumesHttpSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.events.EventContractSpec;
@@ -297,9 +300,9 @@ public final class EventsValidator {
 
     /**
      * The places of a capability that declare what the engine does not run yet: {@code await}
-     * steps and ordered starts ({@code on.ordered}). The engine runs the rest: aggregate
-     * contracts and {@code emit} steps, webhook, poll and upstream MCP sources, flow triggers,
-     * and exposed MCP {@code events}.
+     * steps (phase 3). The engine runs the rest: aggregate contracts and {@code emit} steps,
+     * webhook, poll, upstream MCP and stream sources, flow triggers, ordered ones included, and
+     * exposed MCP {@code events}.
      *
      * @return each place, such as {@code "step 'wait' (await) of flow 'voyages.clear'"}; empty
      *         when none
@@ -316,9 +319,6 @@ public final class EventsValidator {
                 }
                 for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
                     String where = "flow '" + aggregate.getNamespace() + "." + flow.getName() + "'";
-                    if (flow.getOn() != null && flow.getOn().getOrdered() != null) {
-                        places.add("the ordered start (on.ordered) of " + where);
-                    }
                     for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
                         if (step instanceof OperationStepAwaitSpec) {
                             places.add("step '" + step.getName() + "' (" + step.getType()
@@ -334,6 +334,8 @@ public final class EventsValidator {
     /**
      * The variables of the webhook endpoint ({@code publicUrl}) and secrets that no binding gives:
      * they render from the bindings alone, once, when the capability loads, never from an event.
+     * Also those of a stream's {@code subscribe} that neither {@code cursor}, its {@code with}
+     * nor a binding gives.
      *
      * @param bindings the capability bindings, each key by name and under its namespace
      * @return one error per field that uses such a variable; empty when every one is bound
@@ -346,6 +348,26 @@ public final class EventsValidator {
             return errors;
         }
         for (ClientSpec client : spec.getCapability().getConsumes()) {
+            for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
+                EventDeliverySpec delivery = source.getValue().getDelivery();
+                if (delivery != null && delivery.getSubscribe() != null) {
+                    // Rendered with the checkpoint, the with inputs and the bindings
+                    Map<String, Object> scope = new HashMap<>(
+                            bindings != null ? bindings : Map.of());
+                    scope.put("cursor", "");
+                    if (delivery.getWith() != null) {
+                        delivery.getWith().keySet().forEach(key -> scope.putIfAbsent(key, ""));
+                    }
+                    List<String> missing = Templates.unresolvedVariables(
+                            delivery.getSubscribe(), scope);
+                    if (!missing.isEmpty()) {
+                        errors.add("The subscribe of event source '" + client.getNamespace()
+                                + "." + source.getKey() + "' uses " + String.join(", ", missing)
+                                + ", which neither cursor, its with, nor a key of"
+                                + " capability.binds gives.");
+                    }
+                }
+            }
             WebhooksSpec webhooks = client.getWebhooks();
             if (webhooks == null) {
                 continue;
@@ -458,26 +480,20 @@ public final class EventsValidator {
                 }
                 case EventDeliverySpec.POLL -> operation(findings, "The poll call of " + where,
                         delivery.getCall(), client);
+                case EventDeliverySpec.STREAM -> checkStream(client, delivery, where, findings);
                 default -> {
                     // The schema refuses any other type
                 }
             }
             String eventId = source.getEventId();
             if (eventId != null && !EventSourceSpec.isJsonPath(eventId)) {
-                // The names are the top-level fields of the delivery document
-                Scope scope = new Scope();
-                switch (delivery.getType()) {
-                    case EventDeliverySpec.WEBHOOK -> scope
-                            .root(EventExpressions.HEADERS, EventExpressions.STRING_MAP)
-                            .root(EventExpressions.BODY, SimpleType.DYN);
-                    case EventDeliverySpec.POLL -> scope.root(EventExpressions.ITEM,
-                            SimpleType.DYN);
-                    default -> scope.root(EventExpressions.EVENT_ID, SimpleType.STRING)
-                            .root(EventExpressions.NAME, SimpleType.STRING)
-                            .root(EventExpressions.TIMESTAMP, SimpleType.STRING)
-                            .root(EventExpressions.DATA, SimpleType.DYN);
-                }
-                expression(findings, "The eventId of " + where, eventId, Result.KEY, scope);
+                expression(findings, "The eventId of " + where, eventId, Result.KEY,
+                        deliveryRoots(delivery.getType()));
+            }
+            String key = source.getKey();
+            if (key != null && !EventSourceSpec.isJsonPath(key)) {
+                expression(findings, "The key of " + where, key, Result.KEY,
+                        deliveryRoots(delivery.getType()));
             }
         }
         WebhooksSpec webhooks = client.getWebhooks();
@@ -509,6 +525,63 @@ public final class EventsValidator {
             operation(findings, "The unregister call of " + where,
                     webhooks.getUnregister().getCall(), client);
         }
+    }
+
+    /**
+     * The names a CEL {@code eventId} or {@code key} reads: the top-level fields of the delivery
+     * document of its delivery type.
+     */
+    static Scope deliveryRoots(String type) {
+        Scope scope = new Scope();
+        switch (type) {
+            case EventDeliverySpec.WEBHOOK -> scope
+                    .root(EventExpressions.HEADERS, EventExpressions.STRING_MAP)
+                    .root(EventExpressions.BODY, SimpleType.DYN);
+            case EventDeliverySpec.POLL -> scope.root(EventExpressions.ITEM, SimpleType.DYN);
+            case EventDeliverySpec.STREAM -> streamRoots(scope);
+            default -> scope.root(EventExpressions.EVENT_ID, SimpleType.STRING)
+                    .root(EventExpressions.NAME, SimpleType.STRING)
+                    .root(EventExpressions.TIMESTAMP, SimpleType.STRING)
+                    .root(EventExpressions.DATA, SimpleType.DYN);
+        }
+        return scope;
+    }
+
+    /** The fields of a stream message: the SSE event ID and type, and the message. */
+    private static Scope streamRoots(Scope scope) {
+        return scope.root(EventExpressions.ID, SimpleType.STRING)
+                .root(EventExpressions.STREAM_EVENT, SimpleType.STRING)
+                .root(EventExpressions.DATA, SimpleType.DYN);
+    }
+
+    /**
+     * A {@code stream} delivery opens an operation of an HTTP adapter (an {@code oas} adapter is
+     * one once expanded), and only a WebSocket sends {@code subscribe}.
+     */
+    private static void checkStream(ClientSpec client, EventDeliverySpec delivery, String where,
+            Findings findings) {
+        if (!(client instanceof HttpClientSpec http)) {
+            findings.errors().add("The " + where + " is delivered by stream, but consumed adapter"
+                    + " '" + client.getNamespace() + "' is a " + client.getType() + " adapter:"
+                    + " this engine reads streams of http and oas adapters only.");
+        } else if (EventDeliverySpec.WEBSOCKET.equals(delivery.getProtocol())
+                && (http.getTunnel() != null || http.getAuthentication()
+                        instanceof ConsumedMtlsAuthenticationSpec)) {
+            // The WebSocket client has its own connection: neither the tunnel nor the client
+            // certificate of the adapter's HTTP client applies to it
+            findings.errors().add("The " + where + " is a websocket stream, but consumed adapter"
+                    + " '" + client.getNamespace() + "' declares a " + (http.getTunnel() != null
+                            ? "tunnel" : "client certificate (mtls)") + ", which this engine"
+                    + " does not apply to WebSocket connections.");
+        }
+        operation(findings, "The stream call of " + where, delivery.getCall(), client);
+        if (delivery.getSubscribe() != null
+                && !EventDeliverySpec.WEBSOCKET.equals(delivery.getProtocol())) {
+            findings.errors().add("The " + where + " declares subscribe, which only a websocket"
+                    + " stream sends.");
+        }
+        expression(findings, "The match of " + where, delivery.getMatch(), Result.BOOLEAN,
+                streamRoots(new Scope()));
     }
 
     /** The roots of the verification fields: the headers, and the body as received. */
@@ -566,6 +639,7 @@ public final class EventsValidator {
             key.envelopeRoots(key.data(index.payload(events)));
             expression(findings, "The on.key of " + where, on.getKey(), Result.KEY, key);
             triggerInputs(findings, where, flow, on);
+            ordered(findings, where, on, index);
         }
         List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
         if (on != null) {
@@ -618,6 +692,38 @@ public final class EventsValidator {
         if (awaits) {
             reserved(findings, where, AWAIT_ROOTS, inputNames(flow), steps,
                     "its await steps read the arriving event under that name");
+        }
+    }
+
+    /**
+     * {@code on.ordered} needs events that carry what it orders on: an ordering key ({@code key}:
+     * a source that declares {@code key}), or a partition ({@code partition}: a Kafka source,
+     * which this engine does not read yet). An aggregate contract carries neither.
+     */
+    static void ordered(Findings findings, String where, FlowTriggerSpec on, Index index) {
+        String ordered = on.getOrdered();
+        if (ordered == null) {
+            return;
+        }
+        for (String event : on.getEventNames()) {
+            Source source = index.sources().get(event);
+            if (source == null) {
+                if (index.contracts().containsKey(event)) {
+                    findings.errors().add("The trigger (on) of " + where + " is ordered by "
+                            + ordered + ", but event '" + event + "' is an aggregate contract,"
+                            + " which carries no " + ordered + ": order the flow on consumed"
+                            + " sources only.");
+                }
+                continue;
+            }
+            if (FlowTriggerSpec.ORDERED_PARTITION.equals(ordered)) {
+                findings.errors().add("The trigger (on) of " + where + " is ordered by partition,"
+                        + " but event source '" + event + "' has no partitions: order it by key.");
+            } else if (source.spec().getKey() == null) {
+                findings.errors().add("The trigger (on) of " + where + " is ordered by key, but"
+                        + " event source '" + event + "' declares no key: declare the source's"
+                        + " key, such as the ship or the order each event is about.");
+            }
         }
     }
 
