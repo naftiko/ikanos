@@ -719,6 +719,16 @@ final class TriggeredExecutions {
     }
 
     /**
+     * Fails again the runs of another version that could not be at the start, on a store of one
+     * process. Does nothing on a shared store, which each {@link #resume} sweeps.
+     */
+    void retryOtherVersions() {
+        if (runner != null && !runner.isShared() && !draining.get()) {
+            otherVersions.retry();
+        }
+    }
+
+    /**
      * Of the unowned executions of this version on a shared store, oldest first, those this
      * replica may run: an unordered one, or one of a lane that no replica runs, which is when
      * every unfinished execution of the lane is unowned (of a longer lane, the oldest

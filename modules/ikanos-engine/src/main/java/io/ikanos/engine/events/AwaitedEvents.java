@@ -137,6 +137,11 @@ public final class AwaitedEvents {
         return sides.isEmpty();
     }
 
+    /** Whether a wait is open in the store, of whichever version. */
+    boolean anyOpen() {
+        return !index.listLabelled(ExecutionStatus.RUNNING, LABEL, null, null, 1).isEmpty();
+    }
+
     /** Sets the timers the waits time out through: before the first wait. */
     void useTimers(DurableTimers timers) {
         this.timers = timers;
@@ -328,8 +333,7 @@ public final class AwaitedEvents {
     }
 
     /**
-     * Ends the open waits of a run that ended without them, and their timers, which a capability
-     * without {@code await} steps would never fire.
+     * Ends the open waits of a run that ended without them, and their timers.
      *
      * @param root the execution the flow ran in
      * @return how many were ended
@@ -346,7 +350,7 @@ public final class AwaitedEvents {
             ended++;
             JsonNode wait = wait(id);
             if (wait != null) {
-                // Kept when it was set for another time or is firing: it then finds the wait ended
+                // Kept when it was set for another time or claimed: it then finds the wait ended
                 queue.dequeue(DurableTimers.entry(TIMER_KIND, id.value()),
                         Instant.ofEpochMilli(wait.path(DEADLINE).asLong()));
             }

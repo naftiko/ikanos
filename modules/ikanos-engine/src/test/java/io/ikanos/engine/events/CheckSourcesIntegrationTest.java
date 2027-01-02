@@ -517,8 +517,10 @@ class CheckSourcesIntegrationTest {
         start("      durability:\n        mode: memory\n");
         consumer = fleet(mcpPort);
         consumer.start();
-        // The fleet reads from now: let it subscribe before the first departure
-        Thread.sleep(2_000);
+        // The fleet reads from now: its first checkpoint is that of the subscription, and a
+        // departure before it is never seen
+        await(() -> consumer.getEvents().checkpoints().read("shipyard.departures").isPresent(),
+                "the fleet subscribed");
 
         change("c1", "IMO1");
         await(() -> departed().contains("IMO1"), "IMO1 departed");

@@ -23,8 +23,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.AfterEach;
@@ -33,6 +35,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.ikanos.Capability;
+import io.ikanos.durable.store.ExecutionRecord;
+import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.jdbc.H2StoreProvider;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -76,6 +82,10 @@ class RedeployIntegrationTest {
     }
 
     private void start(boolean awaits) throws Exception {
+        start(awaits ? AWAIT : "");
+    }
+
+    private void start(String await) throws Exception {
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -118,7 +128,7 @@ class RedeployIntegrationTest {
                         store:
                           path: "%s"
                         sealingKey: "%s"
-                """.formatted(VersionHelper.getSchemaVersion(), awaits ? AWAIT : "", controlPort,
+                """.formatted(VersionHelper.getSchemaVersion(), await, controlPort,
                 folder.resolve("store").toString().replace('\\', '/'), SEALING_KEY);
         capability = new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
         capability.start();
@@ -185,5 +195,28 @@ class RedeployIntegrationTest {
         control("POST", letter, 202);
         await(() -> closed() == 2, "the replay runs");
         control("GET", letter, 404);
+    }
+
+    /** As when the process stopped between failing a run and ending its wait. */
+    @Test
+    void waitOfARunThatEndedShouldEndAtItsTimeoutWhenNoFlowAwaitsAnyMore() throws Exception {
+        start(AWAIT.replace("86400000", "1"));
+        // Left for the next version to fire
+        capability.getEvents().timers().stop();
+        control("POST", "/events/schedules/" + FLOW + "/run", 202);
+        await(() -> openWaits() == 1, "the run parks");
+        capability.stop();
+        capability = null;
+        try (Stores stores = H2StoreProvider.openStores(folder.resolve("store"),
+                Clock.systemUTC())) {
+            List<ExecutionRecord> parked = stores.index().listLabelled(ExecutionStatus.SUSPENDED,
+                    TriggeredExecutions.TRIGGER, null, null, 10);
+            assertEquals(1, parked.size());
+            stores.index().updateStatus(parked.get(0).executionId(), ExecutionStatus.FAILED);
+        }
+
+        start(false);
+
+        await(() -> openWaits() == 0, "the housekeeping fires its timer");
     }
 }

@@ -298,10 +298,9 @@ public abstract class StoreConformanceTest {
         assertEquals(List.of(b), ids(stores.index().listUnleased(all.labelled("y"), NOW, 1)));
         assertEquals(List.of(d), ids(stores.index().listUnleased(
                 all.labelled("x").ofOtherSpecs("v1"), NOW, 1)));
-        assertEquals(List.of(), ids(stores.index().listUnleased(
-                all.ofOtherSpecs("v1").havingUpdates(), NOW, 10).stream()
-                        .filter(record -> !stores.inbox().pending(record.executionId()).isEmpty())
-                        .toList()));
+        // A store whose index does not see its inbox lists them all, for the caller to check
+        assertEquals(List.of(c), havingUpdates(all.ofSpec("v1")));
+        assertEquals(List.of(), havingUpdates(all.ofOtherSpecs("v1")));
     }
 
     @Test
@@ -320,6 +319,12 @@ public abstract class StoreConformanceTest {
         assertEquals(List.of(c), ids(page));
         assertEquals(List.of(a, b, c), ids(stores.index().listLabelled(ExecutionStatus.RUNNING,
                 "kind", null, null, 10)), "The order of every list");
+    }
+
+    private List<ExecutionId> havingUpdates(UnleasedQuery query) {
+        return ids(stores.index().listUnleased(query.havingUpdates(), NOW, 10).stream()
+                .filter(record -> !stores.inbox().pending(record.executionId()).isEmpty())
+                .toList());
     }
 
     private ExecutionId pinned(String id, String specDigest, Instant createdAt, String kind) {

@@ -14,6 +14,7 @@
 package io.ikanos.engine.events;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -79,6 +80,24 @@ class AwaitedEventsTest {
                 "the timer of the ended wait is gone");
         assertEquals(ExecutionStatus.COMPLETED,
                 runner.status(AwaitedEvents.waitId(steps(ended), arrival())).orElseThrow());
+    }
+
+    /** Claimed by a replica that then ends the run: its due time is not the deadline any more. */
+    @Test
+    void aTimerClaimedBeforeItsRunEndedShouldFireOnceMoreForNothing() {
+        ExecutionId ended = waiting("ended");
+        clock.pass(Duration.ofHours(1));
+        assertTrue(stores.queue().claim("b", DurableTimers.LEASE).isPresent());
+        assertEquals(1, waits.end(ended));
+        assertFalse(waits.anyOpen());
+
+        clock.pass(DurableTimers.LEASE);
+        DurableTimers timers = new DurableTimers(stores.queue(), "a",
+                Map.of(AwaitedEvents.TIMER_KIND, waits::fire));
+        assertEquals(1, timers.fireDue());
+        clock.pass(Duration.ofHours(1));
+        assertEquals(0, timers.fireDue());
+        assertFalse(runner.hasPendingUpdates(ended), "no timeout for a run that ended");
     }
 
     private ExecutionId waiting(String run) {

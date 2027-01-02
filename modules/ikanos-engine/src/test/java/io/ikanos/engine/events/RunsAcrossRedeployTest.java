@@ -474,6 +474,50 @@ class RunsAcrossRedeployTest {
     }
 
     @Test
+    void aRunSomethingJustArrivedForShouldBeLeftToBeWoken() throws Exception {
+        Stores stores = shared();
+        Replica old = new Replica(stores, "v1", flow(true));
+        ExecutionId woken = parked(old, "e1");
+        ExecutionId left = parked(old, "e2");
+        Replica next = new Replica(stores, "v2", flow(false));
+        next.executions.resume();
+        clock.pass(OtherVersionRuns.GRACE);
+        arrive(next, woken);
+        arrive(next, left);
+        next.executions.resume();
+        assertEquals(ExecutionStatus.SUSPENDED, next.status(woken));
+        assertEquals(ExecutionStatus.SUSPENDED, next.status(left));
+
+        assertTrue(old.executions.wake(woken));
+        await(() -> old.status(woken) == ExecutionStatus.COMPLETED, "its version reads it");
+        clock.pass(next.runner.leaseFor().multipliedBy(OtherVersionRuns.WAKE_SWEEPS));
+        next.executions.resume();
+        assertEquals(ExecutionStatus.FAILED, next.status(left));
+        assertEquals(1, next.letters.list(10).size());
+    }
+
+    @Test
+    void aRunThatCouldNotBeFailedAtTheStartShouldBeTriedAgain() throws Exception {
+        Stores stores = open(Mode.LOCAL);
+        ExecutionId id = stranded(new Replica(stores, "v1", flow(false)), "e1");
+        Replica next = new Replica(stores, "v2", flow(false));
+        DeadLetters broken = Mockito.spy(next.letters);
+        Mockito.doThrow(new IllegalStateException("the store is down")).doCallRealMethod()
+                .when(broken).ofRun(Mockito.any(), Mockito.any(), Mockito.any());
+        TriggeredExecutions executions = new TriggeredExecutions(next.runner, clock,
+                Map.of(REF, next.trigger), Map.of(), broken, new Idle());
+        executions.resume();
+        assertEquals(ExecutionStatus.RUNNING, next.status(id));
+
+        executions.retryOtherVersions();
+        assertEquals(ExecutionStatus.FAILED, next.status(id));
+        assertEquals(1, next.letters.list(10).size());
+        executions.retryOtherVersions();
+        Mockito.verify(broken, Mockito.times(2)).ofRun(Mockito.any(), Mockito.any(),
+                Mockito.any());
+    }
+
+    @Test
     void theRunsLeftInALaneShouldAllFailAfterTheSameHour() throws Exception {
         Stores stores = shared();
         Replica old = new Replica(stores, "v1", ordered());

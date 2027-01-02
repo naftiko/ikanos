@@ -16,6 +16,8 @@ package io.ikanos.engine.events;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -48,7 +50,8 @@ import tools.jackson.databind.JsonNode;
  * an event that arrives for it waits in the store, until this replica has seen it for
  * {@link #GRACE} without any replica running it. That time is counted in memory, from when the
  * run was first seen: the time a run parked at may be days ago. It starts again when the run
- * changed meanwhile, or this process did.</p>
+ * changed meanwhile, or this process did. A parked run that something arrived for by the end of
+ * it is left for {@link #WAKE_SWEEPS} sweeps more, for a replica of its version to wake it.</p>
  *
  * <p>The runs of an ordered lane go one at a time, so only the oldest of a lane is waited for:
  * the ones behind it do not run whatever their replicas do. Once the runs of other versions have
@@ -59,6 +62,9 @@ final class OtherVersionRuns {
 
     /** How long a run of another version is left to the replicas of its version. */
     static final Duration GRACE = StatefulTriggers.UNKNOWN_GRACE;
+
+    /** How many lease periods, one per sweep, a run is left to be woken by what arrived for it. */
+    static final int WAKE_SWEEPS = 2;
 
     /** The most runs of each status a sweep of a shared store looks at; the next one goes on. */
     static final int PAGE = 500;
@@ -81,6 +87,8 @@ final class OtherVersionRuns {
     private static final class Sight {
         final Instant since;
         final Optional<Instant> updatedAt;
+        /** When something was first found to have arrived for it, once its time was over. */
+        Instant arrived;
         long turn;
 
         Sight(Instant since, Optional<Instant> updatedAt) {
@@ -121,7 +129,7 @@ final class OtherVersionRuns {
     };
     private volatile Consumer<ExecutionId> onEnded = run -> {
     };
-    private boolean failing;
+    private volatile boolean failing;
 
     /** @param stopping whether the process is stopping, which leaves the runs to the next one */
     OtherVersionRuns(JournaledRunner runner, Clock clock, DeadLetters deadLetters,
@@ -162,13 +170,13 @@ final class OtherVersionRuns {
                 List<ExecutionRecord> page = runner.listUnowned(UnleasedQuery
                         .of(watch.status, TriggeredExecutions.TRIGGER)
                         .ofOtherSpecs(runner.specDigest()).following(watch.after), PAGE);
-                Map<String, Optional<ExecutionId>> heads = new HashMap<>();
+                Map<String, Deque<ExecutionId>> lanesDue = new HashMap<>();
                 for (ExecutionRecord run : page) {
                     if (stopping.getAsBoolean()) {
                         return failed;
                     }
                     try {
-                        if (runner.isShared() ? failWhenDue(watch, run, heads)
+                        if (runner.isShared() ? failWhenDue(watch, run, lanesDue)
                                 : fail(run)) {
                             failed++;
                         }
@@ -190,6 +198,16 @@ final class OtherVersionRuns {
         return failed;
     }
 
+    /**
+     * Sweeps again when a run could not be failed last time. On a store of one process only the
+     * start sweeps, so such a run would hold its flow until the next one.
+     */
+    void retry() {
+        if (failing) {
+            sweep();
+        }
+    }
+
     private void report(int failed, RuntimeException error) {
         if (failed > 0) {
             LOGGER.log(Level.WARNING, () -> failed + " unfinished run(s) of another version of"
@@ -198,7 +216,7 @@ final class OtherVersionRuns {
         }
         if (error != null && !failing) {
             LOGGER.log(Level.WARNING, "A run of another version of the capability could not be"
-                    + " failed; the next sweep tries again", error);
+                    + " failed; it is tried again within a minute", error);
         }
         failing = error != null;
     }
@@ -217,10 +235,10 @@ final class OtherVersionRuns {
     /**
      * Fails a run of a shared store once it was left alone long enough.
      *
-     * @param heads for each lane looked at in this page, the run it may fail now, if any
+     * @param lanesDue for each lane looked at in this page, the runs it may fail now, in order
      */
     private boolean failWhenDue(Watch watch, ExecutionRecord run,
-            Map<String, Optional<ExecutionId>> heads) {
+            Map<String, Deque<ExecutionId>> lanesDue) {
         ExecutionId id = run.executionId();
         Instant now = clock.instant();
         Sight sight = watch.seen.get(id);
@@ -241,21 +259,48 @@ final class OtherVersionRuns {
         String lane = watch.status == ExecutionStatus.RUNNING
                 ? run.labels().get(TriggeredExecutions.LANE) : null;
         // Looked at whatever the run's own time: the lane's is counted from it
-        boolean next = lane == null || heads.computeIfAbsent(lane,
-                l -> dueHead(l, now, watch.turn)).filter(id::equals).isPresent();
-        if (!next || !isOver(sight.since, now)) {
+        boolean next = lane == null || id.equals(lanesDue.computeIfAbsent(lane,
+                l -> due(l, now, watch.turn)).peek());
+        if (!next || !isOver(sight.since, now) || isWaking(run, sight, now)) {
             return false;
         }
+        boolean arrivedBefore = sight.arrived != null;
         boolean failed = fail(run, sight);
-        // Failed, or run by a replica since: then its time starts again
-        watch.seen.remove(id);
+        if (failed || arrivedBefore || sight.arrived == null) {
+            // Failed, or run by a replica since: then its time starts again
+            watch.seen.remove(id);
+        }
         if (lane != null) {
-            heads.remove(lane);
-            if (failed) {
-                lanes.get(lane).head = null;
+            Deque<ExecutionId> due = lanesDue.get(lane);
+            if (!failed) {
+                // Those behind it wait for it
+                due.clear();
+                return false;
+            }
+            lanes.get(lane).head = null;
+            due.poll();
+            if (due.isEmpty()) {
+                // Read again for the next one, if the lane is longer than what was read
+                lanesDue.remove(lane);
             }
         }
         return failed;
+    }
+
+    /**
+     * Whether a parked run has what it waits for, and a replica of its version may still wake
+     * it: such a replica looks once per lease period. Delivering leaves {@code updatedAt} as it
+     * was, so this is told from the inbox.
+     */
+    private boolean isWaking(ExecutionRecord run, Sight sight, Instant now) {
+        if (run.status() != ExecutionStatus.SUSPENDED) {
+            return false;
+        }
+        if (sight.arrived == null && runner.hasPendingUpdates(run.executionId())) {
+            sight.arrived = now;
+        }
+        return sight.arrived != null && sight.arrived
+                .plus(runner.leaseFor().multipliedBy(WAKE_SWEEPS)).isAfter(now);
     }
 
     private static boolean isOver(Instant since, Instant now) {
@@ -263,12 +308,12 @@ final class OtherVersionRuns {
     }
 
     /**
-     * The oldest run of a lane, when it is another version's and runs of other versions have held
-     * the lane long enough with none running. A lane that moves on without this version is one
+     * The oldest runs of a lane up to the first one of this version, when runs of other versions
+     * have held the lane long enough with none running, else none. A lane that moves on without this version is one
      * that a replica of the other still runs, so its time starts again; one that waits for a run
      * of this version waits for no other, and its time is not counted.
      */
-    private Optional<ExecutionId> dueHead(String label, Instant now, long turn) {
+    private Deque<ExecutionId> due(String label, Instant now, long turn) {
         List<ExecutionRecord> runs = runner.listLabelled(ExecutionStatus.RUNNING,
                 TriggeredExecutions.LANE, label, null, TriggeredExecutions.LANE_SCAN + 1);
         Set<ExecutionId> unowned = new HashSet<>();
@@ -277,8 +322,9 @@ final class OtherVersionRuns {
                 .forEach(run -> unowned.add(run.executionId()));
         Lane lane = lanes.computeIfAbsent(label, l -> new Lane());
         lane.turn = turn;
+        Deque<ExecutionId> due = new ArrayDeque<>();
         if (runs.isEmpty()) {
-            return Optional.empty();
+            return due;
         }
         List<ExecutionRecord> owned = runs.stream()
                 .filter(run -> !unowned.contains(run.executionId())).toList();
@@ -292,12 +338,16 @@ final class OtherVersionRuns {
             if (lane.since != null && !isOver(lane.since, now)) {
                 lane.since = null;
             }
-            return Optional.empty();
+            return due;
         }
         if (lane.since == null) {
             lane.since = now;
         }
-        return isOver(lane.since, now) ? Optional.of(head.executionId()) : Optional.empty();
+        if (isOver(lane.since, now)) {
+            runs.stream().takeWhile(this::isOther)
+                    .forEach(run -> due.add(run.executionId()));
+        }
+        return due;
     }
 
     /**
@@ -324,7 +374,8 @@ final class OtherVersionRuns {
         ExecutionId id = run.executionId();
         JsonNode input = (JsonNode) runner.input(id).orElseThrow();
         boolean failed = runner.failIf(id, run.status(), view -> {
-            if (sight != null && !runner.updatedAt(id).equals(sight.updatedAt)) {
+            if (sight != null && (!runner.updatedAt(id).equals(sight.updatedAt)
+                    || isWaking(run, sight, clock.instant()))) {
                 return false;
             }
             deadLetters.ofRun(run, input, CHANGED);

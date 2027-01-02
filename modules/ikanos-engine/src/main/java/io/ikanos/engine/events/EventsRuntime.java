@@ -193,6 +193,8 @@ public final class EventsRuntime {
     /** The events an {@code await} step waits for. */
     private final Set<String> awaited;
     private final DurableTimers timers;
+    /** Whether a trigger or a step of this spec sets timers, so they are claimed all the time. */
+    private final boolean timing;
     private final Map<String, List<FlowTrigger>> triggers;
     private final Set<String> contracts;
     private final Map<String, List<DirectRoute>> routes;
@@ -275,9 +277,11 @@ public final class EventsRuntime {
         if (this.stateful != null) {
             handlers.put(StatefulTriggers.TIMER_KIND, kept::fire);
         }
-        if (this.awaits != null) {
+        if (waits != null) {
+            // Those of the waits an earlier spec left too: unhandled, one is claimed for good
             handlers.put(AwaitedEvents.TIMER_KIND, waits::fire);
         }
+        this.timing = this.stateful != null || this.awaits != null;
         this.timers = handlers.isEmpty() ? null
                 : new DurableTimers(stores.queue(), runner.owner(), handlers);
         if (this.stateful != null) {
@@ -287,7 +291,7 @@ public final class EventsRuntime {
         emitter.onEmit(operations::emitted);
         deadLetters.onKept(operations::deadLetter);
         executions.onRun(operations::flow);
-        if (this.awaits != null) {
+        if (waits != null) {
             waits.useTimers(timers);
         }
     }
@@ -1026,6 +1030,11 @@ public final class EventsRuntime {
                 purge();
             }
             refreshBacklog();
+            executions.retryOtherVersions();
+            if (!timing && waitStore != null && waitStore.anyOpen()) {
+                // Left by a version that awaits, such as one whose run ended without it
+                timers.fireDue();
+            }
         } catch (RuntimeException e) {
             // A scheduled task that throws is never run again
             LOGGER.log(Level.WARNING, "Events housekeeping failed; trying again in "
@@ -1319,7 +1328,7 @@ public final class EventsRuntime {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
         }
         executions.takeOverPeriodically();
-        if (timers != null) {
+        if (timing) {
             timers.start();
         }
         for (CheckSource source : checkSources.values()) {
@@ -1632,7 +1641,12 @@ public final class EventsRuntime {
         return executions;
     }
 
-    /** The durable timers of the stateful triggers, or {@code null} without any, for tests. */
+    /** Where the check sources are up to, for tests. */
+    SourceCheckpoints checkpoints() {
+        return sourceCheckpoints.get();
+    }
+
+    /** The durable timers, or {@code null} without a store, for tests. */
     DurableTimers timers() {
         return timers;
     }
