@@ -218,6 +218,9 @@ public final class OasClientExpander {
             return null;
         }
         http.setTunnel(oas.getTunnel());
+        // Events and webhooks belong to the upstream, not to its contract: carried as declared
+        http.setEvents(oas.getEvents());
+        http.setWebhooks(oas.getWebhooks());
         Map<String, InputParameterSpec> adapterInputs = new LinkedHashMap<>();
         for (InputParameterSpec input : oas.getInputParameters()) {
             adapterInputs.put(input.getName(), input);

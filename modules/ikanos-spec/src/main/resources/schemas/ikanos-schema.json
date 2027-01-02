@@ -1372,6 +1372,17 @@
           "$ref": "#/$defs/Definitions",
           "description": "Shared input parameter sets, schemas and mapping sets, visible to the flows of this aggregate only. Expanded at load time into the inline equivalent. MCP tools and REST operations reach them through `ref`."
         },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/EventContract"
+          },
+          "minProperties": 1,
+          "description": "Event contracts of this aggregate, keyed by a past-tense name (`ship-departed`): the facts its flows publish with `emit` steps, as `namespace.name`. A contract only declares the event's shape; an exposed MCP event serves it with `ref:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+        },
         "flows": {
           "type": "object",
           "propertyNames": {
@@ -1407,6 +1418,9 @@
         },
         "semantics": {
           "$ref": "#/$defs/Semantics"
+        },
+        "on": {
+          "$ref": "#/$defs/FlowTrigger"
         },
         "upload": {
           "$ref": "#/$defs/FlowUpload"
@@ -1911,6 +1925,17 @@
           },
           "description": "Agent Skills served by this server through the MCP Skills Extension (SEP-2640), keyed by skill name. Each skill is exposed as skill://<name>/SKILL.md plus its supporting files.",
           "minProperties": 1
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/McpExposedEvent"
+          },
+          "minProperties": 1,
+          "description": "Event types this server serves through the MCP Events extension (SEP-3415, `io.modelcontextprotocol/events`), keyed by event name. Each one projects an aggregate contract (`ref`) or serves a consumed event source directly (`source`). Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -1980,7 +2005,7 @@
       ],
       "allOf": [
         {
-          "$comment": "Tools or skills. Kept inside allOf: a bare anyOf next to oneOf is misevaluated by networknt 1.x (Polychro).",
+          "$comment": "Tools, skills or events. Kept inside allOf: a bare anyOf next to oneOf is misevaluated by networknt 1.x (Polychro).",
           "anyOf": [
             {
               "required": [
@@ -1990,6 +2015,11 @@
             {
               "required": [
                 "skills"
+              ]
+            },
+            {
+              "required": [
+                "events"
               ]
             }
           ]
@@ -4015,6 +4045,21 @@
           },
           "description": "HTTP resources of the upstream API, keyed by resource name.",
           "minProperties": 1
+        },
+        "webhooks": {
+          "$ref": "#/$defs/ConsumedWebhooks",
+          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -4268,6 +4313,21 @@
           },
           "minProperties": 1,
           "description": "Callable upstream tools, keyed by the upstream tool name."
+        },
+        "webhooks": {
+          "$ref": "#/$defs/ConsumedWebhooks",
+          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -4387,6 +4447,17 @@
           },
           "minProperties": 1,
           "description": "Callable procedures, keyed by procedure name (kebab-case)."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -4797,7 +4868,9 @@
             "forEach",
             "choice",
             "sample",
-            "roots"
+            "roots",
+            "emit",
+            "await"
           ]
         }
       },
@@ -4978,6 +5051,754 @@
         },
         {
           "$ref": "#/$defs/OperationStepRoots"
+        },
+        {
+          "$ref": "#/$defs/OperationStepEmit"
+        },
+        {
+          "$ref": "#/$defs/OperationStepAwait"
+        }
+      ]
+    },
+    "EventFieldName": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "description": "The name of an event payload field or of a subscription argument: a CEL identifier (letters, digits and `_`, not starting with a digit), so guards and filters read it as `data.<name>` or `args.<name>`. A dash would read as minus in CEL. To keep an upstream field whose name has a dash, give it another name here and read it with `mapping` (`newStatus: { type: string, mapping: \"$.body.new-status\" }`)."
+    },
+    "EventPayloadParameterBase": {
+      "type": "object",
+      "description": "A field of an event payload (`data`): its type, and for an object or an array the shape of what it holds. CEL guards over the event are type-checked against these fields when the capability loads, so a misspelled field or a string compared with a number fails the load.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "object",
+            "array"
+          ],
+          "description": "The JSON type of the field."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the field holds."
+        },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether every event carries the field."
+        },
+        "properties": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/EventFieldName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/EventPayloadParameter"
+          },
+          "description": "The fields of an `object`."
+        },
+        "items": {
+          "$ref": "#/$defs/EventPayloadParameter",
+          "description": "The items of an `array`."
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "EventPayloadParameter": {
+      "description": "A field of an event payload (`data`), as `EventPayloadParameterBase` declares it.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/EventPayloadParameterBase"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "EventSourceParameter": {
+      "description": "A field of the payload (`data`) of a consumed event source: an `EventPayloadParameter` with the JSONPath that reads it from the delivery.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/EventPayloadParameterBase"
+        },
+        {
+          "properties": {
+            "mapping": {
+              "type": "string",
+              "description": "JSONPath over the delivery that gives the field, such as `$.body.imo_number` for a webhook (`$.headers` and `$.body`), `$.item.id` for a polled item, or `$.data.id` for an upstream MCP event."
+            }
+          },
+          "required": [
+            "mapping"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "ConsumedEventSource": {
+      "type": "object",
+      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "What the upstream fact is."
+        },
+        "delivery": {
+          "$ref": "#/$defs/ConsumedEventDelivery"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The event's unique ID, used to deduplicate deliveries. A value starting with `$` is a JSONPath over the delivery (`$.body.delivery_id`); anything else is a CEL expression that composes one from several fields (`body.repo + ':' + headers['x-delivery']`), whose names are `headers` (a map of strings) and `body` (the parsed JSON body) for a webhook delivery, and `body` (the polled item, or the upstream envelope) otherwise. Required for a `webhook` or `poll` delivery: there is no fallback to a hash of the payload. An `mcp` delivery defaults to the upstream `eventId`."
+        },
+        "timestamp": {
+          "type": "string",
+          "pattern": "^[$]",
+          "description": "JSONPath over the delivery to the time of the event as the upstream reports it; the receipt time when absent."
+        },
+        "outputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/EventFieldName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/EventSourceParameter"
+          },
+          "description": "The typed payload of the event (`data`), keyed by field name, each read from the delivery by its `mapping`."
+        }
+      },
+      "required": [
+        "delivery"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "delivery": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "webhook",
+                      "poll"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "required": [
+              "delivery"
+            ]
+          },
+          "then": {
+            "required": [
+              "eventId"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedEventDelivery": {
+      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor) or `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "webhook"
+            },
+            "match": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf`: a bare dotted name holds when the value is present and is neither null nor false, anything else is a CEL expression that gives true or false, with the standard library and macros only. Its names are `headers` (a map of strings, keys in lower case) and `body` (the parsed JSON body). It is type-checked when the capability loads. Required in practice when the adapter's `webhooks` feed several sources: a delivery is offered to each source whose `match` holds, and one that no source matches is answered 2xx and counted."
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "poll"
+            },
+            "call": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$",
+              "description": "The operation of this adapter that lists the changes, as `namespace.operation`."
+            },
+            "with": {
+              "$ref": "#/$defs/WithInjector"
+            },
+            "items": {
+              "type": "string",
+              "pattern": "^[$]",
+              "description": "JSONPath to the list of new items in the operation's answer; each item is one delivery."
+            },
+            "cursor": {
+              "type": "string",
+              "pattern": "^[$]",
+              "description": "JSONPath to the cursor in the operation's answer, passed to the next call and checkpointed."
+            },
+            "intervalMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "description": "How long to wait between two polls, in milliseconds (at least 1,000)."
+            }
+          },
+          "required": [
+            "type",
+            "call"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "mcp"
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The name of the upstream event type, as its `events/list` gives it."
+            },
+            "with": {
+              "$ref": "#/$defs/WithInjector",
+              "description": "The subscription arguments sent upstream."
+            }
+          },
+          "required": [
+            "type",
+            "event"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ConsumedWebhooks": {
+      "type": "object",
+      "description": "The inbound webhook endpoint of a consumed adapter: the port and path the upstream sends to, how each delivery is verified, and how the endpoint is registered upstream. A failed verification is answered 401 and never reaches a flow. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nwebhooks:\n  port: 8443\n  path: /registry\n  publicUrl: \"{{REGISTRY_HOOK_URL}}\"\n  verification:\n    preset: standard-webhooks\n    secrets: [\"{{REGISTRY_WEBHOOK_SECRET}}\"]\n```",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "The port to listen on. The port of an exposed adapter shares its listener; the `path` must then be unique on it."
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "The path deliveries are sent to, unique on its port."
+        },
+        "publicUrl": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The URL the upstream reaches the endpoint at, used to register it. Rendered from `binds` only (`{{REGISTRY_HOOK_URL}}`): every variable it uses must be a binding key."
+        },
+        "verification": {
+          "$ref": "#/$defs/WebhookVerification"
+        },
+        "register": {
+          "$ref": "#/$defs/WebhookRegistration"
+        },
+        "unregister": {
+          "$ref": "#/$defs/WebhookCall",
+          "description": "The operation that removes the endpoint upstream, run only when the capability is retired, never on shutdown."
+        }
+      },
+      "required": [
+        "port",
+        "path",
+        "verification"
+      ],
+      "additionalProperties": false
+    },
+    "WebhookVerification": {
+      "type": "object",
+      "description": "How a webhook delivery is verified: a signature over its content with one of `secrets`, and a signed timestamp within `toleranceMs`. `preset` names a known scheme (`standard-webhooks`, the default, `stripe`, `github`); `custom` declares the scheme with `header` and `signedContent` (both required), and optionally `algorithm` and `timestamp`; the other presets refuse these four fields, which they fix themselves. A scheme with no signed timestamp, such as GitHub's, rests on deduplication by `eventId` alone.",
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": [
+            "standard-webhooks",
+            "stripe",
+            "github",
+            "custom"
+          ],
+          "default": "standard-webhooks",
+          "description": "The signature scheme."
+        },
+        "header": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The header that carries the signature (`custom`)."
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "hmac-sha256",
+            "hmac-sha1",
+            "hmac-sha512"
+          ],
+          "description": "The signature algorithm (`custom`); HMAC-SHA256 when absent."
+        },
+        "signedContent": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CEL expression that gives the signed text (`custom`), such as `headers['x-registry-timestamp'] + '.' + body`. Its names are `headers` (a map of strings, keys in lower case) and `body` (the raw body, as a string). Type-checked when the capability loads."
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CEL expression that gives the signed time in seconds (`custom`), such as `int(headers['x-registry-timestamp'])`, with the names of `signedContent`."
+        },
+        "toleranceMs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 300000,
+          "description": "How far the signed time may be from now, in milliseconds (5 minutes by default)."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "description": "The secrets a signature may be made with; a delivery verifies if any matches, so an old and a new secret overlap during a rotation. Rendered from `binds` only (`{{REGISTRY_WEBHOOK_SECRET}}`): every variable must be a binding key."
+        }
+      },
+      "required": [
+        "secrets"
+      ],
+      "if": {
+        "properties": {
+          "preset": {
+            "const": "custom"
+          }
+        },
+        "required": [
+          "preset"
+        ]
+      },
+      "then": {
+        "required": [
+          "header",
+          "signedContent"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "header"
+              ]
+            },
+            {
+              "required": [
+                "algorithm"
+              ]
+            },
+            {
+              "required": [
+                "signedContent"
+              ]
+            },
+            {
+              "required": [
+                "timestamp"
+              ]
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "WebhookCall": {
+      "type": "object",
+      "description": "A call to an operation of a consumed adapter, made to manage the webhook endpoint.",
+      "properties": {
+        "call": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$",
+          "description": "The operation, as `namespace.operation`."
+        },
+        "with": {
+          "$ref": "#/$defs/WithInjector"
+        }
+      },
+      "required": [
+        "call"
+      ],
+      "additionalProperties": false
+    },
+    "WebhookRegistration": {
+      "type": "object",
+      "description": "Registers the endpoint upstream, once per capability: one replica, holding an engine lease, calls `exists` and then `call` unless `exists` matched.",
+      "properties": {
+        "call": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$",
+          "description": "The operation that registers the endpoint, as `namespace.operation`."
+        },
+        "with": {
+          "$ref": "#/$defs/WithInjector"
+        },
+        "exists": {
+          "type": "object",
+          "description": "Finds an existing registration: `call` lists them, and `match` holds when one is the endpoint.",
+          "properties": {
+            "call": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$",
+              "description": "The operation that lists the registrations."
+            },
+            "with": {
+              "$ref": "#/$defs/WithInjector"
+            },
+            "match": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf`: a bare dotted name holds when the value is present and is neither null nor false, anything else is a CEL expression that gives true or false, with the standard library and macros only. Its names are `result` (the answer of `call`) and `publicUrl`. It is type-checked when the capability loads. Example: `result.items.exists(w, w.url == publicUrl)`."
+            }
+          },
+          "required": [
+            "call",
+            "match"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "call"
+      ],
+      "additionalProperties": false
+    },
+    "EventContract": {
+      "type": "object",
+      "description": "An event contract of an aggregate: a fact its flows publish with `emit` steps. A contract declares the shape only; `emit` steps produce it. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-departed:\n    description: A ship left its berth\n    kind: translated\n    outputParameters:\n      imo: { type: string, required: true }\n```",
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "What the fact is."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "domain",
+            "translated",
+            "derived",
+            "projection"
+          ],
+          "default": "domain",
+          "description": "What produces it: `domain`, something the capability itself did; `translated`, an upstream fact restated in the domain's language; `derived`, a fact that holds when several events line up; `projection`, a periodic summary over many events."
+        },
+        "outputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/EventFieldName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/EventPayloadParameter"
+          },
+          "description": "The typed payload of the event (`data`), keyed by field name."
+        }
+      },
+      "required": [
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "FlowTrigger": {
+      "type": "object",
+      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
+      "properties": {
+        "event": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$",
+          "description": "The triggering event."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$"
+          },
+          "minItems": 2,
+          "uniqueItems": true,
+          "description": "The triggering events, when several start the flow."
+        },
+        "when": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A condition read like `onlyIf`: a bare dotted name holds when the value is present and is neither null nor false, anything else is a CEL expression that gives true or false, with the standard library and macros only. Its names are those of the envelope: `data`, `eventId`, `name` and `timestamp`. It is type-checked when the capability loads. It is evaluated before an execution exists: when it does not hold, none starts."
+        },
+        "with": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[$]"
+          },
+          "description": "Binds the flow's inputs to JSONPaths over the envelope, such as `imo: \"$.data.imo\"`."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId`."
+        },
+        "keyTtlMs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook sources, and 24 hours after the checkpoint passes the event for polled sources."
+        },
+        "ordered": {
+          "type": "string",
+          "enum": [
+            "key",
+            "partition"
+          ],
+          "description": "Runs one execution at a time per key or per partition of the source. Unordered by default."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "event"
+          ]
+        },
+        {
+          "required": [
+            "events"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "OperationStepEmit": {
+      "description": "Publishes an event of an aggregate contract. The event is appended to the event log in the same transaction as the step's journal transition, so it becomes visible exactly when the step commits. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\n- name: publish\n  type: emit\n  event: voyages.ship-departed\n  with:\n    imo: \"{{imo}}\"\n```",
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationStepBase"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "emit"
+            },
+            "event": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$",
+              "description": "The contract, as `namespace.contract`."
+            },
+            "with": {
+              "$ref": "#/$defs/WithInjector",
+              "description": "The payload, one value per field of the contract's `outputParameters`."
+            }
+          },
+          "required": [
+            "event"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "OperationStepAwait": {
+      "description": "Suspends the flow until a matching event arrives, or until `timeoutMs` passes. Its output is `{event, timedOut}`: on expiry `timedOut` is true and later steps branch with `onlyIf` (`wait_berth.timedOut`). Always journaled. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\n- name: wait-berth\n  type: await\n  event: port-authority.berth-assigned\n  match: \"event.data.imo == imo\"\n  timeoutMs: 7200000\n```",
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationStepBase"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "await"
+            },
+            "event": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$",
+              "description": "The awaited event."
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$"
+              },
+              "minItems": 2,
+              "uniqueItems": true,
+              "description": "The awaited events, when any of several will do."
+            },
+            "match": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf`: a bare dotted name holds when the value is present and is neither null nor false, anything else is a CEL expression that gives true or false, with the standard library and macros only. Its names are `event` (the arriving envelope: `event.data`, `event.eventId`, ...), the flow's inputs and the outputs of the steps before this one. It is type-checked when the capability loads. The engine routes an arriving event through the top-level `==` between one of its fields and a value known when the step starts, such as `event.data.imo == imo`."
+            },
+            "lookbackMs": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Also matches an event that arrived this many milliseconds before the step started."
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How long to wait, in milliseconds, before the step ends with `timedOut: true`."
+            }
+          },
+          "required": [
+            "match",
+            "timeoutMs"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "event"
+              ]
+            },
+            {
+              "required": [
+                "events"
+              ]
+            }
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "McpExposedEvent": {
+      "description": "An event type served through the MCP Events extension. With `ref`, it projects an aggregate contract, whose `outputParameters` give the payload schema. With `source`, it serves a consumed event source directly, statelessly: it declares its own `outputParameters`, and may guard each event with `when` and enrich it with `call` and `script` steps, run once per event before the fan-out to subscribers. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-departed:\n    ref: voyages.ship-departed\n    inputParameters:\n      flag: { type: string, description: Flag state }\n    filter: \"!has(args.flag) || data.flag == args.flag\"\n```",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$",
+              "description": "The aggregate contract served, as `namespace.contract`."
+            },
+            "description": {
+              "type": "string",
+              "description": "What the event type is, advertised by `events/list`."
+            },
+            "inputParameters": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/EventFieldName"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/McpToolInputParameter"
+              },
+              "description": "The subscription arguments (the SEP's `inputSchema`), read by `filter` as `args`."
+            },
+            "filter": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf`: a bare dotted name holds when the value is present and is neither null nor false, anything else is a CEL expression that gives true or false, with the standard library and macros only. Its names are the envelope (`data`, `eventId`, `name`, `timestamp`) and `args`, the subscriber's arguments. It is type-checked when the capability loads. It runs for each event and subscriber; one that does not hold skips the subscriber. Example: `!has(args.flag) || data.flag == args.flag`."
+            },
+            "mappings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StepOutputMapping"
+              },
+              "description": "Shapes the payload sent to each subscriber, one JSONPath over the envelope per target."
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "description": "The scopes a subscriber needs, checked when it subscribes and again at each delivery."
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$",
+              "description": "The consumed event source served, as `namespace.source`."
+            },
+            "description": {
+              "type": "string",
+              "description": "What the event type is, advertised by `events/list`."
+            },
+            "inputParameters": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/EventFieldName"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/McpToolInputParameter"
+              },
+              "description": "The subscription arguments (the SEP's `inputSchema`), read by `filter` as `args`."
+            },
+            "filter": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf`: a bare dotted name holds when the value is present and is neither null nor false, anything else is a CEL expression that gives true or false, with the standard library and macros only. Its names are the envelope (`data`, `eventId`, `name`, `timestamp`) and `args`, the subscriber's arguments. It is type-checked when the capability loads. It runs for each event and subscriber; one that does not hold skips the subscriber. Example: `!has(args.flag) || data.flag == args.flag`."
+            },
+            "mappings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StepOutputMapping"
+              },
+              "description": "Shapes the payload sent to each subscriber, one JSONPath over the envelope per target."
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "description": "The scopes a subscriber needs, checked when it subscribes and again at each delivery."
+            },
+            "outputParameters": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/EventFieldName"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/EventPayloadParameter"
+              },
+              "minProperties": 1,
+              "description": "The payload schema (the SEP's `payloadSchema`), keyed by field name."
+            },
+            "when": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf`: a bare dotted name holds when the value is present and is neither null nor false, anything else is a CEL expression that gives true or false, with the standard library and macros only. Its names are those of the envelope: `data`, `eventId`, `name` and `timestamp`. It is type-checked when the capability loads. It runs once per event, before the fan-out: when it does not hold, no subscriber gets the event."
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OperationStep"
+              },
+              "minItems": 1,
+              "description": "Enrichment, once per event before the fan-out: `call` and `script` steps only. Their guards read the envelope and the outputs of earlier steps."
+            }
+          },
+          "required": [
+            "source",
+            "outputParameters"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -6691,6 +7512,17 @@
           },
           "minProperties": 1,
           "description": "Callable unary methods, keyed by call name (kebab-case)."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -6813,6 +7645,17 @@
           },
           "minProperties": 1,
           "description": "Callable operations, keyed by call name (kebab-case)."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -7065,6 +7908,17 @@
           },
           "minProperties": 1,
           "description": "Callable operations, keyed by call name (kebab-case)."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [
@@ -7213,6 +8067,21 @@
           },
           "minProperties": 1,
           "description": "Callable operations, keyed by call name. The key is the document's `operationId` unless the operation sets `operationId`."
+        },
+        "webhooks": {
+          "$ref": "#/$defs/ConsumedWebhooks",
+          "description": "The endpoint on which this upstream sends its webhooks: one per adapter, for every event type it sends. Each event source with `delivery.type: webhook` picks its deliveries with a `match`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
         }
       },
       "required": [

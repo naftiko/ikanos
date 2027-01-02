@@ -1,0 +1,764 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.validation;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.SimpleType;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.aggregates.AggregateFlowSpec;
+import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.aggregates.ImportedAggregateSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.ImportedConsumesHttpSpec;
+import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.events.EventContractSpec;
+import io.ikanos.spec.events.EventDeliverySpec;
+import io.ikanos.spec.events.EventPayloadParameterSpec;
+import io.ikanos.spec.events.EventSourceSpec;
+import io.ikanos.spec.events.FlowTriggerSpec;
+import io.ikanos.spec.events.McpExposedEventSpec;
+import io.ikanos.spec.events.WebhooksSpec;
+import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
+import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
+import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.scripting.OperationStepScriptSpec;
+import io.ikanos.spec.util.NestedSteps;
+import io.ikanos.spec.util.OperationStepAwaitSpec;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepEmitSpec;
+import io.ikanos.spec.util.OperationStepSpec;
+import io.ikanos.validation.EventExpressions.Result;
+import io.ikanos.validation.EventExpressions.Scope;
+
+/**
+ * Checks the MCP Events declarations of a capability when it loads and in
+ * {@code ikanos validate} (#1465): event sources and webhooks of consumed adapters, contracts and
+ * triggers of aggregates, {@code emit} and {@code await} steps, and the event types of exposed MCP
+ * adapters.
+ *
+ * <ul>
+ * <li>Every reference resolves: an {@code emit} step and an exposed {@code ref} name an aggregate
+ * contract; a trigger and an {@code await} step name a consumed source or a contract; an exposed
+ * {@code source} names a consumed source; the operations a source polls and a {@code webhooks}
+ * block registers with are operations of the same adapter.</li>
+ * <li>A {@code webhook} delivery needs the adapter's {@code webhooks}, and an {@code mcp}
+ * delivery a consumed {@code mcp} adapter. A direct route's steps are {@code call} and
+ * {@code script} steps only.</li>
+ * <li>Every expression type-checks against the roots of its site ({@link EventExpressions}). In
+ * {@code await.match}, a name that is neither a root, an input nor a step is a warning, as for an
+ * {@code onlyIf}.</li>
+ * <li>An input, a {@code with} key or a step may not take the name of an event root where a guard
+ * reads that root next to inputs and step names: {@code event} in a flow with an {@code await}
+ * step, and {@code data}, {@code eventId}, {@code name} or {@code timestamp} for a step of a
+ * direct route.</li>
+ * </ul>
+ *
+ * <p>These declarations are not run yet: {@link #declared} lists them for the engine, which
+ * refuses to load a capability that has any.</p>
+ */
+public final class EventsValidator {
+
+    /** What a check found. */
+    public record Findings(List<String> errors, List<String> warnings) {
+    }
+
+    /** The roots a direct route's step guards read next to its step names. */
+    static final Set<String> DIRECT_ROUTE_ROOTS = Set.of(EventExpressions.DATA,
+            EventExpressions.EVENT_ID, EventExpressions.NAME, EventExpressions.TIMESTAMP);
+    /** The roots {@code await.match} reads next to the flow's inputs and step names. */
+    static final Set<String> AWAIT_ROOTS = Set.of(EventExpressions.EVENT);
+
+    private EventsValidator() {
+    }
+
+    /** A consumed event source and its adapter. */
+    private record Source(ClientSpec client, EventSourceSpec spec) {
+    }
+
+    /** The sources and contracts of a capability, by {@code namespace.name}. */
+    /**
+     * @param importedAggregates the namespaces of the aggregates still imported from another
+     *        file, whose contracts this check cannot see: {@code ikanos validate} reads the
+     *        document without resolving its imports, while the engine resolves them first
+     * @param importedAdapters the same for consumed adapters, whose event sources are not seen
+     */
+    private record Index(Map<String, Source> sources, Map<String, EventContractSpec> contracts,
+            Set<String> importedAggregates, Set<String> importedAdapters) {
+
+        boolean exists(String event) {
+            return sources.containsKey(event) || contracts.containsKey(event)
+                    || isImportedContract(event) || isImportedSource(event);
+        }
+
+        /** Whether the event may be a contract of an aggregate imported from another file. */
+        boolean isImportedContract(String event) {
+            return importedAggregates.contains(namespaceOf(event));
+        }
+
+        /** Whether the event may be a source of a consumed adapter imported from another file. */
+        boolean isImportedSource(String event) {
+            return importedAdapters.contains(namespaceOf(event));
+        }
+
+        private static String namespaceOf(String event) {
+            int dot = event.indexOf('.');
+            return dot > 0 ? event.substring(0, dot) : "";
+        }
+
+        /** The payload fields of an event, or {@code null} when it is unknown. */
+        Map<String, EventPayloadParameterSpec> payload(String event) {
+            Source source = sources.get(event);
+            if (source != null) {
+                return source.spec().getOutputParameters();
+            }
+            EventContractSpec contract = contracts.get(event);
+            return contract != null ? contract.getOutputParameters() : null;
+        }
+
+        /** The payload of the only event, or {@code null} for several, which read any data. */
+        Map<String, EventPayloadParameterSpec> payload(List<String> events) {
+            return events.size() == 1 ? payload(events.get(0)) : null;
+        }
+    }
+
+    /**
+     * @throws IllegalArgumentException naming each error
+     */
+    public static void validate(IkanosSpec spec) {
+        List<String> errors = check(spec).errors();
+        if (!errors.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", errors));
+        }
+    }
+
+    /** @return the errors and the warnings of the events declarations */
+    public static Findings check(IkanosSpec spec) {
+        Findings findings = new Findings(new ArrayList<>(), new ArrayList<>());
+        if (spec == null || spec.getCapability() == null) {
+            return findings;
+        }
+        Index index = index(spec);
+        List<ClientSpec> consumes = spec.getCapability().getConsumes();
+        if (consumes != null) {
+            for (ClientSpec client : consumes) {
+                checkClient(client, findings);
+            }
+        }
+        Map<String, AggregateSpec> aggregates = spec.getCapability().getAggregates();
+        if (aggregates != null) {
+            for (AggregateSpec aggregate : aggregates.values()) {
+                if (aggregate.getFlows() == null) {
+                    continue;
+                }
+                for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
+                    checkFlow(aggregate.getNamespace() + "." + flow.getName(), flow, index,
+                            findings);
+                }
+            }
+        }
+        List<ServerSpec> exposes = spec.getCapability().getExposes();
+        if (exposes != null) {
+            for (ServerSpec server : exposes) {
+                if (server instanceof McpServerSpec mcp) {
+                    for (McpExposedEventSpec event : mcp.getEvents().values()) {
+                        checkExposed(mcp.getNamespace(), event, index, findings);
+                    }
+                }
+                outsideFlows(server, findings);
+            }
+        }
+        return findings;
+    }
+
+    /**
+     * Refuses an {@code emit} or {@code await} step in the steps of an exposed unit (an MCP tool,
+     * resource or prompt, a REST operation), at any depth: an event is emitted and awaited by a
+     * flow of an aggregate, which an exposed unit reaches with {@code ref}.
+     */
+    private static void outsideFlows(ServerSpec server, Findings findings) {
+        if (server instanceof McpServerSpec mcp) {
+            if (mcp.getTools() != null) {
+                mcp.getTools().forEach((name, tool) -> outsideFlows(tool.getSteps(),
+                        "MCP tool '" + name + "'", findings));
+            }
+            if (mcp.getResources() != null) {
+                mcp.getResources().forEach((name, resource) -> outsideFlows(resource.getSteps(),
+                        "MCP resource '" + name + "'", findings));
+            }
+            if (mcp.getPrompts() != null) {
+                mcp.getPrompts().forEach((name, prompt) -> outsideFlows(prompt.getSteps(),
+                        "MCP prompt '" + name + "'", findings));
+            }
+        } else if (server instanceof RestServerSpec rest && rest.getResources() != null) {
+            for (RestServerResourceSpec resource : rest.getResources().values()) {
+                if (resource.getOperations() == null) {
+                    continue;
+                }
+                for (RestServerOperationSpec operation : resource.getOperations().values()) {
+                    outsideFlows(operation.getSteps(), "REST operation '" + operation.getMethod()
+                            + " " + resource.getPath() + "'", findings);
+                }
+            }
+        }
+    }
+
+    private static void outsideFlows(Map<String, OperationStepSpec> steps, String where,
+            Findings findings) {
+        if (steps == null) {
+            return;
+        }
+        for (OperationStepSpec step : NestedSteps.all(steps)) {
+            if (step instanceof OperationStepEmitSpec || step instanceof OperationStepAwaitSpec) {
+                findings.errors().add("Step '" + step.getName() + "' of " + where + " is an "
+                        + step.getType() + " step, which runs only in a flow of an aggregate:"
+                        + " move the steps to a flow and reach it with ref.");
+            }
+        }
+    }
+
+    /**
+     * The places of a capability that declare MCP Events, which the engine does not run yet:
+     * consumed {@code events} and {@code webhooks}, aggregate {@code events}, flow triggers,
+     * {@code emit} and {@code await} steps, and exposed MCP {@code events}.
+     *
+     * @return each place, such as {@code "the webhooks of consumed adapter 'registry'"}; empty when
+     *         none
+     */
+    public static List<String> declared(IkanosSpec spec) {
+        List<String> places = new ArrayList<>();
+        if (spec == null || spec.getCapability() == null) {
+            return places;
+        }
+        if (spec.getCapability().getConsumes() != null) {
+            for (ClientSpec client : spec.getCapability().getConsumes()) {
+                if (client.getWebhooks() != null) {
+                    places.add("the webhooks of consumed adapter '" + client.getNamespace() + "'");
+                }
+                if (!client.getEvents().isEmpty()) {
+                    places.add("the events of consumed adapter '" + client.getNamespace() + "'");
+                }
+            }
+        }
+        if (spec.getCapability().getAggregates() != null) {
+            for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
+                if (!aggregate.getEvents().isEmpty()) {
+                    places.add("the events of aggregate '" + aggregate.getNamespace() + "'");
+                }
+                if (aggregate.getFlows() == null) {
+                    continue;
+                }
+                for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
+                    String where = "flow '" + aggregate.getNamespace() + "." + flow.getName() + "'";
+                    if (flow.getOn() != null) {
+                        places.add("the trigger (on) of " + where);
+                    }
+                    for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
+                        if (step instanceof OperationStepEmitSpec
+                                || step instanceof OperationStepAwaitSpec) {
+                            places.add("step '" + step.getName() + "' (" + step.getType() + ") of "
+                                    + where);
+                        }
+                    }
+                }
+            }
+        }
+        if (spec.getCapability().getExposes() != null) {
+            for (ServerSpec server : spec.getCapability().getExposes()) {
+                if (server instanceof McpServerSpec mcp && !mcp.getEvents().isEmpty()) {
+                    places.add("the events of MCP adapter '" + mcp.getNamespace() + "'");
+                }
+            }
+        }
+        return places;
+    }
+
+    /**
+     * The variables of the webhook endpoint ({@code publicUrl}) and secrets that no binding gives:
+     * they render from the bindings alone, once, when the capability loads, never from an event.
+     *
+     * @param bindings the capability bindings, each key by name and under its namespace
+     * @return one error per field that uses such a variable; empty when every one is bound
+     */
+    public static List<String> findUnboundVariables(IkanosSpec spec,
+            Map<String, Object> bindings) {
+        List<String> errors = new ArrayList<>();
+        if (spec == null || spec.getCapability() == null
+                || spec.getCapability().getConsumes() == null) {
+            return errors;
+        }
+        for (ClientSpec client : spec.getCapability().getConsumes()) {
+            WebhooksSpec webhooks = client.getWebhooks();
+            if (webhooks == null) {
+                continue;
+            }
+            String where = "The webhooks of consumed adapter '" + client.getNamespace() + "'";
+            unbound(webhooks.getPublicUrl(), where + ", publicUrl", bindings, errors);
+            if (webhooks.getVerification() != null) {
+                List<String> secrets = webhooks.getVerification().getSecrets();
+                for (int i = 0; i < secrets.size(); i++) {
+                    unbound(secrets.get(i), where + ", verification secret " + (i + 1), bindings,
+                            errors);
+                }
+            }
+        }
+        return errors;
+    }
+
+    private static void unbound(String template, String where, Map<String, Object> bindings,
+            List<String> errors) {
+        if (template == null) {
+            return;
+        }
+        // The message names the variables only, never a value: a secret may be bound
+        Map<String, Object> values = bindings != null ? bindings : Map.of();
+        List<String> missing = Templates.unresolvedVariables(template, values);
+        if (!missing.isEmpty()) {
+            errors.add(where + " uses " + String.join(", ", missing) + ", which no key of"
+                    + " capability.binds gives: it renders from the bindings alone.");
+        }
+        // A whole bind namespace would render every value it holds (#942): name one key
+        List<String> namespaces = Templates.namespaceVariables(template, values);
+        if (!namespaces.isEmpty()) {
+            errors.add(where + " uses " + String.join(", ", namespaces) + ", a whole bind"
+                    + " namespace rather than one of its keys: name a key, such as"
+                    + " {{namespace.KEY}}.");
+        }
+    }
+
+    private static Index index(IkanosSpec spec) {
+        Map<String, Source> sources = new LinkedHashMap<>();
+        Map<String, EventContractSpec> contracts = new LinkedHashMap<>();
+        Set<String> importedAdapters = new LinkedHashSet<>();
+        Set<String> importedAggregates = new LinkedHashSet<>();
+        if (spec.getCapability().getConsumes() != null) {
+            for (ClientSpec client : spec.getCapability().getConsumes()) {
+                if (client instanceof ImportedConsumesHttpSpec) {
+                    addImported(importedAdapters, client::getNamespace);
+                    continue;
+                }
+                for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
+                    sources.put(client.getNamespace() + "." + source.getKey(),
+                            new Source(client, source.getValue()));
+                }
+            }
+        }
+        if (spec.getCapability().getAggregates() != null) {
+            for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
+                if (aggregate instanceof ImportedAggregateSpec imports) {
+                    addImported(importedAggregates, imports::getEffectiveNamespace);
+                    continue;
+                }
+                for (Map.Entry<String, EventContractSpec> contract
+                        : aggregate.getEvents().entrySet()) {
+                    contracts.put(aggregate.getNamespace() + "." + contract.getKey(),
+                            contract.getValue());
+                }
+            }
+        }
+        return new Index(sources, contracts, importedAggregates, importedAdapters);
+    }
+
+    private static void addImported(Set<String> imported,
+            java.util.function.Supplier<String> namespace) {
+        try {
+            imported.add(namespace.get());
+        } catch (IllegalStateException e) {
+            // An import whose namespace is not read yet: nothing to tolerate under its name
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Consumed adapters
+    // ---------------------------------------------------------------------------------------
+
+    private static void checkClient(ClientSpec client, Findings findings) {
+        String namespace = client.getNamespace();
+        for (Map.Entry<String, EventSourceSpec> entry : client.getEvents().entrySet()) {
+            EventSourceSpec source = entry.getValue();
+            String where = "event source '" + namespace + "." + entry.getKey() + "'";
+            EventDeliverySpec delivery = source.getDelivery();
+            if (delivery == null || delivery.getType() == null) {
+                continue;
+            }
+            switch (delivery.getType()) {
+                case EventDeliverySpec.WEBHOOK -> {
+                    if (client.getWebhooks() == null) {
+                        findings.errors().add("The " + where + " is delivered by webhook, but"
+                                + " consumed adapter '" + namespace + "' declares no webhooks.");
+                    }
+                    expression(findings, "The match of " + where, delivery.getMatch(),
+                            Result.BOOLEAN, new Scope()
+                                    .root(EventExpressions.HEADERS, EventExpressions.STRING_MAP)
+                                    .root(EventExpressions.BODY, SimpleType.DYN));
+                }
+                case EventDeliverySpec.MCP -> {
+                    if (!(client instanceof McpClientSpec)) {
+                        findings.errors().add("The " + where + " is an upstream MCP event, but"
+                                + " consumed adapter '" + namespace + "' is not an mcp adapter.");
+                    }
+                }
+                case EventDeliverySpec.POLL -> operation(findings, "The poll call of " + where,
+                        delivery.getCall(), client);
+                default -> {
+                    // The schema refuses any other type
+                }
+            }
+            String eventId = source.getEventId();
+            if (eventId != null && !EventSourceSpec.isJsonPath(eventId)) {
+                Scope scope = new Scope().root(EventExpressions.BODY, SimpleType.DYN);
+                if (EventDeliverySpec.WEBHOOK.equals(delivery.getType())) {
+                    scope.root(EventExpressions.HEADERS, EventExpressions.STRING_MAP);
+                }
+                expression(findings, "The eventId of " + where, eventId, Result.KEY, scope);
+            }
+        }
+        WebhooksSpec webhooks = client.getWebhooks();
+        if (webhooks == null) {
+            return;
+        }
+        String where = "the webhooks of consumed adapter '" + namespace + "'";
+        if (webhooks.getVerification() != null) {
+            WebhooksSpec.Verification verification = webhooks.getVerification();
+            expression(findings, "The signedContent of " + where,
+                    verification.getSignedContent(), Result.STRING, rawRequest());
+            expression(findings, "The verification timestamp of " + where,
+                    verification.getTimestamp(), Result.NUMBER, rawRequest());
+        }
+        if (webhooks.getRegister() != null) {
+            operation(findings, "The register call of " + where,
+                    webhooks.getRegister().getCall(), client);
+            WebhooksSpec.Exists exists = webhooks.getRegister().getExists();
+            if (exists != null) {
+                operation(findings, "The register exists call of " + where, exists.getCall(),
+                        client);
+                expression(findings, "The register exists match of " + where, exists.getMatch(),
+                        Result.BOOLEAN, new Scope()
+                                .root(EventExpressions.RESULT, SimpleType.DYN)
+                                .root(EventExpressions.PUBLIC_URL, SimpleType.STRING));
+            }
+        }
+        if (webhooks.getUnregister() != null) {
+            operation(findings, "The unregister call of " + where,
+                    webhooks.getUnregister().getCall(), client);
+        }
+    }
+
+    /** The roots of the verification fields: the headers, and the body as received. */
+    private static Scope rawRequest() {
+        return new Scope().root(EventExpressions.HEADERS, EventExpressions.STRING_MAP)
+                .root(EventExpressions.BODY, SimpleType.STRING);
+    }
+
+    /**
+     * An operation an adapter calls for its own events must be one of its own. Its name is checked
+     * on HTTP and MCP adapters, whose operations the document lists; the others are checked
+     * against their contract when the adapter is built.
+     */
+    private static void operation(Findings findings, String label, String call,
+            ClientSpec client) {
+        if (call == null) {
+            return;
+        }
+        int dot = call.indexOf('.');
+        String namespace = dot < 0 ? call : call.substring(0, dot);
+        if (!namespace.equals(client.getNamespace())) {
+            findings.errors().add(label + " is '" + call + "', but it must call an operation of"
+                    + " consumed adapter '" + client.getNamespace() + "' itself.");
+            return;
+        }
+        String name = call.substring(dot + 1);
+        if (InferredToolCallResolver.listsOperations(client)
+                && !InferredToolCallResolver.declares(client, name)) {
+            findings.errors().add(label + " is '" + call + "', but consumed adapter '"
+                    + client.getNamespace() + "' has no operation '" + name + "'.");
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Aggregates
+    // ---------------------------------------------------------------------------------------
+
+    private static void checkFlow(String flowName, AggregateFlowSpec flow, Index index,
+            Findings findings) {
+        String where = "flow '" + flowName + "'";
+        FlowTriggerSpec on = flow.getOn();
+        if (on != null) {
+            List<String> events = on.getEventNames();
+            for (String event : events) {
+                if (!index.exists(event)) {
+                    findings.errors().add("The trigger (on) of " + where + " names event '"
+                            + event + "', which is neither a consumed event source nor an"
+                            + " aggregate contract.");
+                }
+            }
+            Scope when = new Scope();
+            when.envelopeRoots(when.data(index.payload(events)));
+            expression(findings, "The on.when of " + where, on.getWhen(), Result.BOOLEAN, when);
+            Scope key = new Scope();
+            key.envelopeRoots(key.data(index.payload(events)));
+            expression(findings, "The on.key of " + where, on.getKey(), Result.KEY, key);
+            triggerInputs(findings, where, flow, on);
+        }
+        List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
+        Set<String> visible = visibleNames(flow, steps);
+        boolean awaits = false;
+        for (OperationStepSpec step : steps) {
+            String stepWhere = "step '" + step.getName() + "' of " + where;
+            if (step instanceof OperationStepEmitSpec emit && emit.getEvent() != null) {
+                EventContractSpec contract = index.contracts().get(emit.getEvent());
+                if (contract != null) {
+                    emitFields(findings, stepWhere, emit, contract);
+                } else if (!index.isImportedContract(emit.getEvent())) {
+                    findings.errors().add("The emit " + stepWhere + " names '" + emit.getEvent()
+                            + "', which is not an event contract of an aggregate: only contracts"
+                            + " are emitted.");
+                }
+            } else if (step instanceof OperationStepAwaitSpec await) {
+                awaits = true;
+                List<String> events = await.getEventNames();
+                for (String event : events) {
+                    if (!index.exists(event)) {
+                        findings.errors().add("The await " + stepWhere + " names event '" + event
+                                + "', which is neither a consumed event source nor an aggregate"
+                                + " contract.");
+                    }
+                }
+                Scope scope = new Scope();
+                scope.root(EventExpressions.EVENT,
+                        scope.envelope(scope.data(index.payload(events))));
+                scope.dyn(visible).open();
+                EventExpressions.Check check = expression(findings, "The match of " + stepWhere,
+                        await.getMatch(), Result.BOOLEAN, scope);
+                if (check != null) {
+                    for (String name : check.undeclared()) {
+                        findings.warnings().add("The match of " + stepWhere + " reads '" + name
+                                + "', which is neither the awaited event, an input nor a step of"
+                                + " the flow: " + StepGuardValidator.whenAbsent(false));
+                    }
+                }
+            }
+        }
+        if (awaits) {
+            reserved(findings, where, AWAIT_ROOTS, inputNames(flow), steps,
+                    "its await steps read the arriving event under that name");
+        }
+    }
+
+    /**
+     * Checks an {@code emit} step's {@code with} against its contract's {@code outputParameters}:
+     * each key names a field of the contract, and each field the contract marks
+     * {@code required} is set, since the event would otherwise break its own payload schema.
+     */
+    static void emitFields(Findings findings, String stepWhere, OperationStepEmitSpec emit,
+            EventContractSpec contract) {
+        Map<String, EventPayloadParameterSpec> fields = contract.getOutputParameters() == null
+                ? Map.of() : contract.getOutputParameters();
+        Map<String, Object> with = emit.getWith() == null ? Map.of() : emit.getWith();
+        for (String key : with.keySet()) {
+            if (!fields.containsKey(key)) {
+                findings.errors().add("The with of the emit " + stepWhere + " sets '" + key
+                        + "', which is not a field of contract '" + emit.getEvent()
+                        + "'. Its fields are " + (fields.isEmpty() ? "none"
+                                : "'" + String.join("', '", fields.keySet()) + "'")
+                        + ".");
+            }
+        }
+        for (Map.Entry<String, EventPayloadParameterSpec> field : fields.entrySet()) {
+            if (Boolean.TRUE.equals(field.getValue().getRequired())
+                    && !with.containsKey(field.getKey())) {
+                findings.errors().add("The emit " + stepWhere + " does not set '"
+                        + field.getKey() + "', a required field of contract '" + emit.getEvent()
+                        + "'. Set it in the step's with.");
+            }
+        }
+    }
+
+    /**
+     * Checks the trigger's {@code with} against the flow's inputs: each key names an input, and
+     * each required input without a {@code default} is bound, since an event gives a triggered
+     * execution no other value.
+     */
+    static void triggerInputs(Findings findings, String where, AggregateFlowSpec flow,
+            FlowTriggerSpec on) {
+        Map<String, InputParameterSpec> inputs = flow.getInputParameters() == null ? Map.of()
+                : flow.getInputParameters();
+        Set<String> declared = new LinkedHashSet<>();
+        for (InputParameterSpec input : inputs.values()) {
+            if (input.getName() != null) {
+                declared.add(input.getName());
+            }
+        }
+        Map<String, String> with = on.getWith() == null ? Map.of() : on.getWith();
+        for (String key : with.keySet()) {
+            if (!declared.contains(key)) {
+                findings.errors().add("The on.with of " + where + " binds '" + key
+                        + "', which is not an input of the flow. Declare it in inputParameters"
+                        + " or remove it.");
+            }
+        }
+        for (InputParameterSpec input : inputs.values()) {
+            if (input.getName() != null && input.isRequired() && input.getDefaultValue() == null
+                    && !with.containsKey(input.getName())) {
+                findings.errors().add("The required input '" + input.getName() + "' of " + where
+                        + " is not bound by on.with, so an event could never start the flow."
+                        + " Bind it from the event, give it a default, or make it optional.");
+            }
+        }
+    }
+
+    /** The names a guard of the flow can read: inputs, {@code with} keys and steps. */
+    private static Set<String> visibleNames(AggregateFlowSpec flow,
+            List<OperationStepSpec> steps) {
+        Set<String> names = new LinkedHashSet<>(inputNames(flow));
+        names.add(Templates.CALLER_ROOT);
+        names.add(StepOutcomeNames.ROOT);
+        for (OperationStepSpec step : steps) {
+            if (step.getName() != null) {
+                names.add(step.getName());
+            }
+        }
+        for (String name : List.copyOf(names)) {
+            names.add(GuardNames.snake(name));
+        }
+        return names;
+    }
+
+    private static Set<String> inputNames(AggregateFlowSpec flow) {
+        Set<String> names = new LinkedHashSet<>();
+        if (flow.getInputParameters() != null) {
+            for (InputParameterSpec input : flow.getInputParameters().values()) {
+                if (input.getName() != null) {
+                    names.add(input.getName());
+                }
+            }
+        }
+        if (flow.getWith() != null) {
+            names.addAll(flow.getWith().keySet());
+        }
+        return names;
+    }
+
+    /**
+     * Refuses an input, a {@code with} key or a step named after a root that a guard of the unit
+     * reads next to them: the root would hide it, or it the root.
+     */
+    static void reserved(Findings findings, String where, Set<String> roots, Set<String> inputs,
+            List<OperationStepSpec> steps, String why) {
+        for (String input : inputs) {
+            if (roots.contains(input) || roots.contains(GuardNames.snake(input))) {
+                findings.errors().add("An input or a 'with' key of " + where + " is named '"
+                        + input + "', which is reserved: " + why + ". Rename it.");
+            }
+        }
+        for (OperationStepSpec step : steps) {
+            String name = step.getName();
+            if (name != null && (roots.contains(name) || roots.contains(GuardNames.snake(name)))) {
+                findings.errors().add("Step '" + name + "' of " + where + " is named after a"
+                        + " reserved name: " + why + ". Rename it.");
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Exposed MCP events
+    // ---------------------------------------------------------------------------------------
+
+    private static void checkExposed(String server, McpExposedEventSpec event, Index index,
+            Findings findings) {
+        String where = "MCP event '" + event.getName() + "' of adapter '" + server + "'";
+        Map<String, EventPayloadParameterSpec> payload = null;
+        if (event.getRef() != null) {
+            if (!index.contracts().containsKey(event.getRef())
+                    && !index.isImportedContract(event.getRef())) {
+                findings.errors().add("The ref of " + where + " is '" + event.getRef()
+                        + "', which is not an event contract of an aggregate.");
+            } else {
+                payload = index.payload(event.getRef());
+            }
+        }
+        if (event.getSource() != null) {
+            if (!index.sources().containsKey(event.getSource())
+                    && !index.isImportedSource(event.getSource())) {
+                findings.errors().add("The source of " + where + " is '" + event.getSource()
+                        + "', which is not an event source of a consumed adapter.");
+            } else {
+                payload = index.payload(event.getSource());
+            }
+        }
+        Scope filter = new Scope();
+        filter.envelopeRoots(filter.data(payload));
+        filter.root(EventExpressions.ARGS, arguments(filter, event.getInputParameters()));
+        expression(findings, "The filter of " + where, event.getFilter(), Result.BOOLEAN, filter);
+        Scope when = new Scope();
+        when.envelopeRoots(when.data(payload));
+        expression(findings, "The when of " + where, event.getWhen(), Result.BOOLEAN, when);
+        List<OperationStepSpec> steps = NestedSteps.all(event.getSteps());
+        for (OperationStepSpec step : event.getSteps().values()) {
+            if (!(step instanceof OperationStepCallSpec) && !(step instanceof OperationStepScriptSpec)) {
+                findings.errors().add("Step '" + step.getName() + "' of " + where + " is a "
+                        + step.getType() + " step, but a direct route enriches an event with call"
+                        + " and script steps only.");
+            }
+            String error = StepGuard.parseError(step.getOnlyIf());
+            if (error != null) {
+                findings.errors().add("The onlyIf of step '" + step.getName() + "' of " + where
+                        + ": " + error);
+            }
+        }
+        reserved(findings, where, DIRECT_ROUTE_ROOTS, Set.of(), steps,
+                "the guards of its steps read the event's envelope under that name");
+    }
+
+    /** A struct type of the subscription arguments, from the exposed event's inputs. */
+    private static CelType arguments(Scope scope, Map<String, InputParameterSpec> inputs) {
+        Map<String, EventPayloadParameterSpec> fields = new LinkedHashMap<>();
+        if (inputs != null) {
+            for (InputParameterSpec input : inputs.values()) {
+                if (input.getName() == null) {
+                    continue;
+                }
+                String type = input.getType();
+                // A number, an object or an array is read as anything: only scalars are typed
+                fields.put(input.getName(), new EventPayloadParameterSpec(
+                        "string".equals(type) || "boolean".equals(type) ? type : null));
+            }
+        }
+        // No inputs, no arguments: an empty struct refuses any args.x a filter reads
+        return scope.struct(fields);
+    }
+
+    // ---------------------------------------------------------------------------------------
+
+    private static EventExpressions.Check expression(Findings findings, String label,
+            String expression, Result result, Scope scope) {
+        if (expression == null || expression.isBlank()) {
+            return null;
+        }
+        EventExpressions.Check check = EventExpressions.check(expression, result, scope);
+        if (check.error() != null) {
+            findings.errors().add(label + ": " + check.error());
+        }
+        return check;
+    }
+}

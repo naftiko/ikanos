@@ -24,7 +24,8 @@ import io.ikanos.spec.scripting.OperationStepScriptSpec;
  * Base Operation Step Specification Element
  * 
  * Represents a step in an orchestrated operation. OperationStep is a discriminated union
- * whose subtypes (call, lookup, script, elicit, end, parallel, sequence, forEach, choice) are
+ * whose subtypes (call, lookup, script, elicit, end, parallel, sequence, forEach, choice, sample,
+ * roots, emit, await) are
  * told apart by {@code type}.
  */
 @JsonTypeInfo(
@@ -44,7 +45,9 @@ import io.ikanos.spec.scripting.OperationStepScriptSpec;
     @JsonSubTypes.Type(value = OperationStepForEachSpec.class, name = "forEach"),
     @JsonSubTypes.Type(value = OperationStepChoiceSpec.class, name = "choice"),
     @JsonSubTypes.Type(value = OperationStepSampleSpec.class, name = "sample"),
-    @JsonSubTypes.Type(value = OperationStepRootsSpec.class, name = "roots")
+    @JsonSubTypes.Type(value = OperationStepRootsSpec.class, name = "roots"),
+    @JsonSubTypes.Type(value = OperationStepEmitSpec.class, name = "emit"),
+    @JsonSubTypes.Type(value = OperationStepAwaitSpec.class, name = "await")
 })
 @JsonPropertyOrder({"name", "type", "onlyIf"})
 public abstract class OperationStepSpec {

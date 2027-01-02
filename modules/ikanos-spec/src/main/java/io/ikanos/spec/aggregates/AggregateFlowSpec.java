@@ -26,6 +26,7 @@ import tools.jackson.databind.annotation.JsonSerialize;
 
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.events.FlowTriggerSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.spec.util.OperationStepListSerializer;
@@ -57,6 +58,9 @@ public class AggregateFlowSpec {
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private final CopyOnWriteArrayList<String> inputParameterSets = new CopyOnWriteArrayList<>();
     private final AtomicReference<SemanticsSpec> semantics = new AtomicReference<>();
+
+    /** The events that start the flow ({@code on:}), MCP Events, not run yet. */
+    private final AtomicReference<FlowTriggerSpec> on = new AtomicReference<>();
 
     /** Out-of-band uploads of the flow's file inputs through presigned URLs (experimental). */
     private final AtomicReference<FlowUploadSpec> upload = new AtomicReference<>();
@@ -92,6 +96,11 @@ public class AggregateFlowSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public SemanticsSpec getSemantics() { return semantics.get(); }
     public void setSemantics(SemanticsSpec semantics) { this.semantics.set(semantics); }
+
+    /** @return the events that start the flow ({@code on:}), or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public FlowTriggerSpec getOn() { return on.get(); }
+    public void setOn(FlowTriggerSpec on) { this.on.set(on); }
 
     /**
      * @return how the flow's file inputs are uploaded out of band, through an upstream that issues
