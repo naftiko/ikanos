@@ -165,6 +165,10 @@ final class OtherVersionRuns {
         int failed = 0;
         RuntimeException first = null;
         for (Watch watch : watches) {
+            if (!runner.isShared()) {
+                // Every page each time: a sweep that broke off never leaves the first ones out
+                watch.after = null;
+            }
             boolean more = true;
             while (more && !stopping.getAsBoolean()) {
                 List<ExecutionRecord> page = runner.listUnowned(UnleasedQuery

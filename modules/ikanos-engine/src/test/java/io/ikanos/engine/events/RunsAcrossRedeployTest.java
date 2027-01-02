@@ -47,6 +47,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
@@ -246,6 +247,22 @@ class RunsAcrossRedeployTest {
         clock.pass(OtherVersionRuns.GRACE);
         next.executions.resume();
         assertEquals(1, next.letters.list(10).size());
+    }
+
+    @Test
+    void aDeadLetterCutShortShouldBeRecordedAgainWithItsEvent() throws Exception {
+        Stores stores = open(Mode.LOCAL);
+        ExecutionId id = stranded(new Replica(stores, "v1", flow(false)), "e1");
+        Replica next = new Replica(stores, "v2", flow(false));
+        // A process that stopped between the letter's entry in the index and its input
+        assertTrue(next.runner.create(ExecutionRequest.of(new ExecutionId("dead-letter:run:"
+                + TriggeredExecutions.digest(id.value())), null), "dead-letter:run"));
+
+        next.executions.resume();
+
+        List<DeadLetters.Entry> letters = next.letters.list(10);
+        assertEquals(1, letters.size());
+        assertEquals("e1", letters.get(0).event().path("eventId").asString());
     }
 
     @Test

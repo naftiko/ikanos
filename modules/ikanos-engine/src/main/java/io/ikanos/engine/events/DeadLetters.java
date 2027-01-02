@@ -232,8 +232,17 @@ final class DeadLetters {
         letter.set(TriggeredExecutions.EVENT, input.get(TriggeredExecutions.EVENT));
         letter.set(TriggeredExecutions.INPUTS, input.get(TriggeredExecutions.INPUTS));
         // Not labelled with the flow: it is no run of it, which a schedule would wait for
-        runner.start(ExecutionRequest.of(id, letter), LABEL + ":" + RUN,
-                Map.of(LABEL, input.path(TriggeredExecutions.EVENT).path("name").asString(flow)));
+        Map<String, String> labels = Map.of(LABEL,
+                input.path(TriggeredExecutions.EVENT).path("name").asString(flow));
+        if (!runner.start(ExecutionRequest.of(id, letter), LABEL + ":" + RUN, labels)
+                && runner.input(id).isEmpty()) {
+            // Cut short between its entry and its input, which nothing could replay: recorded
+            // again. No other process records it meanwhile, as this one holds the run's lease
+            runner.fail(id, failure);
+            if (runner.purge(id)) {
+                runner.start(ExecutionRequest.of(id, letter), LABEL + ":" + RUN, labels);
+            }
+        }
         // Asked again when a process stopped in between; does nothing once it failed
         runner.fail(id, failure);
     }
