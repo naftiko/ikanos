@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.ikanos.Capability;
@@ -162,6 +163,7 @@ class McpTaskNotificationsStdioIntegrationTest {
                 end = message;
             } else if (isCancelled(message)) {
                 assertNotNull(end, "The client is told after the request is answered");
+                assertNull(cancelled, "Once only");
                 cancelled = message;
             }
         }
@@ -287,12 +289,14 @@ class McpTaskNotificationsStdioIntegrationTest {
 
     /**
      * The server's output, which can hold one response back until the client was told that a stream
-     * ended: the server answers from several threads, so that order happens, but rarely.
+     * ended: the server answers from several threads, so that order happens, but rarely. When the
+     * server writes in that order by itself, the response is passed on as it comes.
      */
     private static final class LateResponse extends FilterOutputStream {
         private final ByteArrayOutputStream line = new ByteArrayOutputStream();
         private int heldId = -1;
         private byte[] held;
+        private boolean told;
 
         LateResponse(OutputStream out) {
             super(out);
@@ -300,6 +304,7 @@ class McpTaskNotificationsStdioIntegrationTest {
 
         synchronized void holdUntilToldTheStreamEnded(int id) {
             heldId = id;
+            told = false;
         }
 
         @Override
@@ -311,13 +316,14 @@ class McpTaskNotificationsStdioIntegrationTest {
             byte[] bytes = line.toByteArray();
             line.reset();
             JsonNode message = JSON.readTree(new String(bytes, StandardCharsets.UTF_8));
-            if (heldId >= 0 && message.path("id").asInt(-1) == heldId) {
+            told |= isCancelled(message);
+            if (!told && heldId >= 0 && message.path("id").asInt(-1) == heldId) {
                 held = bytes;
                 heldId = -1;
                 return;
             }
             out.write(bytes);
-            if (held != null && isCancelled(message)) {
+            if (held != null && told) {
                 out.write(held);
                 held = null;
             }
