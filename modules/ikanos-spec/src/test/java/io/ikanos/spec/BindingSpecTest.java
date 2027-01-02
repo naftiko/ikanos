@@ -93,7 +93,7 @@ public class BindingSpecTest {
 
     /** The engine loads a file without its schema, so the model refuses these itself. */
     @ParameterizedTest
-    @ValueSource(strings = {"1.10", "[ s3cret ]", "{ value: s3cret }"})
+    @ValueSource(strings = {"1.10", "1.0", "[ s3cret ]", "{ value: s3cret }"})
     public void defaultShouldBeRefusedWhenItsTextWouldNotBeTheOneWritten(String value) {
         ObjectMapper mapper = IkanosMappers.lenientYaml();
         String yaml = "namespace: env\nkeys:\n  VERSION: { key: VERSION, default: " + value + " }\n";
@@ -104,6 +104,15 @@ public class BindingSpecTest {
         assertTrue(error.getMessage().contains(
                 "The default of the bind variable 'VERSION' must be text"), error.getMessage());
         assertFalse(error.getMessage().contains("s3cret"), error.getMessage());
+    }
+
+    @Test
+    public void setKeyShouldNameTheVariableWhenItsObjectHasNoKey() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new BindingKeysSpec().setKey("API_URL", Map.of("default", "s3cret")));
+
+        assertEquals("The bind variable 'API_URL' has no 'key': name the key it reads in the"
+                + " provider.", error.getMessage());
     }
 
     @Test
