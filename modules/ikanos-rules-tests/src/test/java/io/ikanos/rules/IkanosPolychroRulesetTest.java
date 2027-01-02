@@ -3327,6 +3327,85 @@ public class IkanosPolychroRulesetTest {
         assertEquals(0, result.exitCode(), result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // Declared REST response rules (#1546)
+    // ────────────────────────────────────────────────────────────────
+
+    private static final String REST_RESPONSES_VIOLATIONS =
+        "rules/polychro-rest-responses-violations.yaml";
+
+    private static final String REST_RESPONSES_COMPLIANT =
+        "rules/polychro-rest-responses-compliant.yaml";
+
+    /** The lines of {@code result} that report {@code ruleId}. */
+    private static List<String> findingsOf(LintResult result, String ruleId) {
+        return result.output().lines().filter(line -> line.contains("  " + ruleId + "  "))
+            .toList();
+    }
+
+    @Test
+    public void restResponseDefaultRuleShouldFireOnTwoDefaultsAndAnErrorResponseNeverSelected() {
+        List<String> findings = findingsOf(lintFixture(REST_RESPONSES_VIOLATIONS),
+            "ikanos-rest-response-default");
+
+        assertEquals(2, findings.size(), String.join("\n", findings));
+        assertTrue(findings.stream().anyMatch(line -> line.contains("REST operation"
+                + " 'POST /commands' has more than one 2xx or 3xx response without 'when'"
+                + " (200, 201)")), String.join("\n", findings));
+        assertTrue(findings.stream().anyMatch(line -> line.contains("Response '503' of REST"
+                + " operation 'POST /refusals' has no 'when', so it is never selected")),
+            String.join("\n", findings));
+    }
+
+    @Test
+    public void restResponseHeaderStatusRuleShouldFireOnLocationOnA200AndRetryAfterOnA422() {
+        List<String> findings = findingsOf(lintFixture(REST_RESPONSES_VIOLATIONS),
+            "ikanos-rest-response-header-status");
+
+        assertEquals(2, findings.size(), String.join("\n", findings));
+        assertTrue(findings.stream().anyMatch(line -> line.contains("Response '200' of REST"
+                + " operation 'POST /created' sets Location")), String.join("\n", findings));
+        assertTrue(findings.stream().anyMatch(line -> line.contains("Response '422' of REST"
+                + " operation 'POST /throttled' sets Retry-After")), String.join("\n", findings));
+    }
+
+    @Test
+    public void restResponseWhenNotBinaryRuleShouldFireOnABinaryOperationWithWhen() {
+        List<String> findings = findingsOf(lintFixture(REST_RESPONSES_VIOLATIONS),
+            "ikanos-rest-response-when-not-binary");
+
+        assertEquals(2, findings.size(), String.join("\n", findings));
+        assertTrue(findings.stream().anyMatch(line -> line.contains("REST operation"
+                + " 'GET /photos/{{id}}' answers binary content, so it cannot select its"
+                + " answer")), String.join("\n", findings));
+    }
+
+    @Test
+    public void restResponseWhenNotBinaryRuleShouldFireOnADownloadOperationWithWhen() {
+        List<String> findings = findingsOf(lintFixture(REST_RESPONSES_VIOLATIONS),
+            "ikanos-rest-response-when-not-binary");
+
+        assertTrue(findings.stream().anyMatch(line -> line.contains("REST operation"
+                + " 'GET /exports' declares download, which already picks its answer")),
+            String.join("\n", findings));
+    }
+
+    @Test
+    public void restResponseRulesShouldNotFireOnSelectableResponses() {
+        LintResult result = lintFixtureAtSeverity(REST_RESPONSES_COMPLIANT, "info");
+
+        assertFalse(result.output().contains("ikanos-rest-response-"),
+            "Expected no declared response findings.\n" + result.output());
+    }
+
+    @Test
+    public void restResponsesCompliantFixtureShouldPassLinting() {
+        LintResult result = lintFixture(REST_RESPONSES_COMPLIANT);
+
+        assertEquals(0, result.exitCode(),
+            "Expected the compliant fixture to pass linting.\n" + result.output());
+    }
+
     /**
      * Lint a fixture file under {@code src/test/resources/}, failing on findings at
      * {@code severity} or above.

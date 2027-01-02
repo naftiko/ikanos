@@ -73,6 +73,7 @@ functions:
   - mcp-prompt-content
   - mcp-embedded-resource-asks
   - mcp-resource-ref
+  - rest-responses
 
 rules:
 
@@ -2951,4 +2952,59 @@ rules:
       function: mcp-files
       functionOptions:
         check: upload-accept-peek
+
+  # ────────────────────────────────────────────────────────────────
+  # 9. DECLARED REST RESPONSES (#1546)
+  # ────────────────────────────────────────────────────────────────
+
+  ikanos-rest-response-default:
+    message: "{{error}}"
+    description: >
+      In a REST operation that selects its answer (a response with `when`, its own
+      `outputParameters` or `mappings`, or `headers`), responses with `when` are tried
+      in ascending status order and the first that holds wins; otherwise the one `2xx`
+      or `3xx` response without `when` applies. So at most one `2xx` or `3xx` response
+      may lack `when`, and a `4xx` or `5xx` response without `when`, which is never
+      selected, cannot carry a body or headers. A response with none of these fields
+      only documents the operation, as before. The engine refuses the same when the
+      capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: rest-responses
+      functionOptions:
+        check: default
+
+  ikanos-rest-response-header-status:
+    message: "{{error}}"
+    description: >
+      A declared REST response sets `Location` only on a `201`, a `202` or a `3xx`
+      answer, and `Retry-After` only on a `429`, a `503` or a `3xx` answer: on any
+      other status, clients ignore them or read them wrong. The engine refuses the same
+      when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: rest-responses
+      functionOptions:
+        check: header-status
+
+  ikanos-rest-response-when-not-binary:
+    message: "{{error}}"
+    description: >
+      A REST operation that answers binary content (a `binary: true` media type in its
+      `responses`) streams the upstream bytes: there is no mapped output for `when` to
+      read and no body to replace. An operation that declares `download` already picks
+      its answer (a `303` to the file URL, or the output as it is). Neither can give its
+      responses `when`, a body of their own or `headers`. The engine refuses the same
+      when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: rest-responses
+      functionOptions:
+        check: binary
 

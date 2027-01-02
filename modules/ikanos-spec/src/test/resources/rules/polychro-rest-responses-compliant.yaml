@@ -1,0 +1,117 @@
+# Polychro fixture — declared REST response rules MUST NOT FIRE (#1546):
+#   - `POST /commands` selects 422 and 404 with `when`, has one default (200)
+#     and documents a 2XX range and a 502 without `when`, body or headers
+#   - `POST /created` sets `Location` on its 201 default, and `Retry-After` on
+#     a 503 with `when`
+#   - `GET /photos/{{id}}` answers binary content and selects nothing
+#   - `GET /reports` documents two 2xx responses and selects nothing
+ikanos: "1.0.0-beta12"
+info:
+  title: "Declared response compliance"
+  description: "Capability whose declared REST responses can be selected."
+capability:
+  consumes:
+    - type: "http"
+      namespace: "rules"
+      description: "Rules API."
+      baseUri: "https://rules.example.org/v1"
+      resources:
+        commands:
+          path: "/commands"
+          operations:
+            apply-command:
+              method: "POST"
+            list-reports:
+              method: "GET"
+        photos:
+          path: "/photos/{{id}}"
+          operations:
+            download-photo:
+              method: "GET"
+              outputRawFormat: "binary"
+  exposes:
+    - type: "rest"
+      port: 8080
+      namespace: "rules-rest"
+      resources:
+        commands:
+          path: "/commands"
+          description: "Commands."
+          operations:
+            apply:
+              method: "POST"
+              description: "Apply a command."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              responses:
+                "200":
+                  description: "Accepted."
+                "2XX":
+                  description: "Any success, documented only."
+                "422":
+                  description: "A rule refused the command."
+                  when: "output.ok == false"
+                  outputParameters:
+                    - type: "object"
+                      mapping: "$.body.refusal"
+                "404":
+                  description: "No such command."
+                  when: "output == null"
+                "502":
+                  description: "An upstream call failed."
+        created:
+          path: "/created"
+          description: "Created commands."
+          operations:
+            create:
+              method: "POST"
+              description: "Create a command."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              responses:
+                "201":
+                  description: "Created."
+                  headers:
+                    Location:
+                      mapping: "$.body.href"
+                "503":
+                  description: "Rules are being reloaded."
+                  when: "output.reloading == true"
+                  headers:
+                    Retry-After:
+                      mapping: "$.body.retryAfter"
+        photos:
+          path: "/photos/{{id}}"
+          description: "Photos."
+          operations:
+            get-photo:
+              method: "GET"
+              description: "Get a photo."
+              call: "rules.download-photo"
+              with:
+                id: "{{id}}"
+              responses:
+                "200":
+                  description: "The photo."
+                  content:
+                    image/jpeg:
+                      binary: true
+                "404":
+                  description: "No such photo."
+        reports:
+          path: "/reports"
+          description: "Reports."
+          operations:
+            list-reports:
+              method: "GET"
+              description: "List reports."
+              call: "rules.list-reports"
+              responses:
+                "200":
+                  description: "The reports."
+                "206":
+                  description: "Some of the reports."

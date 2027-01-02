@@ -1,0 +1,147 @@
+# Polychro fixture — declared REST response rules MUST FIRE (#1546):
+#   - ikanos-rest-response-default, twice: `POST /commands` has two 2xx
+#       responses without `when` (200, 201), and `POST /refusals` has a 503
+#       without `when` that sets a header, so it is never selected
+#   - ikanos-rest-response-header-status, twice: `Location` on the 200 of
+#       `POST /created`, `Retry-After` on the 422 of `POST /throttled`
+#   - ikanos-rest-response-when-not-binary, twice: `GET /photos/{{id}}` answers
+#       binary content and declares a 404 with `when`, and `GET /exports`
+#       declares `download` and a 404 with `when`
+ikanos: "1.0.0-beta12"
+info:
+  title: "Declared response violations"
+  description: "Capability whose declared REST responses cannot be selected."
+capability:
+  consumes:
+    - type: "http"
+      namespace: "rules"
+      description: "Rules API."
+      baseUri: "https://rules.example.org/v1"
+      resources:
+        commands:
+          path: "/commands"
+          operations:
+            apply-command:
+              method: "POST"
+        photos:
+          path: "/photos/{{id}}"
+          operations:
+            download-photo:
+              method: "GET"
+              outputRawFormat: "binary"
+  exposes:
+    - type: "rest"
+      port: 8080
+      namespace: "rules-rest"
+      resources:
+        commands:
+          path: "/commands"
+          description: "Commands."
+          operations:
+            apply:
+              method: "POST"
+              description: "Apply a command."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              responses:
+                "200":
+                  description: "Accepted."
+                "201":
+                  description: "Created."
+                "422":
+                  description: "A rule refused the command."
+                  when: "output.ok == false"
+        refusals:
+          path: "/refusals"
+          description: "Refusals."
+          operations:
+            refuse:
+              method: "POST"
+              description: "Refuse a command."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              responses:
+                "200":
+                  description: "Accepted."
+                "503":
+                  description: "Rules are being reloaded."
+                  headers:
+                    Retry-After:
+                      value: 30
+        created:
+          path: "/created"
+          description: "Created commands."
+          operations:
+            create:
+              method: "POST"
+              description: "Create a command."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              responses:
+                "200":
+                  description: "Created."
+                  headers:
+                    Location:
+                      mapping: "$.body.href"
+        throttled:
+          path: "/throttled"
+          description: "Throttled commands."
+          operations:
+            throttle:
+              method: "POST"
+              description: "Apply a command, or refuse it for now."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              responses:
+                "200":
+                  description: "Accepted."
+                "422":
+                  description: "Refused for now."
+                  when: "output.ok == false"
+                  headers:
+                    Retry-After:
+                      value: 30
+        photos:
+          path: "/photos/{{id}}"
+          description: "Photos."
+          operations:
+            get-photo:
+              method: "GET"
+              description: "Get a photo."
+              call: "rules.download-photo"
+              with:
+                id: "{{id}}"
+              responses:
+                "200":
+                  description: "The photo."
+                  content:
+                    image/jpeg:
+                      binary: true
+                "404":
+                  description: "No such photo."
+                  when: "output == null"
+        exports:
+          path: "/exports"
+          description: "Exports."
+          operations:
+            get-export:
+              method: "GET"
+              description: "Get an export file."
+              call: "rules.apply-command"
+              outputParameters:
+                - type: "object"
+                  mapping: "$.body"
+              download:
+                url: "href"
+              responses:
+                "404":
+                  description: "No such export."
+                  when: "output == null"
