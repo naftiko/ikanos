@@ -2660,7 +2660,7 @@
         },
         "required": {
           "type": "boolean",
-          "description": "Whether the parameter is required. Defaults to false, as in JSON Schema: a parameter is optional unless it says `required: true`. On an exposed tool (inline or through an aggregate flow `ref`), required parameters are listed in the tool's inputSchema `required` array, advertised to MCP clients and not enforced by Ikanos. On a consumed MCP tool, a call that lacks a required argument fails before it is sent.",
+          "description": "Whether the parameter is required. Defaults to false, as in JSON Schema: a parameter is optional unless it says `required: true`. On an exposed tool (inline or through an aggregate flow `ref`), required parameters are listed in the tool's inputSchema `required` array, and the MCP server refuses a call without them. On a consumed MCP tool, a call that lacks a required argument fails before it is sent.",
           "default": false
         },
         "enum": {
@@ -2675,11 +2675,11 @@
         },
         "minimum": {
           "type": "number",
-          "description": "Inclusive lower bound for a number or integer parameter. Advertised to MCP clients in the tool's inputSchema; not enforced by Ikanos, which does not validate tool arguments against it."
+          "description": "Inclusive lower bound for a number or integer parameter. Advertised to MCP clients in the tool's inputSchema; the MCP server refuses a call whose arguments break it."
         },
         "maximum": {
           "type": "number",
-          "description": "Inclusive upper bound for a number or integer parameter. Advertised to MCP clients in the tool's inputSchema; not enforced by Ikanos, which does not validate tool arguments against it."
+          "description": "Inclusive upper bound for a number or integer parameter. Advertised to MCP clients in the tool's inputSchema; the MCP server refuses a call whose arguments break it."
         },
         "items": {
           "$ref": "#/$defs/McpToolInputSchema",
@@ -2691,11 +2691,11 @@
         },
         "requiredProperties": {
           "$ref": "#/$defs/McpToolInputRequiredList",
-          "description": "Names of the object parameter's properties that are required. Emitted as `required` inside the parameter's schema; the parameter-level `required` stays a boolean. Advertised to MCP clients in the tool's inputSchema; not enforced by Ikanos, which does not validate tool arguments against it."
+          "description": "Names of the object parameter's properties that are required. Emitted as `required` inside the parameter's schema; the parameter-level `required` stays a boolean. Advertised to MCP clients in the tool's inputSchema; the MCP server refuses a call whose arguments break it."
         },
         "additionalProperties": {
           "type": "boolean",
-          "description": "Whether an object parameter accepts properties beyond `properties`. Advertised to MCP clients in the tool's inputSchema; not enforced by Ikanos, which does not validate tool arguments against it."
+          "description": "Whether an object parameter accepts properties beyond `properties`. Advertised to MCP clients in the tool's inputSchema; the MCP server refuses a call whose arguments break it."
         },
         "default": {
           "description": "Value used when a call leaves this optional input out or passes null, written with the input's JSON type (a string, number, boolean, array or object). Advertised to MCP clients in the tool's inputSchema, and applied before `call`, `steps` or `ref` run, so templates, `with` mappings and JSON bodies see it. On a consumed MCP tool, it is the argument sent upstream when the calling step's `with` leaves it out. `ikanos validate` and the engine reject a default that does not match `type` or `enum`. A default on a required input never applies and is reported as a warning. Only allowed on the parameter itself, not inside `items` or `properties`. Beside `schema`, it is checked against the type and enum of the expanded schema."
@@ -2724,7 +2724,7 @@
     },
     "McpToolInputSchema": {
       "type": "object",
-      "description": "Nested JSON Schema for MCP tool inputs (array items and object properties). A bounded subset of JSON Schema, copied as written into the tool's inputSchema. Unlike the parameter level, `required` here is the array of required property names. Like the parameter-level keywords, `enum`, `examples`, `format`, `minimum`, `maximum`, `required` and `additionalProperties` are advertised to MCP clients and not enforced by Ikanos. A nested schema may instead reference a schema of the `definitions` with `schema: name`, optionally with a `description` that replaces the schema's.",
+      "description": "Nested JSON Schema for MCP tool inputs (array items and object properties). A bounded subset of JSON Schema, copied as written into the tool's inputSchema. Unlike the parameter level, `required` here is the array of required property names. Like the parameter-level keywords, all are advertised to MCP clients, and the MCP server refuses a call whose arguments break the schema; `examples` and `format` are only advertised. A nested schema may instead reference a schema of the `definitions` with `schema: name`, optionally with a `description` that replaces the schema's.",
       "properties": {
         "type": {
           "type": "string",
@@ -2852,7 +2852,7 @@
     },
     "McpToolInputEnum": {
       "type": "array",
-      "description": "Allowed values, written as strings. For a number, integer or boolean parameter, each value is emitted with that type. Advertised to MCP clients in the tool's inputSchema; not enforced by Ikanos, which does not validate tool arguments against it.",
+      "description": "Allowed values, written as strings. For a number, integer or boolean parameter, each value is emitted with that type. Advertised to MCP clients in the tool's inputSchema; the MCP server refuses a call whose arguments break it.",
       "minItems": 1,
       "uniqueItems": true,
       "items": {
