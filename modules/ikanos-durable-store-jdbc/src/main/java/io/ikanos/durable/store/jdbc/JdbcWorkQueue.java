@@ -93,13 +93,37 @@ final class JdbcWorkQueue implements WorkQueue {
             }
             Optional<Lease> lease = take(c, new ExecutionId(next), owner, now, leaseFor);
             if (lease.isPresent()) {
+                // Due again at the lease's expiry, until its owner dequeues it
                 try (PreparedStatement s = c.prepareStatement(
-                        "DELETE FROM work_queue WHERE execution_id = ?")) {
-                    s.setString(1, next);
+                        "UPDATE work_queue SET due_at = ? WHERE execution_id = ?")) {
+                    JdbcDatabase.setInstant(s, 1, lease.get().expiresAt());
+                    s.setString(2, next);
                     s.executeUpdate();
                 }
             }
             return lease;
+        });
+    }
+
+    @Override
+    public boolean dequeue(ExecutionId executionId, Instant dueAt) {
+        return database.call(c -> {
+            try (PreparedStatement s = c.prepareStatement(
+                    "DELETE FROM work_queue WHERE execution_id = ? AND due_at = ?")) {
+                s.setString(1, executionId.value());
+                JdbcDatabase.setInstant(s, 2, dueAt);
+                if (s.executeUpdate() == 0) {
+                    return false;
+                }
+            }
+            // The head its claims fenced, when it journaled nothing (a timer): no row is left
+            // behind per timer
+            try (PreparedStatement s = c.prepareStatement(
+                    "DELETE FROM journal_heads WHERE execution_id = ? AND last_sequence = 0")) {
+                s.setString(1, executionId.value());
+                s.executeUpdate();
+            }
+            return true;
         });
     }
 

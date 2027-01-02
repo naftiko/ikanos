@@ -139,6 +139,15 @@ final class TriggeredExecutions {
     static final String EVENT = "event";
     static final String INPUTS = "inputs";
 
+    /** What a stateful trigger's state took in for an execution, recorded with its input. */
+    static final String COLLECTED = "collected";
+
+    /**
+     * How long the key of a stateful trigger's start is kept: as long as the store keeps the
+     * execution, since the key names what its state collected, never a later event.
+     */
+    static final Duration COLLECTED_TTL = Duration.ofDays(36_500);
+
     private static final Logger LOGGER = Logger.getLogger(TriggeredExecutions.class.getName());
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final AttributeKey<String> ATTR_EVENT_NAME =
@@ -265,9 +274,59 @@ final class TriggeredExecutions {
         if (runner == null) {
             return startDirect(trigger, key, ttl, event, inputs, lane);
         }
+        return startRecorded(trigger, key, ttl, event, inputs, lane, List.of());
+    }
+
+    /**
+     * Starts the flow of a stateful trigger once for {@code key}, which identifies what its
+     * state collected (a window, a correlation, a period), whenever asked again: a repeat is
+     * dropped for as long as the store keeps the execution. Recorded when this returns.
+     *
+     * @param event the envelope recorded with the execution: one the state built, or the event
+     *        that started it
+     * @param inputs the flow's inputs, already read from what the state collected
+     * @param collected what the state took in for this start, recorded with it so that a repeat
+     *        can find it ({@link #collected})
+     * @return whether an execution was started
+     */
+    boolean startCollected(FlowTrigger trigger, String key, EventEnvelope event,
+            Map<String, Object> inputs, List<String> collected) {
+        if (draining.get()) {
+            throw new IllegalStateException("The capability is stopping: no execution starts");
+        }
+        if (runner == null) {
+            throw new IllegalStateException("A stateful trigger needs a durability store");
+        }
+        return startRecorded(trigger, key, COLLECTED_TTL, event, inputs, trigger.lane(event),
+                collected);
+    }
+
+    /**
+     * What the execution {@link #startCollected} started for {@code key} recorded it collected;
+     * empty when there is none, or it recorded nothing.
+     */
+    List<String> collected(FlowTrigger trigger, String key) {
+        if (runner == null) {
+            return List.of();
+        }
+        JsonNode input = runner.input(new ExecutionId(baseId(trigger.ref(), key)))
+                .map(JsonNode.class::cast).orElse(null);
+        List<String> collected = new ArrayList<>();
+        if (input != null) {
+            input.path(COLLECTED).forEach(path -> collected.add(path.asString()));
+        }
+        return collected;
+    }
+
+    private boolean startRecorded(FlowTrigger trigger, String key, Duration ttl,
+            EventEnvelope event, Map<String, Object> inputs, String lane,
+            List<String> collected) {
         ObjectNode input = MAPPER.createObjectNode();
         input.set(EVENT, event.toJson());
         input.set(INPUTS, MAPPER.valueToTree(inputs));
+        if (!collected.isEmpty()) {
+            input.set(COLLECTED, MAPPER.valueToTree(collected));
+        }
         String base = baseId(trigger.ref(), key);
         for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
             ExecutionId id = new ExecutionId(generation == 1 ? base : base + "~" + generation);

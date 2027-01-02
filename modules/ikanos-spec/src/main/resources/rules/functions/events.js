@@ -34,6 +34,12 @@
  *   - "event-ordered-source": a trigger with `on.ordered` on an event that carries no ordering
  *                       key (`key`: a consumed source without `key`) or no partition
  *                       (`partition`: a source that is not a Kafka one), or on a contract.
+ *   - "event-ordered-redundant": a trigger with `on.ordered` and `correlate` or `window`, which
+ *                       start one execution per key or window already.
+ *   - "event-stateful-durability": a stateful trigger (`correlate`, `window`, `debounce`,
+ *                       `throttle`) under durability mode `none`, which keeps no state; with
+ *                       `functionOptions.mode: memory`, one under `memory`, whose state a
+ *                       restart loses.
  *
  * Messages never quote a secret's value.
  */
@@ -82,6 +88,10 @@ export default function events(document, options) {
     checkKindTrigger(document, results);
   } else if (check === "event-ordered-source") {
     checkOrderedSource(document, results);
+  } else if (check === "event-ordered-redundant") {
+    checkOrderedRedundant(document, results);
+  } else if (check === "event-stateful-durability") {
+    checkStatefulDurability(document, options.mode === "memory" ? "memory" : "none", results);
   } else if (check === "webhook-secret-binds") {
     webhooks(document, (hooks, path) => secrets(hooks).forEach((secret, index) => {
       if (typeof secret === "string" && secret.replace(TAG, "").trim() !== "") {
@@ -589,16 +599,74 @@ function checkKindTrigger(document, results) {
     }
     producers.get(event).push({ flow, path });
   }));
-  // Only what flows can declare today is checked: a projection waits for window triggers
-  // (on.window), and correlating triggers (on.correlate) will also satisfy a derived event.
   contracts(document, (name, contract, path) => {
     const flows = producers.get(name) || [];
     if (contract.kind === "derived" && !flows.some(({ flow, path: flowPath }) =>
-        allSteps(flow.steps, flowPath.concat("steps"), []).some(({ step }) => step.type === "await"))) {
+        (isObject(flow.on) && typeof flow.on.correlate === "string")
+        || allSteps(flow.steps, flowPath.concat("steps"), []).some(({ step }) => step.type === "await"))) {
       results.push({
-        message: "Event contract '" + name + "' is derived, but no flow that awaits another "
-          + "event (an await step) emits it: a derived event follows from several.",
+        message: "Event contract '" + name + "' is derived, but no correlating flow (on.correlate) "
+          + "and no flow that awaits another event (an await step) emits it: a derived event "
+          + "follows from several.",
         path: path.concat("kind"),
+      });
+    }
+    if (contract.kind === "projection" && !flows.some(({ flow }) =>
+        isObject(flow.on) && isObject(flow.on.window))) {
+      results.push({
+        message: "Event contract '" + name + "' is a projection, but no flow with a window "
+          + "trigger (on.window) emits it: a projection summarizes the events of a window.",
+        path: path.concat("kind"),
+      });
+    }
+  });
+}
+
+/** The stateful options a trigger declares: `correlate`, `window`, `debounce`, `throttle`. */
+function statefulOptions(on) {
+  if (!isObject(on)) {
+    return [];
+  }
+  return ["correlate", "window", "debounce", "throttle"].filter((option) => on[option] !== undefined);
+}
+
+function checkStatefulDurability(document, flagged, results) {
+  const mode = controlMode(document);
+  if (mode !== flagged) {
+    return;
+  }
+  namedFlows(document, (flowName, flow, path) => {
+    const options = statefulOptions(flow.on);
+    if (options.length === 0) {
+      return;
+    }
+    results.push({
+      message: mode === "none"
+        ? "The trigger of flow '" + flowName + "' keeps state (" + options[0] + "), which "
+          + "durability mode 'none' has no store for: the engine refuses it. Declare 'local', or "
+          + "'memory' to keep it in process memory."
+        : "The trigger of flow '" + flowName + "' keeps state (" + options[0] + ") under "
+          + "durability mode 'memory': a restart loses the events it holds. Declare 'local' or "
+          + "'distributed' to keep them.",
+      path: path.concat("on", options[0]),
+    });
+  });
+}
+
+function checkOrderedRedundant(document, results) {
+  namedFlows(document, (flowName, flow, path) => {
+    const on = flow.on;
+    if (!isObject(on) || typeof on.ordered !== "string") {
+      return;
+    }
+    const option = ["correlate", "window"].find((name) => on[name] !== undefined);
+    if (option !== undefined) {
+      results.push({
+        message: "The trigger of flow '" + flowName + "' is ordered and declares " + option
+          + ", which starts one execution per " + (option === "window" ? "window" : "correlation")
+          + " already: ordering its starts by the last event's " + on.ordered
+          + " rarely matters. Remove ordered.",
+        path: path.concat("on", "ordered"),
       });
     }
   });

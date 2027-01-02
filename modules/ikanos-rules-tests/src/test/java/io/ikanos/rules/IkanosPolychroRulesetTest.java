@@ -3402,15 +3402,38 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void kindTriggerRuleShouldWarnOnADerivedEventNoAwaitingFlowEmits() {
+    public void kindTriggerRuleShouldWarnOnADerivedOrProjectionEventNoFittingFlowEmits() {
         assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-kind-trigger", List.of(
-            CONTRACTS + "builds-summarized.kind"));
+            CONTRACTS + "builds-summarized.kind", CONTRACTS + "builds-tallied.kind"));
+    }
+
+    @Test
+    public void statefulMemoryRuleShouldWarnOnAWindowUnderMemory() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-stateful-memory", List.of(
+            FLOWS + "tally-pushes.on.window"));
+    }
+
+    @Test
+    public void statefulDurabilityRuleShouldFireOnACorrelationUnderNone() {
+        assertFiresOn("rules/polychro-events-stateful-none.yaml",
+            "ikanos-event-stateful-durability", List.of(FLOWS + "clear-departure.on.correlate"));
+    }
+
+    @Test
+    public void statefulDurabilityRuleShouldNotFireUnderMemory() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-stateful-durability", List.of());
+    }
+
+    @Test
+    public void orderedRedundantRuleShouldWarnOnAnOrderedWindow() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-ordered-redundant", List.of(
+            FLOWS + "tally-pushes.on.ordered"));
     }
 
     @Test
     public void orderedSourceRuleShouldFireOnAnOrderedTriggerOnASourceWithoutKey() {
         assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-ordered-source", List.of(
-            FLOWS + "track-issue.on.ordered"));
+            FLOWS + "tally-pushes.on.ordered", FLOWS + "track-issue.on.ordered"));
     }
 
     @Test

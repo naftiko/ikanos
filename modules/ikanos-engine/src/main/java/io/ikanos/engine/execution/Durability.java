@@ -430,6 +430,14 @@ public final class Durability implements AutoCloseable {
         return runner;
     }
 
+    /**
+     * The stores of the durable modes, or {@code null} under {@code none}: what the stateful
+     * triggers of MCP Events keep their state and timers in.
+     */
+    public Stores stores() {
+        return stores;
+    }
+
     /** The event log of the durable modes' store, or {@code null} under {@code none}. */
     public EventLog events() {
         return stores == null ? null : stores.events();

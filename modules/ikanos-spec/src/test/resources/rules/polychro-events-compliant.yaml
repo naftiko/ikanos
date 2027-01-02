@@ -101,7 +101,61 @@ capability:
           outputParameters:
             imo: { type: string, required: true }
             berth: { type: string }
+        departures-tallied:
+          description: The departures of each hour were counted
+          kind: projection
+          outputParameters:
+            count: { type: integer, required: true }
+        ship-registered-and-departed:
+          description: A registered ship departed within the day
+          kind: derived
+          outputParameters:
+            imo: { type: string, required: true }
       flows:
+        tally-departures:
+          description: Counts the departures of each hour
+          on:
+            event: voyages.ship-departed
+            window: { kind: tumbling, sizeMs: 3600000 }
+            maxEvents: 1000
+            with: { count: "$.window.count" }
+          inputParameters:
+            count: { type: integer, description: The departures, required: true }
+          steps:
+            - name: publish
+              type: emit
+              event: voyages.departures-tallied
+              with: { count: "{{count}}" }
+        correlate-departure:
+          description: Publishes the ships registered then departed within a day
+          on:
+            events: [registry.ship-registered, voyages.ship-departed]
+            correlate: "$.data.imo"
+            complete: all
+            withinMs: 86400000
+            maxEvents: 10
+            with: { imo: "$.correlation.key" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: publish
+              type: emit
+              event: voyages.ship-registered-and-departed
+              with: { imo: "{{imo}}" }
+        settle-position:
+          description: Records a ship's position once it stopped moving for a minute
+          on:
+            event: ais.positions
+            groupBy: "$.data.imo"
+            debounce: 60000
+            with: { imo: "$.data.imo" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: get-ship
+              type: call
+              what: registry.get-ship
+              with: { imo_number: "{{imo}}" }
         record-departure:
           description: Records a departure reported by the registry
           on:
