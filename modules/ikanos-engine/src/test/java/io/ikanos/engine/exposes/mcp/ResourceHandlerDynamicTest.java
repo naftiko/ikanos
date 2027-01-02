@@ -14,7 +14,6 @@
 package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
@@ -111,11 +110,12 @@ class ResourceHandlerDynamicTest {
             assertEquals("\"Alice\"", mappedContent.get(0).text);
             assertEquals("application/json", mappedContent.get(0).mimeType);
 
-            List<ResourceHandler.ResourceContent> rawContent =
+            // A mapping that finds nothing is null, never the raw upstream answer (#1547)
+            List<ResourceHandler.ResourceContent> unmatchedContent =
                     handler.read("data://users/u-2/raw");
-            assertEquals(1, rawContent.size());
-            assertTrue(rawContent.get(0).text.contains("\"id\":\"u-2\""));
-            assertEquals("application/json", rawContent.get(0).mimeType);
+            assertEquals(1, unmatchedContent.size());
+            assertEquals("null", unmatchedContent.get(0).text);
+            assertEquals("application/json", unmatchedContent.get(0).mimeType);
         } finally {
             server.stop();
         }

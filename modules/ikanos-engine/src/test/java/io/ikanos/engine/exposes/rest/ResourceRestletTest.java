@@ -248,6 +248,54 @@ public class ResourceRestletTest {
   }
 
   @Test
+  public void mapOutputParametersShouldAnswerJsonNullWhenTheBodyMappingFindsNothing()
+      throws Exception {
+    Capability capability = capabilityFromYaml(minimalCapabilityYaml());
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+    RestServerOperationSpec operation = new RestServerOperationSpec();
+    OutputParameterSpec firstRow = new OutputParameterSpec();
+    firstRow.setType("object");
+    firstRow.setIn("body");
+    firstRow.setMapping("$.rows[0]");
+    operation.getOutputParameters().add(firstRow);
+    Response clientResponse = new Response(new Request(Method.GET, "http://localhost/internal"));
+    clientResponse.setEntity("{\"rows\":[],\"rowCount\":0}", MediaType.APPLICATION_JSON);
+
+    String mapped = restlet.mapOutputParameters(operation,
+        new HttpConsumedResult(null, clientResponse));
+
+    assertEquals("null", mapped);
+  }
+
+  @Test
+  public void sendResponseShouldAnswerNullRatherThanTheRawDocumentWhenTheMappingFindsNothing()
+      throws Exception {
+    Capability capability = capabilityFromYaml(minimalCapabilityYaml());
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+    RestServerOperationSpec operation = new RestServerOperationSpec();
+    OutputParameterSpec firstRow = new OutputParameterSpec();
+    firstRow.setType("object");
+    firstRow.setIn("body");
+    firstRow.setMapping("$.rows[0]");
+    operation.getOutputParameters().add(firstRow);
+    Response clientResponse = new Response(new Request(Method.GET, "http://localhost/internal"));
+    clientResponse.setEntity("{\"rows\":[],\"rowCount\":0}", MediaType.APPLICATION_JSON);
+    Response response = new Response(new Request(Method.GET, "http://localhost/test"));
+
+    restlet.sendResponse(operation, response, new HttpConsumedResult(null, clientResponse));
+
+    assertEquals("null", response.getEntity().getText(),
+        "The raw document never reaches the caller (#1547)");
+    assertEquals(MediaType.APPLICATION_JSON, response.getEntity().getMediaType());
+  }
+
+  @Test
   public void canBuildMockResponseShouldCheckNestedConstValues() throws Exception {
     Capability capability = capabilityFromYaml(minimalCapabilityYaml());
     RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)

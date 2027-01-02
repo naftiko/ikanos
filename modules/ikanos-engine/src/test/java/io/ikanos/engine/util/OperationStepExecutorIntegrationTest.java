@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.ServerSocket;
 import java.util.List;
@@ -189,6 +190,75 @@ public class OperationStepExecutorIntegrationTest {
                 "\"user\":{\"id\":\"u-1\"}}", List.of(missing, match));
 
         assertEquals("\"u-1\"", mapped);
+    }
+
+    @Test
+    public void applyOutputMappingsShouldAnswerJsonNullWhenNoMappingFindsAnything()
+            throws Exception {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityFromYaml("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      address: "localhost"
+                      port: 0
+                      namespace: "dummy"
+                      resources:
+                        - path: "/dummy"
+                          operations:
+                            - method: "GET"
+                              name: "dummy"
+                  consumes: []
+                """.formatted(schemaVersion)));
+        OutputParameterSpec firstRow = new OutputParameterSpec();
+        firstRow.setType("object");
+        firstRow.setMapping("$.rows[0]");
+
+        String mapped = executor.applyOutputMappings("{\"rows\":[],\"rowCount\":0}",
+                List.of(firstRow));
+
+        assertEquals("null", mapped,
+                "A mapping that finds nothing is null, never the raw document (#1547)");
+    }
+
+    @Test
+    public void applyOutputMappingsShouldFallBackWhenTheDocumentIsAScalar() throws Exception {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityFromYaml("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      address: "localhost"
+                      port: 0
+                      namespace: "dummy"
+                      resources:
+                        - path: "/dummy"
+                          operations:
+                            - method: "GET"
+                              name: "dummy"
+                  consumes: []
+                """.formatted(schemaVersion)));
+        OutputParameterSpec items = new OutputParameterSpec();
+        items.setType("array");
+        items.setMapping("$.items");
+
+        // An upstream MCP tool that answers plain text, read as a string document
+        String mapped = executor.applyOutputMappings("\"No items found\"", List.of(items));
+
+        assertNull(mapped, "A scalar document falls back to the raw text, never null (#1547)");
+    }
+
+    @Test
+    public void declaresMappingShouldBeFalseForANamedOutputWithoutMapping() {
+        OutputParameterSpec named = new OutputParameterSpec();
+        named.setName("name");
+        named.setType("string");
+        OutputParameterSpec mapped = new OutputParameterSpec();
+        mapped.setType("object");
+        mapped.setMapping("$.rows[0]");
+
+        assertFalse(OperationStepExecutor.declaresMapping(named));
+        assertTrue(OperationStepExecutor.declaresMapping(mapped));
     }
 
     @Test

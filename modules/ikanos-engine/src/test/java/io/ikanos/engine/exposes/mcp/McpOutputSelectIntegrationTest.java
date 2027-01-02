@@ -129,6 +129,32 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void handleToolCallShouldAnswerNullNotTheRawResponseWhenAMappingFindsNothing() {
+        JsonNode result = callTool("invoice-summary", "RAF-1");
+
+        assertFalse(result.path("isError").asBoolean(), result::toString);
+        assertEquals("null", result.path("content").get(0).path("text").asString(),
+                "A mapping that finds nothing never forwards the raw response (#1547)");
+    }
+
+    @Test
+    void handleToolCallShouldAnswerTheUpstreamErrorWhenAMappingFindsNothingInIt() {
+        JsonNode result = callTool("invoice-summary", "DENIED");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("invalid API key"), result::toString);
+    }
+
+    @Test
+    void readResourceShouldAnswerNullNotTheRawResponseWhenAMappingFindsNothing() {
+        JsonNode response = readResource("lago://summary");
+
+        JsonNode contents = response.path("result").path("contents");
+        assertEquals("null", contents.get(0).path("text").asString(), response::toString);
+    }
+
+    @Test
     void handleToolCallShouldSelectThroughAReferencedFlow() throws Exception {
         JsonNode result = callTool("find-invoice-flow", "RAF-12");
 
@@ -311,7 +337,24 @@ public class McpOutputSelectIntegrationTest {
                         find-invoice-flow:
                           description: "Find an invoice by its number, through the billing flow."
                           ref: billing.find-invoice
+                        invoice-summary:
+                          description: "Return the summary of the invoices, or null."
+                          inputParameters:
+                            invoice_number: { type: string, required: true, description: "Invoice number." }
+                          call: lago.list-invoices
+                          with:
+                            search_term: "{{invoice_number}}"
+                          outputParameters:
+                            - type: object
+                              mapping: "$.summary"
                       resources:
+                        summary:
+                          uri: "lago://summary"
+                          description: "The summary of the invoices"
+                          call: lago.list-invoices
+                          outputParameters:
+                            - type: object
+                              mapping: "$.summary"
                         invoice:
                           uri: "lago://invoices/{number}"
                           description: "The invoice with a number"
