@@ -24,9 +24,17 @@ import java.util.Objects;
  * @param value the subscription, encoded and encrypted by the engine
  * @param expiresAt when it expires unless refreshed, or {@code null} for never
  * @param createdAt when it was first stored
+ * @param cursor its delivery position, kept apart from the value so that a replica saves it
+ *        alone ({@link SubscriptionStore#updateCursor}), or {@code null} when none was saved apart
  */
 public record StoredSubscription(String id, String name, byte[] value, Instant expiresAt,
-        Instant createdAt) {
+        Instant createdAt, String cursor) {
+
+    /** A subscription with no cursor saved apart from its value. */
+    public StoredSubscription(String id, String name, byte[] value, Instant expiresAt,
+            Instant createdAt) {
+        this(id, name, value, expiresAt, createdAt, null);
+    }
 
     public StoredSubscription {
         Objects.requireNonNull(id, "id");
@@ -45,12 +53,14 @@ public record StoredSubscription(String id, String name, byte[] value, Instant e
     public boolean equals(Object other) {
         return other instanceof StoredSubscription that && id.equals(that.id)
                 && name.equals(that.name) && java.util.Arrays.equals(value, that.value)
-                && Objects.equals(expiresAt, that.expiresAt) && createdAt.equals(that.createdAt);
+                && Objects.equals(expiresAt, that.expiresAt) && createdAt.equals(that.createdAt)
+                && Objects.equals(cursor, that.cursor);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, name, java.util.Arrays.hashCode(value), expiresAt, createdAt);
+        return Objects.hash(id, name, java.util.Arrays.hashCode(value), expiresAt, createdAt,
+                cursor);
     }
 
     @Override

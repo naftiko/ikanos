@@ -15,6 +15,7 @@ package io.ikanos.engine.events;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -59,16 +60,41 @@ import tools.jackson.databind.node.ObjectNode;
  * call itself durable, so Restlet grants no subscription without expiry: every client
  * refreshes, and finds out.</p>
  *
- * <p>One replica at a time delivers a subscription. Restlet's events extension picks up the
- * stored subscriptions no pump of its delivers ({@link #list}); this store lists only those
- * whose delivery lease this replica holds or can take, and takes the lease of a subscription it
- * stores, so the replica that took a subscription delivers it until it stops, and another one
- * takes it over once the lease expired.</p>
+ * <p>One replica at a time delivers a subscription. Restlet's events extension asks
+ * {@link #claim} before it starts delivering one, on a subscribe, a refresh or a recovery pass,
+ * and again on each recovery pass (every minute) for those it delivers, stopping on false: a
+ * claim takes or renews this replica's delivery lease in one conditional write, and says no
+ * while another replica holds it. This store also takes the lease of a subscription it stores,
+ * so the replica that took a subscription delivers it until it stops, and another one takes it
+ * over once the lease expired; listing ({@link #list}) takes no lease. When the store fails, a
+ * claim fails too, which keeps a running delivery, until a lease has gone by, less two recovery
+ * periods ({@link #CLAIM_MARGIN}), since this replica last held the lease: the claim then says
+ * no, so the delivery stops before another replica may take the subscription over. Restlet
+ * 3.0.0-m5 reads the subscription ({@link #get}) before that claim on a recovery pass and keeps
+ * the pump when the read fails, so a replica cut off from the store keeps delivering through the
+ * outage, and alongside the new holder until its first pass once reconnected (at least once,
+ * never losing an acknowledged event): Restlet asking the claim even when the read fails would
+ * close it.</p>
+ *
+ * <p>The delivery cursor is kept apart from the sealed value ({@link #updateCursor}), saved alone
+ * by the replica holding the lease, so that a refresh another replica stores meanwhile keeps its
+ * expiry and secret, and a cursor that refresh read before does not undo the one saved.</p>
  */
 public final class StoredSubscriptions implements McpEventSubscriptionStore {
 
-    /** How long a delivery lease lasts; renewed each time the subscriptions are listed. */
-    static final Duration LEASE = Duration.ofMinutes(3);
+    /**
+     * How long a delivery lease lasts; renewed on each claim, which Restlet makes on every
+     * recovery pass (each minute) for the subscriptions it delivers.
+     */
+    static final Duration LEASE = Duration.ofMinutes(5);
+    /**
+     * How long before its lease would end a replica that cannot reach the store stops claiming
+     * a subscription: two recovery periods, since Restlet runs its passes a minute apart from the
+     * end of the previous one, and a claim against a failing store blocks until it fails. The
+     * replica so stops delivering, on the first pass after a lease less this margin went by,
+     * before another replica may take the lease.
+     */
+    static final Duration CLAIM_MARGIN = Duration.ofMinutes(2);
 
     private static final Logger LOGGER = Logger.getLogger(StoredSubscriptions.class.getName());
     private static final ObjectMapper JSON = IkanosMappers.json();
@@ -113,6 +139,9 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
     }
     private volatile Consumer<Broken> onBroken = broken -> {
     };
+    /** When this replica last asked for each lease it then held, by subscription. */
+    private final Map<String, Instant> leasedAt = new ConcurrentHashMap<>();
+    private volatile Clock clock = Clock.systemUTC();
 
     /**
      * @param key the capability's sealing key
@@ -133,11 +162,16 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
     }
 
     /**
-     * Sets what is told each subscription found broken when this replica lists it for delivery:
+     * Sets what is told each subscription found broken when this replica claims it for delivery:
      * the events runtime ends it with {@code schema_changed}.
      */
     void onBroken(Consumer<Broken> listener) {
         this.onBroken = listener;
+    }
+
+    /** Sets the clock that times the leases this replica holds, for tests. */
+    void setClock(Clock clock) {
+        this.clock = clock;
     }
 
     /** Sets the current schemas of the event types, by name. */
@@ -172,9 +206,104 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
     public Mono<Void> put(McpEventSubscription subscription) {
         return Mono.<Void>fromRunnable(() -> {
             store.put(new StoredSubscription(subscription.id(), subscription.name(),
-                    seal(subscription), subscription.expiresAt(), subscription.createdAt()));
-            store.claim(subscription.id(), owner, LEASE);
+                    seal(subscription), subscription.expiresAt(), subscription.createdAt(),
+                    subscription.cursor()));
+            lease(subscription.id());
         }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * Saves the cursor alone, in one conditional write, unless another replica took the
+     * subscription over: it saves its own.
+     */
+    @Override
+    public Mono<Void> updateCursor(String id, String cursor) {
+        return Mono.<Void>fromRunnable(() -> {
+            if (!store.updateCursor(id, owner, cursor)) {
+                LOGGER.log(Level.FINE, () -> "The cursor of event subscription '" + id
+                        + "' was not saved: it is gone or another replica delivers it");
+            }
+        }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * Whether this replica delivers subscription {@code id}: it takes or renews the delivery
+     * lease, and says no while another replica holds it. A subscription not stored yet is
+     * claimed by the replica storing it, which takes its lease once stored ({@link #put}). When
+     * the store fails, the claim fails, which keeps a running delivery, until this replica can
+     * no longer be sure it still holds the lease: it then says no. A subscription this replica
+     * holds is judged against the current schemas, whoever delivered it before, and told when it
+     * broke ({@link #onBroken}).
+     */
+    @Override
+    public Mono<Boolean> claim(String id) {
+        return Mono.fromCallable(() -> claimed(id)).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    boolean claimed(String id) {
+        try {
+            if (lease(id)) {
+                judge(id);
+                return true;
+            }
+            return store.get(id).isEmpty();
+        } catch (RuntimeException e) {
+            Instant at = leasedAt.get(id);
+            if (at == null || !clock.instant().isBefore(at.plus(LEASE).minus(CLAIM_MARGIN))) {
+                leasedAt.remove(id);
+                LOGGER.log(Level.WARNING, e, () -> "Unable to renew the delivery lease of event"
+                        + " subscription '" + id + "'; it is no longer delivered here");
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Tells a subscription this replica delivers when it was made against schemas that changed
+     * incompatibly since; a store failure here leaves it to the next claim.
+     */
+    private void judge(String id) {
+        try {
+            store.get(id).ifPresent(stored -> {
+                JsonNode fields = fields(stored);
+                Broken broken = fields == null ? null : judge(stored, fields);
+                if (broken != null && tell(id)) {
+                    onBroken.accept(broken);
+                }
+            });
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, e, () -> "Event subscription '" + id + "' not judged");
+        }
+    }
+
+    /**
+     * Gives up the delivery leases this replica holds, as it stops: a lease of no length, which
+     * another replica takes on its next recovery pass instead of once the lease expired. A store
+     * failure leaves the rest to expire.
+     */
+    void release() {
+        for (String id : List.copyOf(leasedAt.keySet())) {
+            try {
+                store.claim(id, owner, Duration.ZERO);
+                leasedAt.remove(id);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.FINE, e, () -> "The delivery lease of event subscription '" + id
+                        + "' is left to expire");
+                return;
+            }
+        }
+    }
+
+    /** Takes or renews the delivery lease of a subscription, and notes when, if held. */
+    private boolean lease(String id) {
+        Instant asked = clock.instant();
+        if (store.claim(id, owner, LEASE)) {
+            leasedAt.put(id, asked);
+            return true;
+        }
+        leasedAt.remove(id);
+        return false;
     }
 
     @Override
@@ -182,28 +311,23 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         return Mono.fromCallable(() -> {
             sealedWith.remove(id);
             ending.remove(id);
+            leasedAt.remove(id);
             return store.delete(id);
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
+    /**
+     * The stored subscriptions to event {@code name} this store can open, whoever delivers them:
+     * Restlet claims each one before delivering it ({@link #claim}).
+     */
     @Override
     public Flux<McpEventSubscription> list(String name) {
         return Mono.fromCallable(() -> {
-            List<McpEventSubscription> delivered = new ArrayList<>();
+            List<McpEventSubscription> listed = new ArrayList<>();
             for (StoredSubscription stored : store.list(name)) {
-                if (store.claim(stored.id(), owner, LEASE)) {
-                    open(stored).ifPresent(subscription -> {
-                        delivered.add(subscription);
-                        // Judged once this replica delivers it, whoever held it before
-                        JsonNode fields = fields(stored);
-                        Broken broken = fields == null ? null : judge(stored, fields);
-                        if (broken != null && tell(stored.id())) {
-                            onBroken.accept(broken);
-                        }
-                    });
-                }
+                open(stored).ifPresent(listed::add);
             }
-            return delivered;
+            return listed;
         }).subscribeOn(Schedulers.boundedElastic()).flatMapMany(Flux::fromIterable);
     }
 
@@ -248,7 +372,7 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
                 JSON.convertValue(fields.path("arguments"), LinkedHashMap.class),
                 text(fields, "url"), text(fields, "secret"), text(fields, "previousSecret"),
                 instant(fields, "previousSecretUntil"), instant(fields, "expiresAt"),
-                instant(fields, "createdAt"), text(fields, "cursor"));
+                instant(fields, "createdAt"), cursor(stored, fields));
         access.restore(subscription.principal(), subscription.name(),
                 instant(fields, "grantUntil"));
         Schemas schemas = schemasOf(fields);
@@ -339,7 +463,7 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
             } else {
                 view.put("principal", text(fields, "principal"));
                 view.put("callbackOrigin", origin(text(fields, "url")));
-                view.put("cursor", text(fields, "cursor"));
+                view.put("cursor", cursor(stored, fields));
             }
             views.add(view);
         }
@@ -366,6 +490,14 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /**
+     * The delivery cursor of a stored subscription: the one saved apart, else the one sealed, as
+     * in a subscription stored before the cursor was kept apart.
+     */
+    private static String cursor(StoredSubscription stored, JsonNode fields) {
+        return stored.cursor() != null ? stored.cursor() : text(fields, "cursor");
     }
 
     private static byte[] aad(String id) {

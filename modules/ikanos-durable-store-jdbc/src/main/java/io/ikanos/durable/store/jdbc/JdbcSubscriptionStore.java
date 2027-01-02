@@ -35,7 +35,15 @@ import io.ikanos.durable.store.SubscriptionStore;
  */
 final class JdbcSubscriptionStore implements SubscriptionStore {
 
-    private static final String COLUMNS = "id, name, data, expires_at, created_at";
+    private static final String COLUMNS =
+            "id, name, data, expires_at, created_at, delivery_cursor";
+    /**
+     * The stored cursor stays when it is set and the subscription replaced has the same creation
+     * time: a refresh writes back the cursor it read ({@link SubscriptionStore#put}).
+     */
+    private static final String KEPT_CURSOR = "CASE WHEN event_subscriptions.created_at = %s"
+            + " AND event_subscriptions.delivery_cursor IS NOT NULL"
+            + " THEN event_subscriptions.delivery_cursor ELSE %s END";
 
     private final JdbcDatabase database;
     /** The clock to read time from, or {@code null} to read the database's own. */
@@ -69,17 +77,66 @@ final class JdbcSubscriptionStore implements SubscriptionStore {
     public void put(StoredSubscription subscription) {
         database.call(c -> {
             // Only the subscription's own columns: the lease stays with whoever holds it
-            try (PreparedStatement s = c.prepareStatement(database.dialect().upsert(
-                    "event_subscriptions", List.of("id"), "id", "name", "data", "expires_at",
-                    "created_at"))) {
-                s.setString(1, subscription.id());
-                s.setString(2, subscription.name());
-                s.setBytes(3, subscription.value());
-                JdbcDatabase.setInstant(s, 4, subscription.expiresAt());
-                JdbcDatabase.setInstant(s, 5, subscription.createdAt());
+            if (database.dialect().isShared()) {
+                try (PreparedStatement s = c.prepareStatement("INSERT INTO event_subscriptions"
+                        + " (id, name, data, expires_at, created_at, delivery_cursor)"
+                        + " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET"
+                        + " name = EXCLUDED.name, data = EXCLUDED.data,"
+                        + " expires_at = EXCLUDED.expires_at, delivery_cursor = "
+                        + KEPT_CURSOR.formatted("EXCLUDED.created_at", "EXCLUDED.delivery_cursor")
+                        + ", created_at = EXCLUDED.created_at")) {
+                    bind(s, subscription);
+                    s.executeUpdate();
+                }
+                return null;
+            }
+            // H2 serves one process, under one connection: update, else insert
+            try (PreparedStatement s = c.prepareStatement("UPDATE event_subscriptions SET"
+                    + " name = ?, data = ?, expires_at = ?, delivery_cursor = "
+                    + KEPT_CURSOR.formatted("?", "?") + ", created_at = ? WHERE id = ?")) {
+                s.setString(1, subscription.name());
+                s.setBytes(2, subscription.value());
+                JdbcDatabase.setInstant(s, 3, subscription.expiresAt());
+                JdbcDatabase.setInstant(s, 4, subscription.createdAt());
+                s.setString(5, subscription.cursor());
+                JdbcDatabase.setInstant(s, 6, subscription.createdAt());
+                s.setString(7, subscription.id());
+                if (s.executeUpdate() > 0) {
+                    return null;
+                }
+            }
+            try (PreparedStatement s = c.prepareStatement("INSERT INTO event_subscriptions"
+                    + " (id, name, data, expires_at, created_at, delivery_cursor)"
+                    + " VALUES (?, ?, ?, ?, ?, ?)")) {
+                bind(s, subscription);
                 s.executeUpdate();
             }
             return null;
+        });
+    }
+
+    private static void bind(PreparedStatement s, StoredSubscription subscription)
+            throws SQLException {
+        s.setString(1, subscription.id());
+        s.setString(2, subscription.name());
+        s.setBytes(3, subscription.value());
+        JdbcDatabase.setInstant(s, 4, subscription.expiresAt());
+        JdbcDatabase.setInstant(s, 5, subscription.createdAt());
+        s.setString(6, subscription.cursor());
+    }
+
+    @Override
+    public boolean updateCursor(String id, String owner, String cursor) {
+        return database.call(c -> {
+            // The cursor alone, unless another owner took the subscription over
+            try (PreparedStatement s = c.prepareStatement("UPDATE event_subscriptions SET "
+                    + "delivery_cursor = ? WHERE id = ? AND (lease_owner IS NULL "
+                    + "OR lease_owner = ?)")) {
+                s.setString(1, cursor);
+                s.setString(2, id);
+                s.setString(3, owner);
+                return s.executeUpdate() > 0;
+            }
         });
     }
 
@@ -142,6 +199,7 @@ final class JdbcSubscriptionStore implements SubscriptionStore {
     private static StoredSubscription read(ResultSet rs) throws SQLException {
         return new StoredSubscription(rs.getString("id"), rs.getString("name"),
                 rs.getBytes("data"), JdbcDatabase.getInstant(rs, "expires_at"),
-                JdbcDatabase.getInstant(rs, "created_at"));
+                JdbcDatabase.getInstant(rs, "created_at"),
+                rs.getString("delivery_cursor"));
     }
 }
