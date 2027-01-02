@@ -14,13 +14,25 @@
 package io.ikanos.validation;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiConsumer;
 
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.aggregates.AggregateFlowSpec;
+import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.util.NestedSteps;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.rest.RestResponseHeaderSpec;
 import io.ikanos.spec.exposes.rest.RestResponseSpec;
@@ -42,14 +54,17 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
  * has no {@code when}: the default. A {@code 4xx} or {@code 5xx} response without {@code when}
  * is never selected, so it can carry neither a body nor headers.</li>
  * <li>An operation that answers binary content, or declares {@code download} (which already
- * picks its own answer), cannot select its answer.</li>
+ * picks its own answer), cannot select its answer, nor one that can reach a consumed operation
+ * declaring {@code outputRawFormat: binary}, directly, through its steps or through the flow it
+ * references.</li>
  * <li>A response's body takes the operation's form: a list of mapped output parameters in
  * {@code call} and {@code ref} mode, {@code mappings} (shaped by a map of orchestrated output
  * parameters) in {@code steps} mode. A mock operation, a {@code 204} and a {@code 304} have
  * no body of their own.</li>
  * <li>{@code Location} only on {@code 201}, {@code 202} and {@code 3xx}; {@code Retry-After} only
  * on {@code 429}, {@code 503} and {@code 3xx}. Each has a {@code value} or a {@code mapping} that
- * compiles, not both.</li>
+ * compiles, not both. A literal {@code Location} is relative ({@link #locationError}), a literal
+ * {@code Retry-After} a number of seconds or an HTTP date.</li>
  * </ul>
  *
  * <p>A response with none of these fields keeps its meaning before #1546: documentation and
@@ -60,6 +75,12 @@ public final class DeclaredResponseValidator {
     /** The headers a declared response can set. */
     public static final String LOCATION = "Location";
     public static final String RETRY_AFTER = "Retry-After";
+
+    /** The longest {@code Location} a response sends. */
+    static final int MAX_LOCATION_LENGTH = 2048;
+
+    /** The most seconds a {@code Retry-After} asks for: one year. */
+    static final long MAX_RETRY_AFTER_SECONDS = 365L * 24 * 3600;
 
     private DeclaredResponseValidator() {
     }
@@ -77,8 +98,128 @@ public final class DeclaredResponseValidator {
     /** The declared responses that cannot be selected, each with where it is. */
     public static List<String> findErrors(IkanosSpec spec) {
         List<String> errors = new ArrayList<>();
-        forEachOperation(spec, (where, operation) -> check(where, operation, errors));
+        BinaryTargets binary = new BinaryTargets(spec);
+        forEachOperation(spec, (where, operation) -> {
+            check(where, operation, errors);
+            checkBinaryTarget(where, operation, binary, errors);
+        });
         return errors;
+    }
+
+    /**
+     * Refuses an operation that selects its answer when a consumed operation it can reach
+     * declares {@code outputRawFormat: binary}: the REST port streams such an answer as it comes,
+     * so it has no output for a {@code when} to read, nor a body to replace. Conservative: any
+     * call target reached, through its steps or the flow it references, counts, whether or not
+     * it is the one that answers.
+     */
+    static void checkBinaryTarget(String where, RestServerOperationSpec operation,
+            BinaryTargets binary, List<String> errors) {
+        if (!selectsAnswer(operation) || operation.hasBinaryResponse()) {
+            return;
+        }
+        Set<String> targets = new LinkedHashSet<>();
+        if (operation.getCall() != null && operation.getCall().getOperation() != null) {
+            targets.add(operation.getCall().getOperation());
+        }
+        if (operation.getRef() != null) {
+            targets.add(operation.getRef());
+        }
+        binary.addCalls(operation.getSteps(), targets);
+        String found = binary.firstBinary(targets);
+        if (found != null) {
+            errors.add(where + " can answer the binary output of consumed operation '" + found
+                    + "', so it cannot select its answer: remove 'when', the response body and"
+                    + " the headers from its responses.");
+        }
+    }
+
+    /** The consumed operations that declare {@code outputRawFormat: binary}, and the flows. */
+    static final class BinaryTargets {
+
+        private final Set<String> binary = new HashSet<>();
+        private final Map<String, AggregateFlowSpec> flows = new HashMap<>();
+
+        BinaryTargets(IkanosSpec spec) {
+            if (spec == null) {
+                return;
+            }
+            List<ClientSpec> consumes = new ArrayList<>();
+            List<AggregateSpec> aggregates = new ArrayList<>();
+            if (spec.getCapability() != null) {
+                if (spec.getCapability().getConsumes() != null) {
+                    consumes.addAll(spec.getCapability().getConsumes());
+                }
+                if (spec.getCapability().getAggregates() != null) {
+                    aggregates.addAll(spec.getCapability().getAggregates().values());
+                }
+            }
+            if (spec.getConsumes() != null) {
+                consumes.addAll(spec.getConsumes());
+            }
+            if (spec.getAggregates() != null) {
+                aggregates.addAll(spec.getAggregates());
+            }
+            for (ClientSpec client : consumes) {
+                if (client instanceof HttpClientSpec http && http.getResources() != null) {
+                    for (HttpClientResourceSpec resource : http.getResources().values()) {
+                        if (resource == null || resource.getOperations() == null) {
+                            continue;
+                        }
+                        resource.getOperations().forEach((name, op) -> {
+                            if (op != null && "binary".equalsIgnoreCase(op.getOutputRawFormat())) {
+                                binary.add(http.getNamespace() + "." + (op.getName() != null
+                                        ? op.getName() : name));
+                            }
+                        });
+                    }
+                }
+            }
+            for (AggregateSpec aggregate : aggregates) {
+                if (aggregate == null || aggregate.getFlows() == null) {
+                    continue;
+                }
+                aggregate.getFlows().forEach((name, flow) -> {
+                    if (flow != null) {
+                        flows.put(aggregate.getNamespace() + "." + (flow.getName() != null
+                                ? flow.getName() : name), flow);
+                    }
+                });
+            }
+        }
+
+        void addCalls(Map<String, OperationStepSpec> steps, Set<String> targets) {
+            for (OperationStepSpec step : NestedSteps.all(steps)) {
+                if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
+                    targets.add(call.getCall());
+                }
+            }
+        }
+
+        /** @return the first binary consumed operation the targets reach, through flows */
+        String firstBinary(Set<String> targets) {
+            Set<String> visited = new HashSet<>();
+            List<String> pending = new ArrayList<>(targets);
+            while (!pending.isEmpty()) {
+                String target = pending.remove(0);
+                if (!visited.add(target)) {
+                    continue;
+                }
+                if (binary.contains(target)) {
+                    return target;
+                }
+                AggregateFlowSpec flow = flows.get(target);
+                if (flow != null) {
+                    Set<String> reached = new LinkedHashSet<>();
+                    if (flow.getCall() != null && flow.getCall().getOperation() != null) {
+                        reached.add(flow.getCall().getOperation());
+                    }
+                    addCalls(flow.getSteps(), reached);
+                    pending.addAll(reached);
+                }
+            }
+            return null;
+        }
     }
 
     /**
@@ -278,6 +419,13 @@ public final class DeclaredResponseValidator {
                     + " 'mapping', not " + (value ? "both." : "neither."));
             return;
         }
+        if (value) {
+            String error = LOCATION.equals(name) ? locationError(header.getValue())
+                    : retryAfterError(header.getValue());
+            if (error != null) {
+                errors.add("The value of header " + name + " of " + lower(label) + " " + error);
+            }
+        }
         if (mapping) {
             String path = header.getMapping().trim();
             String error = path.startsWith("$") ? JsonPaths.findCompileError(path)
@@ -286,6 +434,87 @@ public final class DeclaredResponseValidator {
                 errors.add("The mapping of header " + name + " of " + lower(label)
                         + " is not a valid JSONPath: " + error);
             }
+        }
+    }
+
+    /**
+     * Why a {@code Location} value cannot be sent as written, or {@code null} when it can: it
+     * must be a relative reference (a path such as {@code /orders/42}, or a relative path), in
+     * printable ASCII without spaces or a backslash, with neither a scheme nor an authority, so
+     * it always points to the server that answers. The engine applies the same rule to a mapped
+     * value, after turning an absolute URL on the request's own origin into its path.
+     *
+     * @param value the value, a string
+     * @return the reason, phrased to follow "the value ... ", or {@code null}
+     */
+    public static String locationError(Object value) {
+        if (!(value instanceof String text) || text.isEmpty()) {
+            return "must be a non-empty string.";
+        }
+        if (text.length() > MAX_LOCATION_LENGTH) {
+            return "is longer than " + MAX_LOCATION_LENGTH + " characters.";
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c <= 0x20 || c >= 0x7F || c == '\\') {
+                return "must be printable ASCII without spaces or a backslash.";
+            }
+        }
+        java.net.URI uri;
+        try {
+            uri = new java.net.URI(text);
+        } catch (java.net.URISyntaxException e) {
+            return "is not a valid URI reference.";
+        }
+        if (uri.getScheme() != null || uri.getRawAuthority() != null || text.startsWith("//")) {
+            return "must be relative, such as /orders/42: a URL with a scheme or a host could"
+                    + " send the caller to another server.";
+        }
+        return null;
+    }
+
+    /**
+     * Why a literal {@code Retry-After} value is not one, or {@code null} when it is: a number
+     * of seconds (an integer from 0, or a string of digits) or an HTTP date.
+     *
+     * @param value the value, a string or an integer
+     * @return the reason, phrased to follow "the value ... ", or {@code null}
+     */
+    public static String retryAfterError(Object value) {
+        return retryAfterSeconds(value) != null || retryAfterDate(value) != null ? null
+                : "must be a number of seconds from 0 or an HTTP date, such as 120 or"
+                        + " 'Wed, 21 Oct 2026 07:28:00 GMT'.";
+    }
+
+    /**
+     * @return the seconds a {@code Retry-After} value gives (an integral number from 0, or a
+     *         string of digits), capped at a year; {@code null} when it gives none
+     */
+    public static Long retryAfterSeconds(Object value) {
+        if (value instanceof Number number) {
+            double d = number.doubleValue();
+            if (d < 0 || d != Math.floor(d) || Double.isInfinite(d)) {
+                return null;
+            }
+            return Math.min((long) d, MAX_RETRY_AFTER_SECONDS);
+        }
+        if (value instanceof String text && !text.isEmpty() && text.length() <= 18
+                && text.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return Math.min(Long.parseLong(text), MAX_RETRY_AFTER_SECONDS);
+        }
+        return null;
+    }
+
+    /** @return the instant an HTTP date {@code Retry-After} value names, or {@code null} */
+    public static java.time.Instant retryAfterDate(Object value) {
+        if (!(value instanceof String text) || text.isBlank()) {
+            return null;
+        }
+        try {
+            return java.time.ZonedDateTime.parse(text.trim(),
+                    java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
         }
     }
 

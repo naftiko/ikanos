@@ -631,6 +631,84 @@ class RestDefinitionsExpanderTest {
                 + " resource or operation uses."), result.warnings());
     }
 
+    @Test
+    void expandAllShouldBindASchemaInADeclaredResponseBody() throws Exception {
+        IkanosSpec spec = rest("""
+                definitions:
+                  schemas:
+                    refusal:
+                      type: object
+                      properties:
+                        errors: { type: array }
+                """, """
+                commands:
+                  path: "/commands"
+                  operations:
+                    apply:
+                      method: POST
+                      call: rules.apply-command
+                      responses:
+                        "422":
+                          when: "output.ok == false"
+                          outputParameters:
+                            - schema: refusal
+                              mappings:
+                                errors: "$.rows[0].errors"
+                """);
+
+        DefinitionsExpander.Result result = DefinitionsExpander.expandAll(spec);
+
+        assertEquals(List.of(), result.errors());
+        assertEquals("[{\"type\":\"object\",\"properties\":{\"errors\":{\"type\":\"array\","
+                + "\"mapping\":\"$.rows[0].errors\"}}}]",
+                IkanosMappers.json().writeValueAsString(operation(spec, "commands", "apply")
+                        .getResponses().get("422").getOutputParameters()));
+    }
+
+    @Test
+    void expandAllShouldShapeADeclaredResponseBodyWithASchemaInStepsMode() throws Exception {
+        IkanosSpec spec = rest("""
+                definitions:
+                  schemas:
+                    refusal:
+                      type: object
+                      properties:
+                        errors: { type: array }
+                """, """
+                commands:
+                  path: "/commands"
+                  operations:
+                    apply:
+                      method: POST
+                      steps:
+                        - name: apply
+                          type: call
+                          what: rules.apply-command
+                      mappings:
+                        - target: result
+                          value: "$.apply.result"
+                      outputParameters:
+                        result: { type: string }
+                      responses:
+                        "422":
+                          when: "apply.ok == false"
+                          mappings:
+                            - target: refusal
+                              value: "$.apply"
+                          outputParameters:
+                            refusal:
+                              schema: refusal
+                """);
+
+        DefinitionsExpander.Result result = DefinitionsExpander.expandAll(spec);
+
+        assertEquals(List.of(), result.errors());
+        OutputParameterSpec refusal = operation(spec, "commands", "apply").getResponses()
+                .get("422").getOutputParameters().get(0);
+        assertNull(refusal.getSchema());
+        assertEquals(List.of("errors"), names(refusal.getProperties()));
+    }
+
     private static IkanosSpec rest(String definitions, String resources) throws Exception {
         return IkanosMappers.yaml().readValue("""
                 ikanos: "%s"

@@ -321,7 +321,7 @@ public class OperationStepExecutor {
             Map<String, Object> baseParameters, String namespace) {
         StepRun run = new StepRun(baseParameters);
         if (steps == null || steps.isEmpty()) {
-            return new StepExecutionResult(null, run.stepContext());
+            return new StepExecutionResult(null, run.stepContext(), run);
         }
 
         StepHandlerRegistry registry = capability != null
@@ -331,7 +331,7 @@ public class OperationStepExecutor {
         // flow and exposed operation takes, whatever its durability mode.
         Executions.runSteps(ExecutionTree.compile(steps, registry), run,
                 nodeRunner(namespace, registry));
-        return new StepExecutionResult(run.lastResult(), run.stepContext());
+        return new StepExecutionResult(run.lastResult(), run.stepContext(), run);
     }
 
     /**
@@ -1339,6 +1339,29 @@ public class OperationStepExecutor {
         return resolved.isMissingNode() ? null : resolved;
     }
 
+    /**
+     * Read a JSONPath {@code mapping} as a declared REST response reads it (#1546): in an
+     * operation with steps, {@code $.<step-name>...} against the step outputs, as
+     * {@code mappings} do; otherwise against {@code document}, as an operation's
+     * {@code outputParameters} mapping does.
+     *
+     * @param mapping the JSONPath
+     * @param document the document read without steps (may be {@code null})
+     * @param stepContext the step outputs, or {@code null} without steps
+     * @return the value found, or {@code null} when the path finds nothing
+     */
+    public JsonNode readMapping(String mapping, JsonNode document,
+            StepExecutionContext stepContext) {
+        if (stepContext != null) {
+            return resolveJsonPathFromStepContext(mapping, stepContext);
+        }
+        if (document == null || mapping == null) {
+            return null;
+        }
+        JsonNode found = Converter.jsonPathFind(document, mapping);
+        return found == null || found.isMissingNode() ? null : found;
+    }
+
     /** The end of the step name at the start of {@code path} (a value without its {@code $.}). */
     private static int stepNameEnd(String path) {
         for (int i = 0; i < path.length(); i++) {
@@ -1810,10 +1833,29 @@ public class OperationStepExecutor {
         /** Result of the last executed call step, or {@code null} when no call step ran. */
         public final ConsumedResult lastResult;
         public final StepExecutionContext stepContext;
+        /** The run, for {@link #guardParameters()}; {@code null} when built without one. */
+        private final StepRun run;
 
         public StepExecutionResult(ConsumedResult lastResult, StepExecutionContext stepContext) {
+            this(lastResult, stepContext, null);
+        }
+
+        StepExecutionResult(ConsumedResult lastResult, StepExecutionContext stepContext,
+                StepRun run) {
             this.lastResult = lastResult;
             this.stepContext = stepContext;
+            this.run = run;
+        }
+
+        /**
+         * The values a guard read once the steps ran, as a step's {@code onlyIf} reads them: the
+         * inputs, the {@code with} values, the step outputs and {@code outcome.<step>}. Built on
+         * each call, for the declared responses of a REST operation (#1546).
+         *
+         * @return the values, or an empty map when the result was built without its run
+         */
+        public Map<String, Object> guardParameters() {
+            return run != null ? Elicitation.parameters(run) : new HashMap<>();
         }
     }
 }

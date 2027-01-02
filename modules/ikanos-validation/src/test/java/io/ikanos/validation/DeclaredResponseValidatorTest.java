@@ -379,4 +379,154 @@ public class DeclaredResponseValidatorTest {
                 && error.getMessage().contains("more than one 2xx or 3xx response"),
                 error.getMessage());
     }
+    @Test
+    void findErrorsShouldReportALiteralLocationOnAnotherServer() {
+        List<String> errors = DeclaredResponseValidator.findErrors(callOperation("""
+                "201":
+                  headers:
+                    Location:
+                      value: "https://evil.example/commands/1"
+                """));
+
+        assertOneError(errors, "The value of header Location of response '201' of " + WHERE
+                + " must be relative");
+    }
+
+    @Test
+    void locationErrorShouldAcceptOnlyRelativeReferences() {
+        assertEquals(null, DeclaredResponseValidator.locationError("/commands/1?view=full"));
+        assertEquals(null, DeclaredResponseValidator.locationError("commands/1"));
+        for (String refused : new String[] {"//evil.example/x", "https://evil.example/x",
+                "javascript:alert(1)", "/a\\b", "/a b", "/a\r\nSet-Cookie: x=y", "",
+                "/caf\u00e9"}) {
+            assertTrue(DeclaredResponseValidator.locationError(refused) != null, refused);
+        }
+        assertTrue(DeclaredResponseValidator.locationError(42) != null);
+    }
+
+    @Test
+    void findErrorsShouldReportALiteralRetryAfterThatIsNeitherSecondsNorADate() {
+        List<String> errors = DeclaredResponseValidator.findErrors(callOperation("""
+                "503":
+                  when: "output.reloading == true"
+                  headers:
+                    Retry-After:
+                      value: soon
+                """));
+
+        assertOneError(errors, "The value of header Retry-After of response '503' of " + WHERE
+                + " must be a number of seconds from 0 or an HTTP date");
+    }
+
+    @Test
+    void retryAfterShouldReadSecondsAndHttpDates() {
+        assertEquals(120L, DeclaredResponseValidator.retryAfterSeconds(120));
+        assertEquals(120L, DeclaredResponseValidator.retryAfterSeconds("120"));
+        assertEquals(null, DeclaredResponseValidator.retryAfterSeconds(-1));
+        assertEquals(null, DeclaredResponseValidator.retryAfterSeconds(1.5));
+        assertEquals(DeclaredResponseValidator.MAX_RETRY_AFTER_SECONDS,
+                DeclaredResponseValidator.retryAfterSeconds("999999999999999999"));
+        assertEquals(null, DeclaredResponseValidator.retryAfterError(
+                "Wed, 21 Oct 2026 07:28:00 GMT"));
+        assertTrue(DeclaredResponseValidator.retryAfterError("tomorrow") != null);
+    }
+    /** A capability whose REST operations reach a binary consumed operation in each way. */
+    private static IkanosSpec binaryTargets(String responses) {
+        String indented = responses.indent(16).stripTrailing();
+        return IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: http
+                      namespace: files
+                      baseUri: "http://localhost:1"
+                      resources:
+                        file:
+                          path: /file
+                          operations:
+                            download:
+                              method: GET
+                              outputRawFormat: binary
+                            describe:
+                              method: GET
+                  aggregates:
+                    - namespace: docs
+                      flows:
+                        fetch:
+                          description: Fetches the file.
+                          call: files.download
+                        nested:
+                          description: Fetches the file through a step.
+                          steps:
+                            - name: inner
+                              type: call
+                              what: docs.fetch
+                  exposes:
+                    - type: rest
+                      port: 0
+                      namespace: files-api
+                      resources:
+                        direct:
+                          path: /direct
+                          operations:
+                            get:
+                              method: GET
+                              call: files.download
+                              responses:
+                %s
+                        flow:
+                          path: /flow
+                          operations:
+                            get:
+                              method: GET
+                              ref: docs.nested
+                              responses:
+                %s
+                        steps:
+                          path: /steps
+                          operations:
+                            get:
+                              method: GET
+                              steps:
+                                - name: route
+                                  type: choice
+                                  if: "true"
+                                  then:
+                                    type: call
+                                    what: files.download
+                              responses:
+                %s
+                        text:
+                          path: /text
+                          operations:
+                            get:
+                              method: GET
+                              call: files.describe
+                              responses:
+                %s
+                """.formatted(IKANOS, indented, indented, indented, indented), IkanosSpec.class);
+    }
+
+    @Test
+    void findErrorsShouldReportSelectionOnAnOperationThatCanAnswerBinaryOutput() {
+        List<String> errors = DeclaredResponseValidator.findErrors(binaryTargets("""
+                "404":
+                  when: "output == null"
+                """));
+
+        assertEquals(3, errors.size(), errors.toString());
+        for (String path : new String[] {"/direct", "/flow", "/steps"}) {
+            assertTrue(errors.stream().anyMatch(error -> error.contains("GET " + path + "'")
+                    && error.contains("binary output of consumed operation 'files.download'")),
+                    path + ": " + errors);
+        }
+    }
+
+    @Test
+    void findErrorsShouldAcceptDocumentationResponsesOnABinaryOperation() {
+        assertEquals(List.of(), DeclaredResponseValidator.findErrors(binaryTargets("""
+                "200":
+                  description: The file
+                """)));
+    }
 }

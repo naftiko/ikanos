@@ -43,6 +43,8 @@ import io.ikanos.engine.exposes.mcp.files.OriginAllowlist;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.validation.CallerClaimMissingException;
+import io.ikanos.validation.DeclaredResponseValidator;
+import io.ikanos.engine.util.StepExecutionContext;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.MappedOutputSize;
 import io.ikanos.engine.util.OutputSelectionException;
@@ -54,6 +56,8 @@ import io.ikanos.spec.aggregates.RefInputs;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
+import io.ikanos.spec.exposes.rest.RestResponseHeaderSpec;
+import io.ikanos.spec.exposes.rest.RestResponseSpec;
 import io.ikanos.spec.exposes.rest.RestServerForwardSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
@@ -61,7 +65,9 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.node.NullNode;
 import java.io.IOException;
 import java.net.URLDecoder;
@@ -76,6 +82,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.Representation;
@@ -92,6 +99,10 @@ public class ResourceRestlet extends Restlet {
      */
     private static final ObjectMapper MAPPER = IkanosMappers.json();
 
+    /** Reads a text as JSON only when the whole text is one JSON value. */
+    private static final ObjectReader STRICT_JSON =
+            MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
     private final Capability capability;
     private final RestServerSpec serverSpec;
     private final RestServerResourceSpec resourceSpec;
@@ -106,6 +117,12 @@ public class ResourceRestlet extends Restlet {
      * so the set is bounded by the headers, whatever paths the callers send.
      */
     private final Set<String> droppedLocationWarnings = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The declared response headers already warned about when not sent (#1546), bounded by the
+     * declared headers and the reasons.
+     */
+    private final Set<String> droppedHeaderWarnings = ConcurrentHashMap.newKeySet();
 
     /**
      * For each {@code ref} operation that declares no inputs, nor its resource, the flow inputs
@@ -363,7 +380,7 @@ public class ResourceRestlet extends Restlet {
                     return true;
                 }
 
-                sendResponse(serverOp, response, found, inputParameters, true);
+                sendResponse(serverOp, response, found, inputParameters, true, null, null);
                 return true;
             } else if (canBuildMockResponse(serverOp)) {
                 // No HTTP client adapter found, use mock mode with static values
@@ -379,9 +396,9 @@ public class ResourceRestlet extends Restlet {
             }
         } else {
             // Orchestrated mode - execute steps in sequence
+            OperationStepExecutor.StepExecutionResult stepResult;
             try {
-                OperationStepExecutor.StepExecutionResult stepResult =
-                        stepExecutor.executeSteps(serverOp.getSteps(), inputParameters);
+                stepResult = stepExecutor.executeSteps(serverOp.getSteps(), inputParameters);
                 found = stepResult.lastResult;
 
                 // Apply step output mappings if defined
@@ -393,7 +410,9 @@ public class ResourceRestlet extends Restlet {
                     if (mapped != null) {
                         response.setStatus(Status.SUCCESS_OK);
                         response.setEntity(mapped, MediaType.APPLICATION_JSON);
-                        commit(serverOp, response);
+                        commitSelected(serverOp, response, () -> new Answered(
+                                stepResult.guardParameters(), readJson(mapped), null,
+                                stepResult.stepContext, inputParameters));
                         return true;
                     }
                 }
@@ -426,11 +445,15 @@ public class ResourceRestlet extends Restlet {
             if (found != null) {
                 // Return the response based on the last client request
                 response.setStatus(statusOf(found));
-                sendResponse(serverOp, response, found, inputParameters, false);
+                sendResponse(serverOp, response, found, inputParameters, false,
+                        stepResult::guardParameters, stepResult.stepContext);
                 return true;
             } else if (canBuildMockResponse(serverOp)) {
-                // No HTTP client adapter found, use mock mode with static values
-                sendMockResponse(serverOp, response, inputParameters);
+                // No HTTP client adapter found, use mock mode with static values. Without
+                // steps, a declared response's header mappings read the mock output, not steps
+                boolean hasSteps = serverOp.getSteps() != null && !serverOp.getSteps().isEmpty();
+                sendMockResponse(serverOp, response, inputParameters,
+                        stepResult::guardParameters, hasSteps ? stepResult.stepContext : null);
                 return true;
             }
         }
@@ -500,14 +523,20 @@ public class ResourceRestlet extends Restlet {
                 } else {
                     response.setStatus(Status.SUCCESS_NO_CONTENT);
                 }
-                commit(serverOp, response);
+                commitSelected(serverOp, response, () -> new Answered(inputParameters,
+                        result.mockOutput, result.mockOutput, null, inputParameters));
                 return true;
             }
 
             if (result.hasMappedOutput()) {
                 response.setStatus(Status.SUCCESS_OK);
                 response.setEntity(result.mappedOutput, MediaType.APPLICATION_JSON);
-                commit(serverOp, response);
+                // The flow's output is what a response's own body and headers read
+                commitSelected(serverOp, response, () -> {
+                    JsonNode output = readJson(result.mappedOutput);
+                    return new Answered(inputParameters, output, output, null,
+                            inputParameters);
+                });
                 return true;
             }
 
@@ -518,7 +547,7 @@ public class ResourceRestlet extends Restlet {
                 // A single-call flow that shapes no output passes its operation's result
                 // through: the operation's outputParameters then apply (#1321)
                 sendResponse(serverOp, response, result.lastResult, inputParameters,
-                        fn.passesOperationResultThrough(capability));
+                        fn.passesOperationResultThrough(capability), null, null);
                 return true;
             }
 
@@ -613,11 +642,22 @@ public class ResourceRestlet extends Restlet {
      */
     void sendMockResponse(RestServerOperationSpec serverOp, Response response,
             Map<String, Object> inputParameters) {
+        sendMockResponse(serverOp, response, inputParameters, null, null);
+    }
+
+    /**
+     * Same, with what a declared response's {@code when} reads besides the output and the
+     * inputs, and the step outputs its body and headers read, in an operation with steps.
+     */
+    private void sendMockResponse(RestServerOperationSpec serverOp, Response response,
+            Map<String, Object> inputParameters,
+            Supplier<Map<String, Object>> guardParameters, StepExecutionContext stepContext) {
+        JsonNode mockRoot;
         try {
             ObjectMapper mapper = MAPPER;
 
             // Build a JSON response using static/templated values from outputParameters
-            JsonNode mockRoot = Resolver.buildMockData(serverOp.getOutputParameters(), mapper,
+            mockRoot = Resolver.buildMockData(serverOp.getOutputParameters(), mapper,
                     inputParameters);
 
             if (mockRoot != null) {
@@ -631,9 +671,14 @@ public class ResourceRestlet extends Restlet {
         } catch (Exception e) {
             sendError(response, Status.SERVER_ERROR_INTERNAL, "Error building mock response",
                     "Error building mock response", e);
+            commit(serverOp, response);
+            return;
         }
 
-        commit(serverOp, response);
+        JsonNode output = mockRoot;
+        commitSelected(serverOp, response, () -> new Answered(
+                guardParameters != null ? guardParameters.get() : inputParameters, output,
+                output, stepContext, inputParameters));
     }
 
     /**
@@ -781,6 +826,20 @@ public class ResourceRestlet extends Restlet {
      */
     void sendResponse(RestServerOperationSpec serverOp, Response response,
             ConsumedResult found, Map<String, Object> inputParameters, boolean directCall) {
+        sendResponse(serverOp, response, found, inputParameters, directCall, null, null);
+    }
+
+    /**
+     * Same, then selects the operation's declared response (#1546).
+     *
+     * @param guardParameters what a {@code when} reads besides the output, in an operation with
+     *        steps; {@code null} for the inputs
+     * @param stepContext the step outputs a response's body and headers read, in an operation
+     *        with steps; {@code null} otherwise, where they read the consumed document
+     */
+    private void sendResponse(RestServerOperationSpec serverOp, Response response,
+            ConsumedResult found, Map<String, Object> inputParameters, boolean directCall,
+            Supplier<Map<String, Object>> guardParameters, StepExecutionContext stepContext) {
         // Binary path: the consumed operation declared `outputRawFormat: binary`. Stream (or
         // buffer) the raw bytes under the size cap, return them with the resolved Content-Type,
         // and skip output mappings (they are nonsensical for raw bytes). See
@@ -789,32 +848,214 @@ public class ResourceRestlet extends Restlet {
             return;
         }
 
+        // The output a declared response's when reads: the mapped body, or the document
+        // forwarded as is, read before its entity is set so a stream is not consumed twice
+        boolean selects = ResponseSelection.applies(serverOp);
+        String mapped = null;
+        JsonNode rawOutput = null;
         // Apply output mappings if present or forward the raw entity
         if (serverOp.getOutputParameters() != null && !serverOp.getOutputParameters().isEmpty()) {
             try {
-                String mapped = mapOutputParameters(serverOp, found, inputParameters);
+                mapped = mapOutputParameters(serverOp, found, inputParameters);
 
                 if (mapped != null) {
                     response.setEntity(mapped, MediaType.APPLICATION_JSON);
                 } else {
+                    rawOutput = selects ? documentOf(found) : null;
                     response.setEntity(rawEntityOf(found));
                 }
             } catch (OutputSelectionException e) {
                 sendSelectionError(response, e);
+                commit(serverOp, response);
+                return;
             } catch (Exception e) {
                 sendError(response, Status.SERVER_ERROR_INTERNAL, "Failed to map output parameters",
                         "Failed to map output parameters", e);
+                commit(serverOp, response);
+                return;
             }
         } else {
-            String mapped = directCall ? stepExecutor.mapOperationOutput(found) : null;
+            mapped = directCall ? stepExecutor.mapOperationOutput(found) : null;
             if (mapped != null) {
                 response.setEntity(mapped, MediaType.APPLICATION_JSON);
             } else {
+                rawOutput = selects ? documentOf(found) : null;
                 response.setEntity(rawEntityOf(found));
             }
         }
 
+        String body = mapped;
+        JsonNode raw = rawOutput;
+        commitSelected(serverOp, response, () -> new Answered(
+                guardParameters != null ? guardParameters.get() : inputParameters,
+                body != null ? readJson(body) : raw, documentOf(found), stepContext,
+                inputParameters));
+    }
+
+    /**
+     * What a declared response reads once an operation succeeded (#1546).
+     *
+     * @param variables what its {@code when} reads besides {@code output}: the inputs, and in an
+     *        operation with steps the step outputs and outcomes
+     * @param output the operation's output: its mapped body, or the document it forwards
+     * @param document what its own body and header mappings read without steps: the consumed
+     *        document, or a flow's output
+     * @param stepContext the step outputs its body and header mappings read, with steps
+     * @param inputParameters the inputs the placeholders of its body mappings read
+     */
+    private record Answered(Map<String, Object> variables, JsonNode output, JsonNode document,
+            StepExecutionContext stepContext, Map<String, Object> inputParameters) {
+    }
+
+    /**
+     * Commit a successful answer of {@code serverOp}, after selecting its declared response when
+     * it declares any (#1546). An operation that selects nothing commits as before, and
+     * {@code answered} is never called.
+     */
+    private void commitSelected(RestServerOperationSpec serverOp, Response response,
+            Supplier<Answered> answered) {
+        if (ResponseSelection.applies(serverOp)) {
+            selectResponse(serverOp, response, answered);
+        }
         commit(serverOp, response);
+    }
+
+    /**
+     * Select the declared response that answers, and set its status, its own body and its
+     * headers. A {@code when} that cannot be evaluated, or a body that cannot be built, fails
+     * the request with {@code 500} and a reference, as a failing guard does.
+     */
+    private void selectResponse(RestServerOperationSpec serverOp, Response response,
+            Supplier<Answered> answered) {
+        String where = resourceSpec.getPath() + " " + serverOp.getMethod();
+        try {
+            Answered answer = answered.get();
+            Map<String, Object> variables = answer.variables() != null
+                    ? new HashMap<>(answer.variables()) : new HashMap<>();
+            // The output wins over an input or a step of the same name
+            variables.put(ResponseSelection.OUTPUT,
+                    answer.output() != null ? answer.output() : NullNode.getInstance());
+            ResponseSelection.Selected selected = ResponseSelection.select(serverOp, variables,
+                    capability.getGuardEvaluationLimit());
+            if (selected == null) {
+                return;
+            }
+            RestResponseSpec declared = selected.response();
+            if (declared.declaresBody()) {
+                String body = answer.stepContext() != null
+                        ? stepExecutor.resolveStepMappings(declared.getMappings(),
+                                declared.getOutputParameters(), answer.stepContext())
+                        // An answer without a body still gets the response's own values:
+                        // its mappings find nothing in a null document
+                        : mapBody(declared.getOutputParameters(),
+                                answer.document() != null ? answer.document()
+                                        : NullNode.getInstance(),
+                                answer.inputParameters());
+                response.setEntity(body != null ? body : "null", MediaType.APPLICATION_JSON);
+            }
+            response.setStatus(Status.valueOf(selected.status()));
+            setDeclaredHeaders(where, selected, answer, response);
+        } catch (OutputSelectionException e) {
+            sendSelectionError(response, e);
+        } catch (Exception e) {
+            sendError(response, Status.SERVER_ERROR_INTERNAL, "Failed to select the response",
+                    "Failed to select a declared response of REST operation '" + where + "'", e);
+        }
+    }
+
+    /**
+     * Set the {@code Retry-After} and {@code Location} headers of the selected response. A value
+     * that is missing or cannot be sent is not sent, with a warning once per operation, header
+     * and reason that never carries the value: see {@link ResponseSelection#retryAfter} and
+     * {@link ResponseSelection#location}.
+     */
+    private void setDeclaredHeaders(String where, ResponseSelection.Selected selected,
+            Answered answer, Response response) {
+        RestResponseSpec declared = selected.response();
+        if (!declared.declaresHeaders()) {
+            return;
+        }
+        for (Map.Entry<String, RestResponseHeaderSpec> entry : declared.getHeaders().entrySet()) {
+            String name = entry.getKey();
+            RestResponseHeaderSpec header = entry.getValue();
+            if (header == null) {
+                continue;
+            }
+            Object value = header.getValue() != null ? header.getValue()
+                    : ResponseSelection.scalar(stepExecutor.readMapping(header.getMapping(),
+                            answer.document(), answer.stepContext()));
+            if (value == null) {
+                warnDroppedHeader(where, selected.code(), name, "its mapping found no value");
+            } else if (DeclaredResponseValidator.RETRY_AFTER.equals(name)) {
+                Date date = ResponseSelection.retryAfter(value, System.currentTimeMillis());
+                if (date != null) {
+                    response.setRetryAfter(date);
+                } else {
+                    warnDroppedHeader(where, selected.code(), name,
+                            "its value is neither a number of seconds nor an HTTP date");
+                }
+            } else if (DeclaredResponseValidator.LOCATION.equals(name)) {
+                String location = ResponseSelection.location(value,
+                        response.getRequest() != null ? response.getRequest().getResourceRef()
+                                : null);
+                if (location != null) {
+                    response.setLocationRef(ForwardResponseHeaders.verbatim(location));
+                } else {
+                    warnDroppedHeader(where, selected.code(), name, "its value is neither a"
+                            + " relative reference nor a URL on the origin the request reached");
+                }
+            }
+        }
+    }
+
+    private void warnDroppedHeader(String where, String code, String name, String reason) {
+        if (droppedHeaderWarnings.add(where + "|" + code + "|" + name + "|" + reason)) {
+            Context.getCurrentLogger().warning("REST operation '" + where + "', response '"
+                    + code + "': header " + name + " is not sent, since " + reason + ".");
+        }
+    }
+
+    /**
+     * The body of a consumed result as a tree: its JSON document, else its text as a string;
+     * {@code null} when it has no body or cannot be read.
+     */
+    private static JsonNode documentOf(ConsumedResult found) {
+        if (found == null || !found.hasBody()) {
+            return null;
+        }
+        try {
+            JsonNode document = found.document();
+            if (document != null && !document.isMissingNode()) {
+                return document;
+            }
+        } catch (IOException | RuntimeException e) {
+            // Not a document: read as text below
+        }
+        try {
+            String text = found.text();
+            return text != null ? MAPPER.getNodeFactory().stringNode(text) : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * A JSON text as a tree, or as a string when it is not one complete JSON value: text such as
+     * {@code 2 rows deleted} is that string, never the number {@code 2}.
+     */
+    static JsonNode readJson(String text) {
+        if (text == null) {
+            return null;
+        }
+        try {
+            JsonNode tree = STRICT_JSON.readTree(text);
+            if (tree != null && !tree.isMissingNode()) {
+                return tree;
+            }
+        } catch (RuntimeException e) {
+            // Not one JSON value: read as text below
+        }
+        return MAPPER.getNodeFactory().stringNode(text);
     }
 
     /**
@@ -1415,13 +1656,24 @@ public class ResourceRestlet extends Restlet {
             return null;
         }
 
-        JsonNode root = found.document();
-        if (root == null) {
+        return mapBody(serverOp.getOutputParameters(), found.document(), inputParameters);
+    }
+
+    /**
+     * Map {@code root} by mapped output parameters, as an operation's {@code outputParameters}
+     * map its consumed document: the first body parameter that finds a value wins.
+     *
+     * @return the JSON text, {@code "null"} when the declared body mappings find nothing in a
+     *         JSON document (#1547), or {@code null} when there is no document or no body mapping
+     */
+    String mapBody(List<OutputParameterSpec> outputParameters, JsonNode root,
+            Map<String, Object> inputParameters) throws IOException {
+        if (root == null || outputParameters == null) {
             return null;
         }
 
         boolean declared = false;
-        for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
+        for (OutputParameterSpec outputParameter : outputParameters) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
                 declared |= OperationStepExecutor.declaresMapping(outputParameter);
                 ObjectMapper mapper = MAPPER;
