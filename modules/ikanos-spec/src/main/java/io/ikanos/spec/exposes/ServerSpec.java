@@ -20,8 +20,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
 import io.ikanos.spec.InputParameterMapDeserializer;
@@ -39,9 +42,15 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 @JsonDeserialize(using = ServerSpecDeserializer.class)
 public abstract class ServerSpec {
 
+    /** A port that is one whole placeholder, as the schema accepts it. */
+    private static final Pattern PORT_TEMPLATE = Pattern.compile("\\{\\{[A-Za-z0-9_.-]+}}");
+
     private final AtomicReference<String> type = new AtomicReference<>();
     private final AtomicReference<String> address = new AtomicReference<>();
     private final AtomicInteger port = new AtomicInteger();
+
+    /** The placeholder the port comes from, or null for a port written as a number (#1646). */
+    private final AtomicReference<String> portTemplate = new AtomicReference<>();
     private final AtomicReference<String> path = new AtomicReference<>();
     private final AtomicReference<List<String>> hosts = new AtomicReference<>(List.of());
 
@@ -116,12 +125,56 @@ public abstract class ServerSpec {
         this.address.set(address);
     }
 
+    /** @return the port, or 0 while {@link #getPortTemplate()} waits for the bindings */
+    @JsonIgnore
     public int getPort() {
         return port.get();
     }
 
+    @JsonIgnore
     public void setPort(int port) {
         this.port.set(port);
+        this.portTemplate.set(null);
+    }
+
+    /**
+     * The {@code {{VARIABLE}}} placeholder the port is read from, or {@code null} once the port is
+     * a number. The engine replaces it with the bound value at load, through {@link #setPort}.
+     */
+    @JsonIgnore
+    public String getPortTemplate() {
+        return portTemplate.get();
+    }
+
+    @JsonProperty("port")
+    Object getDeclaredPort() {
+        String template = portTemplate.get();
+        return template != null ? template : (Object) port.get();
+    }
+
+    @JsonProperty("port")
+    void setDeclaredPort(Object value) {
+        if (value == null) {
+            setPort(0); // an empty `port:` is no port, as for the int it was before
+            return;
+        }
+        // 3001.0 is a whole number too, for YAML and for the schema
+        if (value instanceof Number number && number.doubleValue() == number.intValue()) {
+            setPort(number.intValue());
+            return;
+        }
+        String text = String.valueOf(value).strip();
+        if (PORT_TEMPLATE.matcher(text).matches()) {
+            port.set(0);
+            portTemplate.set(text);
+            return;
+        }
+        try {
+            setPort(Integer.parseInt(text));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("The port '" + text + "' is neither a whole number"
+                    + " nor a placeholder such as {{PORT}}.", e);
+        }
     }
 
     /**

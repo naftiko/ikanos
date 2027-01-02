@@ -127,6 +127,10 @@ public class OasExportBuilder {
 
         // Server
         openApi.setServers(buildServers(restServer));
+        if (restServer.getPortTemplate() != null) {
+            warnings.add("The port comes from " + restServer.getPortTemplate()
+                    + ", which is only known at run time: the server URL has no port");
+        }
 
         // Paths
         openApi.setPaths(buildPaths(restServer, flowsOf(IkanosSpec.getCapability()), warnings));

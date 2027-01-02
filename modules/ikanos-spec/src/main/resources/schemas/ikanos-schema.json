@@ -245,6 +245,20 @@
       "pattern": "^[A-Z][A-Z0-9_]*$",
       "description": "Variable name for binding injection (SCREAMING_SNAKE_CASE). Enforced for visual distinction from declared parameters in expressions."
     },
+    "ExposedPort": {
+      "description": "TCP port an exposed adapter listens on: a number, or one whole placeholder such as `{{PORT}}`, resolved once at load time from `binds`. An unbound placeholder, or one bound to something else than a whole number from 1 to 65535, fails the capability at startup.",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        {
+          "type": "string",
+          "pattern": "^\\{\\{[A-Za-z0-9_.-]+\\}\\}$"
+        }
+      ]
+    },
     "BindingKeys": {
       "type": "object",
       "description": "Map of variable names (SCREAMING_SNAKE_CASE) to source keys in the provider.",
@@ -1663,9 +1677,7 @@
           "$ref": "#/$defs/Address"
         },
         "port": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535
+          "$ref": "#/$defs/ExposedPort"
         },
         "tls": {
           "$ref": "#/$defs/ServerTls"
@@ -1775,9 +1787,7 @@
           "$ref": "#/$defs/Address"
         },
         "port": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535
+          "$ref": "#/$defs/ExposedPort"
         },
         "tls": {
           "$ref": "#/$defs/ServerTls"
@@ -6202,10 +6212,8 @@
           "description": "Bind address for the control port. Defaults to localhost for security."
         },
         "port": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535,
-          "description": "TCP port for the control adapter."
+          "$ref": "#/$defs/ExposedPort",
+          "description": "TCP port for the control adapter: a number, or a `{{VARIABLE}}` placeholder resolved once at load time from `binds`. The `ikanos` commands that call the control port do not resolve a placeholder: give them the port with `--port` or `IKANOS_CONTROL_PORT`."
         },
         "tls": {
           "$ref": "#/$defs/ServerTls"

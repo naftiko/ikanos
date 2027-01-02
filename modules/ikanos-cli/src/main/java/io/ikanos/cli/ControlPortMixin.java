@@ -45,6 +45,9 @@ public class ControlPortMixin {
                     + " adapter of a capability in the current directory declares tls)")
     Boolean tls;
 
+    /** Whether the user was told that the port in the capability file is a placeholder. */
+    private boolean portTemplateReported;
+
     String resolveAddress() {
         if (address != null) {
             return address;
@@ -68,11 +71,15 @@ public class ControlPortMixin {
                 // fall through to YAML discovery
             }
         }
-        int yamlPort = discoverPortFromYaml();
-        if (yamlPort > 0) {
-            return yamlPort;
+        ControlServerSpec control = discoverControlFromYaml();
+        if (control == null) {
+            return DEFAULT_PORT;
         }
-        return DEFAULT_PORT;
+        if (control.getPortTemplate() != null) {
+            reportPortTemplate(control.getPortTemplate());
+            return DEFAULT_PORT;
+        }
+        return control.getPort();
     }
 
     /**
@@ -95,14 +102,28 @@ public class ControlPortMixin {
         return (resolveTls() ? "https://" : "http://") + resolveAddress() + ":" + resolvePort();
     }
 
+    /**
+     * Says once, on stderr, that the port is a guess: its placeholder is resolved where the
+     * capability runs, which may not be this environment (#1646).
+     */
+    private void reportPortTemplate(String template) {
+        if (!portTemplateReported) {
+            portTemplateReported = true;
+            System.err.println("Warning: the control adapter in the current directory takes its"
+                    + " port from " + template + ", which this command does not resolve. Trying"
+                    + " port " + DEFAULT_PORT + "; give another with --port or"
+                    + " IKANOS_CONTROL_PORT.");
+        }
+    }
+
     int discoverPortFromYaml() {
         ControlServerSpec control = discoverControlFromYaml();
-        return control != null ? control.getPort() : -1;
+        return control != null && control.getPort() > 0 ? control.getPort() : -1;
     }
 
     /**
-     * @return the first control adapter with a port declared by a capability in the current
-     *         directory, or {@code null}
+     * @return the first control adapter with a port, a number or a placeholder, declared by a
+     *         capability in the current directory, or {@code null}
      */
     ControlServerSpec discoverControlFromYaml() {
         Path cwd = Path.of(System.getProperty("user.dir"));
@@ -113,7 +134,9 @@ public class ControlPortMixin {
                     IkanosSpec spec = mapper.readValue(path.toFile(), IkanosSpec.class);
                     if (spec.getCapability() != null && spec.getCapability().getExposes() != null) {
                         for (ServerSpec server : spec.getCapability().getExposes()) {
-                            if (server instanceof ControlServerSpec control && control.getPort() > 0) {
+                            if (server instanceof ControlServerSpec control
+                                    && (control.getPort() > 0
+                                            || control.getPortTemplate() != null)) {
                                 return control;
                             }
                         }

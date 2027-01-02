@@ -15,6 +15,9 @@ package io.ikanos.cli;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -100,6 +103,45 @@ public class ControlPortMixinTest {
             assertTrue(mixin.resolveTls());
             assertEquals("https://localhost:9443", mixin.baseUrl());
         } finally {
+            System.setProperty("user.dir", originalDir);
+        }
+    }
+
+    @Test
+    void aPortPlaceholderShouldKeepTlsDiscoveryAndWarnOnce() throws Exception {
+        Files.writeString(tempDir.resolve("my-capability.yaml"), """
+                ikanos: "%s"
+                info:
+                  title: Test
+                capability:
+                  exposes:
+                    - type: control
+                      port: "{{CONTROL}}"
+                      tls:
+                        serverCertificate: "{{TLS_CERTIFICATE}}"
+                        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
+                """.formatted(IKANOS));
+        ControlPortMixin explicit = new ControlPortMixin();
+        explicit.port = 9443;
+        ControlPortMixin discovered = new ControlPortMixin();
+
+        String originalDir = System.getProperty("user.dir");
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        try {
+            System.setProperty("user.dir", tempDir.toString());
+            System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+
+            assertEquals("https://localhost:9443", explicit.baseUrl());
+            assertEquals("", err.toString(StandardCharsets.UTF_8));
+
+            assertEquals("https://localhost:9090", discovered.baseUrl());
+            discovered.baseUrl();
+            String warning = err.toString(StandardCharsets.UTF_8);
+            assertEquals(1, warning.lines().count(), warning);
+            assertTrue(warning.contains("{{CONTROL}}") && warning.contains("--port"), warning);
+        } finally {
+            System.setErr(originalErr);
             System.setProperty("user.dir", originalDir);
         }
     }
