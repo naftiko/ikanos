@@ -190,6 +190,35 @@ class McpToolOutputSchemaDispatchTest {
         }
     }
 
+    /**
+     * A number too large for a double is read as an infinity, which JSON writes as a text: it
+     * must not reach a {@code number} output (#1662).
+     */
+    @Test
+    void toolsCallStructuredContentShouldConformWhenANumberIsTooLargeForADouble()
+            throws Exception {
+        upstreamBody = """
+                {
+                  "imo_number": "IMO-9321483",
+                  "gross_tonnage": 1e400,
+                  "gross_tonnage_text": "-1e400",
+                  "dimensions": { "length_overall": 1e400 }
+                }
+                """;
+        for (String toolName : new String[] {"get-ship", "ship-name"}) {
+            JsonNode outputSchema = findTool(toolsList(), toolName).path("outputSchema");
+            JsonNode structured = toolsCall(toolName).path("structuredContent");
+
+            List<Error> errors = SchemaRegistry
+                    .withDefaultDialect(SpecificationVersion.DRAFT_2020_12)
+                    .getSchema(outputSchema).validate(structured);
+
+            assertTrue(structured.isObject(), structured.toString());
+            assertTrue(errors.isEmpty(), "must conform for '" + toolName + "': " + errors + " in "
+                    + structured);
+        }
+    }
+
     @Test
     void toolsListShouldAdvertiseRequiredKeysAndNestedShapesForOrchestratedTool()
             throws Exception {
