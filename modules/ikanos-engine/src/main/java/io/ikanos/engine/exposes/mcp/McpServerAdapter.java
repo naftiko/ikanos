@@ -932,7 +932,8 @@ public class McpServerAdapter extends ServerAdapter {
     /**
      * Why a direct {@code tools/call} of the tool refuses these arguments: they break its
      * {@code inputSchema}, which the SDK checks before a handler runs. The call meta-tool asks
-     * it for each tool it runs, since the SDK only sees the meta-tool's own arguments (#1651).
+     * it for each tool it runs, since the SDK only sees the meta-tool's own arguments (#1651), and
+     * so does a caller that runs a tool without the MCP server (#1661).
      *
      * @param tool the tool, as advertised
      * @param arguments the arguments, never {@code null}

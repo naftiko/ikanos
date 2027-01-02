@@ -13,9 +13,11 @@
  */
 package io.ikanos.embedded;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import io.ikanos.approval.ToolHints;
+import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.modelcontextprotocol.spec.McpSchema;
 
@@ -26,10 +28,10 @@ import io.modelcontextprotocol.spec.McpSchema;
  * with, and the one a framework shows to its model ({@link #exposedName()}), possibly prefixed to
  * keep tools of several capabilities apart.</p>
  *
- * <p>{@link #call} runs the tool without the checks an MCP endpoint makes before
- * {@code tools/call}: the application calling it is the trust boundary. In particular the tool's
- * {@code authorization} requirement ({@link #authorization()}) is not checked; a bridge that serves
- * callers of different rights checks it before calling.</p>
+ * <p>{@link #call} checks the arguments against the tool's input schema, as an MCP endpoint does
+ * before {@code tools/call}, but no access rule: the application calling it is the trust boundary.
+ * In particular the tool's {@code authorization} requirement ({@link #authorization()}) is not
+ * checked; a bridge that serves callers of different rights checks it before calling.</p>
  */
 public final class EmbeddedTool {
 
@@ -120,13 +122,28 @@ public final class EmbeddedTool {
      * Runs the tool. Never throws for an engine failure: the exception is logged with the tool's
      * name and replaced by a {@link ToolOutcome.Failure} that names the tool only.
      *
+     * <p>Arguments that break the tool's input schema get the answer of a direct
+     * {@code tools/call}, a {@link ToolOutcome.VisibleError} that says why, and the tool does not
+     * run. A {@code null} for an optional input counts as left out.</p>
+     *
      * @param arguments the tool's arguments; {@code null} for none
      * @return how the call ended
      */
     public ToolOutcome call(Map<String, Object> arguments) {
         McpSchema.CallToolResult result;
         try {
-            result = invoker.invoke(name(), arguments == null ? Map.of() : arguments);
+            Map<String, Object> given = arguments == null ? Map.of() : arguments;
+            // A tool built by hand, as in a bridge's own tests, may have no input schema
+            if (mcpTool.inputSchema() != null) {
+                given = McpServerAdapter.withoutOptionalNulls(mcpTool, given);
+                String refusal = McpServerAdapter.argumentsRefusal(mcpTool, given);
+                if (refusal != null) {
+                    return new ToolOutcome.VisibleError(new McpSchema.CallToolResult(
+                            List.of(McpSchema.TextContent.builder(refusal).build()), true, null,
+                            null));
+                }
+            }
+            result = invoker.invoke(name(), given);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return fail(e);

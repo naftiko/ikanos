@@ -39,7 +39,8 @@ public sealed interface ToolOutcome {
 
     /**
      * The tool ran and returned an error its capability wrote, such as the upstream's error
-     * body: safe for the model to read, so it can explain or try another path.
+     * body, or it did not run because the arguments break its input schema: safe for the model to
+     * read, so it can explain, correct the arguments or try another path.
      *
      * @param result the MCP result, whose {@code isError} is {@code true}
      */
