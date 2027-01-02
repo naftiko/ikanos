@@ -51,6 +51,7 @@ import io.ikanos.engine.imports.ImportResolver;
 import io.ikanos.engine.imports.NamespaceUniquenessValidator;
 import io.ikanos.validation.StepGuardValidator;
 import io.ikanos.validation.DeclaredResponseValidator;
+import io.ikanos.validation.ToolErrorWhenValidator;
 import io.ikanos.validation.RootSectionsValidator;
 import io.ikanos.engine.imports.SourceFileLoader;
 import io.ikanos.validation.BodyConditionValidator;
@@ -380,6 +381,8 @@ public class Capability {
         // Declared REST responses that select the answer (#1546), which the REST port selects
         // from each successful run (ResponseSelection)
         DeclaredResponseValidator.validate(spec);
+        // The errorWhen of MCP tools (#1546), which ToolHandler reads after each successful run
+        ToolErrorWhenValidator.validate(spec);
         ConsumedQueryParameterValidator.validate(spec);
         ForwardTrustedHeadersValidator.validate(spec);
         ConsumedHeaderValidator.validate(spec);

@@ -246,6 +246,9 @@ public final class CapabilityValidation {
         // Declared REST responses that select the answer (#1546) the engine would refuse
         List<String> responseErrors =
                 spec != null ? DeclaredResponseValidator.findErrors(spec) : List.of();
+        // The errorWhen of MCP tools (#1546) the engine would refuse
+        List<String> errorWhenErrors =
+                spec != null ? ToolErrorWhenValidator.findErrors(spec) : List.of();
         List<String> warnings = new ArrayList<>(definitions.warnings());
         warnings.addAll(oas.warnings());
         // A body $onlyIf that matches more than one input of its caller (#1132)
@@ -303,6 +306,7 @@ public final class CapabilityValidation {
         add(problems, "Invalid output mapping: ", outputMappingErrors);
         add(problems, "Invalid step guard: ", guardErrors);
         add(problems, "Invalid declared response: ", responseErrors);
+        add(problems, "Invalid tool errorWhen: ", errorWhenErrors);
         add(problems, "Invalid input default: ", defaultErrors);
         add(problems, "Invalid authorization: ", authorizationErrors);
         add(problems, "Invalid input example: ", exampleErrors);

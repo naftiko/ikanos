@@ -2419,6 +2419,11 @@
           "$ref": "#/$defs/Authorization",
           "description": "Who may call this tool (`tools/call`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The tool stays listed in `tools/list` for every caller; a call whose token does not meet it gets `403` with `insufficient_scope` and the required scopes, together with the scopes the token already holds that the adapter or another tool requires, so the client can ask its authorization server for a token that carries them without losing the others. Scopes and claims need `authentication: oauth2` on the adapter."
         },
+        "errorWhen": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A guard, read like a step's `onlyIf`, under which a successful run answers an error result (`isError: true`) rather than a success, such as `output.ok == false` for a refusal the upstream answers as a success. A bare name tests that a value is present and not `null` or `false`; anything else is a CEL expression. It reads `output` (the tool's output: its mapped output, the document it returns when it maps none, the flow's output for `ref`, the mock output; `null` when there is none), the inputs and `with` values, `auth.claims`, and in `steps` mode the step outputs and `outcome.<step>`; `output` wins over an input or a step of that name. When it holds, the result carries the output as text and no `structuredContent`; with no output (`null` or empty) its text is `The tool's result was refused`. A failed call never reaches it and answers as before. A guard that cannot be evaluated answers an error result with a generic message and a reference. Not with `download`; a binary result is answered as is."
+        },
         "outputParameters": true
       },
       "required": [],

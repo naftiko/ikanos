@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import org.restlet.Context;
 import org.restlet.data.Status;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -41,6 +42,8 @@ import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.validation.BinarySize;
 import io.ikanos.validation.FileInputs;
 import io.ikanos.validation.InputDefaults;
+import io.ikanos.validation.StepGuard;
+import io.ikanos.spec.exposes.control.GuardManagementSpec;
 import io.ikanos.spec.exposes.mcp.McpFileUploadsSpec;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.OutputSelection;
@@ -56,6 +59,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.NullNode;
 import tools.jackson.core.JacksonException;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.execution.ExecutionLog;
@@ -79,6 +83,14 @@ public class ToolHandler {
     /** Reads mapped output into structuredContent so its decimals, such as SQL NUMERICs, stay exact. */
     private static final ObjectMapper EXACT_JSON = IkanosMappers.jsonBuilder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
+
+    /**
+     * Reads the output {@code errorWhen} reads: one complete JSON value, so a text such as
+     * {@code 2 rows deleted} or {@code null pointer} is a string, not {@code 2} or {@code null}.
+     */
+    private static final ObjectMapper STRICT_JSON = IkanosMappers.jsonBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
     private final Capability capability;
@@ -461,7 +473,8 @@ public class ToolHandler {
 
         // Delegate to aggregate function when ref is set
         if (toolSpec.getRef() != null) {
-            return executeViaAggregate(toolSpec, toolName, parameters);
+            return applyErrorWhen(toolSpec, executeViaAggregate(toolSpec, toolName, parameters),
+                    () -> parameters);
         }
 
         ConsumedResult found;
@@ -472,7 +485,8 @@ public class ToolHandler {
 
             if (!hasCall && !isOrchestrated) {
                 // Mock mode — no call, no steps: build response from output value fields
-                return buildMockToolResult(toolSpec, parameters);
+                return applyErrorWhen(toolSpec, buildMockToolResult(toolSpec, parameters),
+                        () -> parameters);
             }
 
             if (isOrchestrated) {
@@ -485,12 +499,14 @@ public class ToolHandler {
                             toolSpec.getMappings(), toolSpec.getOutputParameters(),
                             stepResult.stepContext);
                     if (mapped != null) {
-                        return mappedResult(toolName, mapped, false,
-                                McpToolOutputSchema.Source.STEPS);
+                        return applyErrorWhen(toolSpec, mappedResult(toolName, mapped, false,
+                                McpToolOutputSchema.Source.STEPS), stepResult::guardParameters);
                     }
                 }
 
-                return buildToolResult(toolSpec, stepResult.lastResult, parameters, false);
+                return applyErrorWhen(toolSpec,
+                        buildToolResult(toolSpec, stepResult.lastResult, parameters, false),
+                        stepResult::guardParameters);
             }
 
             found = stepExecutor.execute(toolSpec.getCall(), toolSpec.getSteps(), parameters,
@@ -505,7 +521,94 @@ public class ToolHandler {
         }
 
         // Map the response to MCP CallToolResult
-        return buildToolResult(toolSpec, found, parameters, true);
+        return applyErrorWhen(toolSpec, buildToolResult(toolSpec, found, parameters, true),
+                () -> parameters);
+    }
+
+    /** The name under which {@code errorWhen} reads the tool's output. */
+    static final String OUTPUT = "output";
+
+    /** The text of a result {@code errorWhen} refuses when the tool has no output to return. */
+    static final String REFUSED_WITHOUT_OUTPUT = "The tool's result was refused";
+
+    /** The public message of an {@code errorWhen} that cannot be evaluated. */
+    static final String ERROR_WHEN_FAILED = "Failed to evaluate the tool's errorWhen";
+
+    /**
+     * Answer an error result in place of a successful one when the tool's {@code errorWhen}
+     * holds (#1546), such as {@code output.ok == false} for a refusal the upstream answers as a
+     * success.
+     *
+     * <p>The guard is read like a step's {@code onlyIf}, with the capability's guard evaluation
+     * limit, over {@code variables} and {@code output}, the tool's output: the JSON its text
+     * holds (the text as a string when it is not JSON), or {@code null} when it has none (no
+     * content, empty text, or JSON {@code null}). {@code output} wins over a variable of that
+     * name. When it holds, the result is an error result whose text is the output's, without
+     * {@code structuredContent}, or {@value #REFUSED_WITHOUT_OUTPUT} when there is no output.
+     * A guard that cannot be evaluated answers {@value #ERROR_WHEN_FAILED} with a reference, the
+     * cause going to the log only.</p>
+     *
+     * <p>A tool without {@code errorWhen}, an error result (a failed call never reaches this),
+     * and a result whose content is not text (a binary block, a download target) are returned as
+     * they are, and {@code variables} is never called.</p>
+     *
+     * @param variables what the guard reads besides {@code output}: the inputs, {@code with}
+     *        values and {@code auth.claims}, and in {@code steps} mode the step outputs and
+     *        {@code outcome.<step>}
+     */
+    McpSchema.CallToolResult applyErrorWhen(McpServerToolSpec toolSpec,
+            McpSchema.CallToolResult result, Supplier<Map<String, Object>> variables) {
+        String guard = toolSpec.getErrorWhen();
+        if (guard == null || result == null || Boolean.TRUE.equals(result.isError())
+                || result.meta() != null) {
+            return result;
+        }
+        List<McpSchema.Content> content = result.content();
+        String text;
+        if (content == null || content.isEmpty()) {
+            text = null;
+        } else if (content.size() == 1 && content.get(0) instanceof McpSchema.TextContent block) {
+            text = block.text();
+        } else {
+            return result;
+        }
+        JsonNode output = outputOf(text);
+        boolean holds;
+        try {
+            Map<String, Object> values = new HashMap<>(variables.get());
+            values.put(OUTPUT, output != null ? output : NullNode.getInstance());
+            long limit = capability != null ? capability.getGuardEvaluationLimit()
+                    : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT;
+            holds = StepGuard.holdsAs("The errorWhen of tool '" + toolSpec.getName() + "'",
+                    guard, values, limit);
+        } catch (RuntimeException e) {
+            return errorResult(ERROR_WHEN_FAILED, "The errorWhen of tool '" + toolSpec.getName()
+                    + "' could not be evaluated", e);
+        }
+        if (!holds) {
+            return result;
+        }
+        return textResult(output != null ? text : REFUSED_WITHOUT_OUTPUT, true);
+    }
+
+    /**
+     * The output {@code errorWhen} reads from the text of a result: its JSON, or the text as a
+     * string when it is not one complete JSON value; {@code null} for no text, empty text or JSON {@code null}.
+     */
+    private static JsonNode outputOf(String text) {
+        if (text == null || text.isEmpty()) {
+            return null;
+        }
+        JsonNode output;
+        try {
+            output = STRICT_JSON.readTree(text);
+        } catch (JacksonException e) {
+            return JSON.getNodeFactory().stringNode(text);
+        }
+        if (output == null || output.isMissingNode()) {
+            return JSON.getNodeFactory().stringNode(text);
+        }
+        return output.isNull() ? null : output;
     }
 
     /**
