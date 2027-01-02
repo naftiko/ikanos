@@ -358,6 +358,18 @@ class KafkaPublishTest {
         }
     }
 
+    @Test
+    void theAdapterShouldRefuseATemplateThatIncludesAnother() {
+        for (String template : List.of("{{>p}}", "{{#order}}{{>p}}{{/order}}",
+                "{{^is-paid}}{{>p}}{{/is-paid}}")) {
+            assertRefusedEverywhere(template, "includes another template, {{>p}}");
+        }
+        for (String template : List.of("{{<p}}{{/p}}", "{{<p}}{{$b}}x{{/b}}{{/p}}",
+                "{{#order}}{{<p}}{{/p}}{{/order}}")) {
+            assertRefusedEverywhere(template, "includes another template, {{<p}}");
+        }
+    }
+
     /** Checks that a template is refused as a key, a header, and each form of a value. */
     private void assertRefusedEverywhere(String template, String part) {
         for (String fields : List.of("key: '%s'\nvalue: {}\n", "headers: { a: '%s' }\nvalue: {}\n",

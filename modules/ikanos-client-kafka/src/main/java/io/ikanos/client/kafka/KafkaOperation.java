@@ -181,11 +181,12 @@ final class KafkaOperation {
     }
 
     /**
-     * Refuses the tags that would pass the checks on names. JMustache reads {@code entrySet} on a
-     * map without that key as all its entries, so it is refused as any step of a name: an input
-     * may be absent, or keep the outer scope in a section. It renders a block tag,
-     * {@code {{$name}}...{{/name}}}, in place, but its visitors skip the content; a block only
-     * serves template inheritance, which has no use here.
+     * Refuses the tags that would pass the checks on names, or fail every call. JMustache reads
+     * {@code entrySet} on a map without that key as all its entries, so it is refused as any step
+     * of a name: an input may be absent, or keep the outer scope in a section. It renders a block
+     * tag, {@code {{$name}}...{{/name}}}, in place, but its visitors skip the content; a block
+     * only serves template inheritance, which has no use here. A partial or parent tag names
+     * another template, and there is none to load.
      */
     private void checkTags(String field, String template) {
         visit(template, new TagVisitor() {
@@ -210,6 +211,22 @@ final class KafkaOperation {
             public boolean visitBlock(String name) {
                 throw new IllegalArgumentException(where + " " + field + " uses a block tag, {{$"
                         + name.trim() + "}}, which is not supported: write its content directly");
+            }
+
+            @Override
+            public boolean visitInclude(String name) {
+                throw noOtherTemplate(">", name);
+            }
+
+            @Override
+            public boolean visitParent(String name) {
+                throw noOtherTemplate("<", name);
+            }
+
+            private IllegalArgumentException noOtherTemplate(String sign, String name) {
+                return new IllegalArgumentException(where + " " + field + " includes another"
+                        + " template, {{" + sign + name.trim() + "}}, which is not supported:"
+                        + " write its content directly");
             }
         });
     }
