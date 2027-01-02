@@ -19,6 +19,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import io.ikanos.durable.EventIds;
 import io.ikanos.durable.ExecutionId;
@@ -49,6 +50,14 @@ public final class EventEmitter {
     private final Map<String, EventContractSpec> contracts;
     private final Clock clock;
     private final Runnable appended;
+
+    private volatile Consumer<String> onEmit = contract -> {
+    };
+
+    /** Sets what is told the contract of each event published. */
+    void onEmit(Consumer<String> listener) {
+        this.onEmit = listener;
+    }
 
     /**
      * @param log the event log
@@ -89,6 +98,7 @@ public final class EventEmitter {
             log.append(List.of(record));
             appended.run();
         }
+        onEmit.accept(event);
         ObjectNode output = MAPPER.createObjectNode();
         output.put("eventId", eventId);
         output.put("name", event);

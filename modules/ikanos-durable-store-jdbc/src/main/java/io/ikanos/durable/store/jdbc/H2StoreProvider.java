@@ -64,7 +64,7 @@ public final class H2StoreProvider implements StoreProvider {
         JdbcEventLog events = new JdbcEventLog(database, clock);
         return new Stores(new JdbcJournalStore(database, events),
                 new JdbcExecutionIndex(database, clock), new JdbcWorkQueue(database, clock),
-                new JdbcSignalInbox(database), new JdbcBlobStore(database), events,
+                new JdbcSignalInbox(database, clock), new JdbcBlobStore(database), events,
                 new JdbcSubscriptionStore(database, clock), database::close);
     }
 }

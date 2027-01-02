@@ -180,6 +180,21 @@ public abstract class StoreConformanceTest {
     }
 
     @Test
+    void indexDeleteShouldRemoveTheRecordAndItsLabels() {
+        stores.index().create(record(ID, NOW));
+        stores.index().create(record(OTHER, NOW));
+
+        assertTrue(stores.index().delete(ID));
+
+        assertTrue(stores.index().find(ID).isEmpty());
+        assertFalse(stores.index().delete(ID));
+        assertEquals(List.of(OTHER), stores.index().findByLabel("taskId", "task-exec-2").stream()
+                .map(ExecutionRecord::executionId).toList());
+        assertTrue(stores.index().findByLabel("taskId", "task-exec-1").isEmpty());
+        assertTrue(stores.index().create(record(ID, NOW)), "Its ID can be used again");
+    }
+
+    @Test
     void indexShouldSetAStatusOnlyFromTheExpectedOne() {
         stores.index().create(record(ID, NOW));
 
@@ -321,6 +336,69 @@ public abstract class StoreConformanceTest {
         stores.inbox().deliver(OTHER, PATH, new byte[] {3});
 
         assertEquals(List.of(second, PATH), List.copyOf(stores.inbox().pending(ID).keySet()));
+        assertEquals(1, stores.inbox().pending(OTHER).size());
+    }
+
+    @Test
+    void inboxSummariesShouldCountTheUpdatesOfEachExecutionUnderAPrefix() {
+        ExecutionId first = new ExecutionId("buffer:a");
+        ExecutionId second = new ExecutionId("buffer:b");
+        NodePath other = new NodePath("e/2");
+        stores.inbox().deliver(first, PATH, new byte[] {1});
+        clock.advance(Duration.ofSeconds(10));
+        stores.inbox().deliver(first, other, new byte[] {2});
+        stores.inbox().acknowledge(first, PATH);
+        stores.inbox().deliver(second, PATH, new byte[] {3});
+        stores.inbox().deliver(ID, PATH, new byte[] {4});
+
+        List<SignalInbox.Summary> page = stores.inbox().summaries("buffer:", null, 1);
+
+        assertEquals(1, page.size());
+        SignalInbox.Summary summary = page.get(0);
+        assertEquals(first, summary.executionId());
+        assertEquals(1, summary.pending());
+        assertEquals(1, summary.acknowledged());
+        assertEquals(NOW.plusSeconds(10), summary.oldestPending());
+        assertEquals(NOW.plusSeconds(10), summary.lastDelivered());
+        assertEquals(List.of(second), stores.inbox().summaries("buffer:", first.value(), 10)
+                .stream().map(SignalInbox.Summary::executionId).toList());
+    }
+
+    @Test
+    void inboxShouldPurgeOnlyAcknowledgedUpdatesDeliveredBeforeTheTime() {
+        ExecutionId buffer = new ExecutionId("buffer:a");
+        NodePath later = new NodePath("e/2");
+        NodePath pending = new NodePath("e/3");
+        stores.inbox().deliver(buffer, PATH, new byte[] {1});
+        stores.inbox().deliver(buffer, pending, new byte[] {3});
+        stores.inbox().deliver(ID, PATH, new byte[] {4});
+        clock.advance(Duration.ofHours(1));
+        stores.inbox().deliver(buffer, later, new byte[] {2});
+        stores.inbox().acknowledge(buffer, PATH);
+        stores.inbox().acknowledge(buffer, later);
+        stores.inbox().acknowledge(ID, PATH);
+
+        assertEquals(1, stores.inbox().purgeAcknowledged("buffer:", NOW.plusSeconds(60)));
+
+        assertTrue(stores.inbox().deliver(buffer, PATH, new byte[] {5}),
+                "A purged path can be delivered again");
+        assertFalse(stores.inbox().deliver(buffer, later, new byte[] {6}));
+        assertFalse(stores.inbox().deliver(ID, PATH, new byte[] {7}),
+                "Outside the prefix, nothing is purged");
+        assertEquals(Set.of(PATH, pending), stores.inbox().pending(buffer).keySet());
+    }
+
+    @Test
+    void inboxClearShouldRemoveEveryUpdateOfOneExecution() {
+        stores.inbox().deliver(ID, PATH, new byte[] {1});
+        stores.inbox().deliver(ID, new NodePath("e/2"), new byte[] {2});
+        stores.inbox().acknowledge(ID, PATH);
+        stores.inbox().deliver(OTHER, PATH, new byte[] {3});
+
+        assertEquals(2, stores.inbox().clear(ID));
+
+        assertTrue(stores.inbox().pending(ID).isEmpty());
+        assertTrue(stores.inbox().deliver(ID, PATH, new byte[] {4}));
         assertEquals(1, stores.inbox().pending(OTHER).size());
     }
 

@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -105,5 +107,33 @@ public class StoreTypesTest {
     void leaseAndBlobRefShouldRequireTheirFields() {
         assertThrows(NullPointerException.class, () -> new Lease(ID, null, 1, Instant.EPOCH));
         assertThrows(NullPointerException.class, () -> new BlobRef(null));
+    }
+
+    /** A store of {@code type} that implements nothing but the interface's defaults. */
+    private static <T> T defaultsOnly(Class<T> type) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                (proxy, method, args) -> {
+                    if (method.isDefault()) {
+                        return InvocationHandler.invokeDefault(proxy, method, args);
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                }));
+    }
+
+    @Test
+    void inboxDefaultsShouldListAndRemoveNothingWhenTheStoreCannot() {
+        SignalInbox inbox = defaultsOnly(SignalInbox.class);
+
+        assertTrue(inbox.summaries("buffer:", null, 10).isEmpty());
+        assertEquals(0, inbox.purgeAcknowledged("buffer:", Instant.EPOCH));
+        assertEquals(0, inbox.clear(ID));
+    }
+
+    @Test
+    void indexDefaultsShouldDeleteNothingWhenTheStoreCannot() {
+        ExecutionIndex index = defaultsOnly(ExecutionIndex.class);
+
+        assertFalse(index.deletes());
+        assertFalse(index.delete(ID));
     }
 }
