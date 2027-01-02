@@ -240,6 +240,9 @@ public final class CapabilityValidation {
         // Their examples too, read as the tool's inputSchema advertises them
         List<String> exampleErrors =
                 spec != null ? InputDefaults.findExampleErrors(spec) : List.of();
+        // A pattern that is not a regular expression would only fail on a call (#1394)
+        List<String> patternErrors =
+                spec != null ? InputDefaults.findPatternErrors(spec) : List.of();
         // Step guards (onlyIf) that do not parse as CEL, which the engine refuses at load
         List<String> guardErrors =
                 spec != null ? StepGuardValidator.findErrors(spec) : List.of();
@@ -302,6 +305,7 @@ public final class CapabilityValidation {
         add(problems, "Invalid input default: ", defaultErrors);
         add(problems, "Invalid authorization: ", authorizationErrors);
         add(problems, "Invalid input example: ", exampleErrors);
+        add(problems, "Invalid input pattern: ", patternErrors);
         add(problems, "Invalid body $onlyIf: ", bodyConditionErrors);
         return new Report(problems, warnings);
     }

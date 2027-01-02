@@ -522,7 +522,8 @@ function checkUnused(model, results) {
 }
 
 /** Keywords of a schema that an orchestrated output does not declare. */
-const INPUT_ONLY_KEYWORDS = ["description", "enum", "format", "minimum", "maximum", "required",
+const INPUT_ONLY_KEYWORDS = ["description", "enum", "format", "minimum", "maximum",
+  "minLength", "maxLength", "pattern", "required",
   "additionalProperties"];
 
 /**

@@ -191,6 +191,14 @@ public class InputParameterDeserializer extends ValueDeserializer<InputParameter
             spec.setMaximum(node.get("maximum").numberValue());
         }
 
+        if (node.hasNonNull("minLength")) {
+            spec.setMinLength(InputParameterSpec.wholeLength(node.get("minLength").asString()));
+        }
+
+        if (node.hasNonNull("pattern")) {
+            spec.setPattern(node.get("pattern").asString());
+        }
+
         if (node.has("additionalProperties") && node.get("additionalProperties").isBoolean()) {
             spec.setAdditionalProperties(node.get("additionalProperties").asBoolean());
         }

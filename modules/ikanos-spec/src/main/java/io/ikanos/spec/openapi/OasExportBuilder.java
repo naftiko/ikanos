@@ -750,7 +750,7 @@ public class OasExportBuilder {
      * aggregate flow input, which a {@code ref} operation inherits, declares the most): type,
      * {@code items}, {@code properties} and their {@code required} names,
      * {@code additionalProperties}, {@code enum}, {@code format}, {@code minimum},
-     * {@code maximum} and {@code default}. An array always gets {@code items}, which OpenAPI 3.0
+     * {@code maximum}, {@code minLength}, {@code maxLength}, {@code pattern} and {@code default}. An array always gets {@code items}, which OpenAPI 3.0
      * requires: the declared ones, or an empty schema (#1078).
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -793,6 +793,15 @@ public class OasExportBuilder {
         }
         if (inputParam.getMaximum() != null) {
             schema.setMaximum(new BigDecimal(inputParam.getMaximum().toString()));
+        }
+        if (inputParam.getMinLength() != null) {
+            schema.setMinLength(inputParam.getMinLength());
+        }
+        if (inputParam.maxLengthAsInteger() != null) {
+            schema.setMaxLength(inputParam.maxLengthAsInteger());
+        }
+        if (inputParam.getPattern() != null) {
+            schema.setPattern(inputParam.getPattern());
         }
         if (inputParam.getDefaultValue() != null) {
             // The value tools/list advertises, which a REST operation applies too

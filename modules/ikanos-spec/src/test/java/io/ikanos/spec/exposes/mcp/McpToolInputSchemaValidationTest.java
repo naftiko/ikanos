@@ -98,6 +98,32 @@ class McpToolInputSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldAcceptLengthsAndPatternAtEveryLevel() throws Exception {
+        List<Error> errors = validateTool("""
+                key:
+                  description: "Variable name."
+                  minLength: 1
+                  maxLength: 255
+                  pattern: "^[A-Za-z0-9_]+$"
+                labels:
+                  type: "array"
+                  description: "Labels."
+                  items: { type: "string", minLength: 1, maxLength: 25, pattern: "^[a-z]+$" }
+                """);
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
+    void schemaShouldRejectALengthThatIsNotAWholeNumberOfAtLeastZero() throws Exception {
+        assertFalse(validateTool("""
+                key: { description: "Variable name.", maxLength: -1 }
+                """).isEmpty());
+        assertFalse(validateTool("""
+                key: { description: "Variable name.", minLength: "1" }
+                """).isEmpty());
+    }
+
+    @Test
     void schemaShouldAcceptArrayOfObjectsWithRequiredProperties() throws Exception {
         List<Error> errors = validateTool("""
                 fees:

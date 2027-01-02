@@ -98,6 +98,10 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
 
     private volatile Number maximum;
 
+    private volatile Integer minLength;
+
+    private volatile String pattern;
+
     private volatile Boolean additionalProperties;
 
     /**
@@ -286,6 +290,48 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
         this.maximum = maximum;
     }
 
+    /** @return the fewest characters a string input takes, or {@code null} */
+    public Integer getMinLength() {
+        return minLength;
+    }
+
+    public void setMinLength(Integer minLength) {
+        this.minLength = minLength;
+    }
+
+    /** @return the regular expression a string input must contain a match of, or {@code null} */
+    public String getPattern() {
+        return pattern;
+    }
+
+    public void setPattern(String pattern) {
+        this.pattern = pattern;
+    }
+
+    /**
+     * The {@code maxLength} as JSON Schema writes it. It is kept as text, as on an output, where
+     * it cuts the value.
+     *
+     * @return the most characters a string input takes, or {@code null} when it is absent or not
+     *         a whole number of at least 0
+     */
+    public Integer maxLengthAsInteger() {
+        return wholeLength(getMaxLength());
+    }
+
+    /** @return {@code value} as a length, or {@code null} when it is not one */
+    static Integer wholeLength(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            int length = new BigDecimal(value).intValueExact();
+            return length >= 0 ? length : null;
+        } catch (ArithmeticException | NumberFormatException e) {
+            return null;
+        }
+    }
+
     public Boolean getAdditionalProperties() {
         return additionalProperties;
     }
@@ -424,6 +470,8 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
         copy.setFormat(getFormat());
         copy.setMinimum(getMinimum());
         copy.setMaximum(getMaximum());
+        copy.setMinLength(getMinLength());
+        copy.setPattern(getPattern());
         copy.setAdditionalProperties(getAdditionalProperties());
         copy.setConstant(getConstant());
         copy.setSelector(getSelector());

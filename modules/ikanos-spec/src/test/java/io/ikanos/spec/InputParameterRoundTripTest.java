@@ -225,6 +225,24 @@ public class InputParameterRoundTripTest {
     }
 
     @Test
+    public void lengthsAndPatternShouldSurviveYamlRoundTrip() throws Exception {
+        InputParameterSpec roundTrip = yamlRoundTrip("""
+                name: key
+                type: string
+                description: Variable name
+                minLength: 1
+                maxLength: 255
+                pattern: "^[A-Za-z0-9_]+$"
+                """);
+
+        assertEquals(1, roundTrip.getMinLength());
+        assertEquals(255, roundTrip.maxLengthAsInteger());
+        assertEquals("^[A-Za-z0-9_]+$", roundTrip.getPattern());
+        assertEquals(1, roundTrip.copy().getMinLength());
+        assertEquals("^[A-Za-z0-9_]+$", roundTrip.copy().getPattern());
+    }
+
+    @Test
     public void explicitRequiredTrueShouldSurviveYamlRoundTrip() throws Exception {
         InputParameterSpec roundTrip = yamlRoundTrip("""
                 name: query

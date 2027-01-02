@@ -326,7 +326,7 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
 
     /**
      * Write the MCP tool input schema hints ({@code format}, {@code minimum}, {@code maximum},
-     * {@code additionalProperties}) and the input {@code default}, with its JSON type.
+     * {@code minLength}, {@code pattern}, {@code additionalProperties}) and the input {@code default}, with its JSON type.
      */
     private void writeSchemaHints(InputParameterSpec spec, ObjectNode node) {
         if (spec.getFormat() != null) {
@@ -337,6 +337,12 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
         }
         if (spec.getMaximum() != null) {
             node.set("maximum", numberNode(spec.getMaximum()));
+        }
+        if (spec.getMinLength() != null) {
+            node.put("minLength", spec.getMinLength());
+        }
+        if (spec.getPattern() != null) {
+            node.put("pattern", spec.getPattern());
         }
         if (spec.getAdditionalProperties() != null) {
             node.put("additionalProperties", spec.getAdditionalProperties());
