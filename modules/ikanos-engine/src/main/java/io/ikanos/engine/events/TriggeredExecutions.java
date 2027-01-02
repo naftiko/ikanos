@@ -46,6 +46,7 @@ import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
+import io.ikanos.durable.RetryPolicy;
 import io.ikanos.durable.core.ExecutionBusyException;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
@@ -79,6 +80,13 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Under {@code none}, nothing is recorded: the keys seen are kept in memory, at most
  * {@value #MAX_KEYS_IN_MEMORY}, and the flow runs at once, unjournaled, so an event is lost when
  * the process stops.</p>
+ *
+ * <p>A flow that fails is run again, as a whole, as its source's {@code onFailure.retry} allows
+ * (plan item 30): each attempt is an action of the execution ({@code flow}, {@code flow-2}, ...),
+ * its steps journaled in a scope of their own, after an in-process delay that a restart does not
+ * keep. Past the last attempt the execution fails, and stays as a dead letter
+ * ({@link DeadLetters}); under {@code none} the attempts run in the same way, unjournaled, and
+ * the event is kept in memory as a dead letter.</p>
  */
 final class TriggeredExecutions {
 
@@ -103,6 +111,9 @@ final class TriggeredExecutions {
     /** Most later executions of one key, past which a start is dropped. */
     static final int MAX_GENERATIONS = 1_000;
 
+    /** The slices a delay between attempts is waited in, so a stop is seen soon. */
+    static final Duration BACKOFF_SLICE = Duration.ofMillis(200);
+
     /** Most unfinished executions resumed at once. */
     static final int RESUME_LIMIT = 10_000;
 
@@ -116,20 +127,11 @@ final class TriggeredExecutions {
     private static final AttributeKey<String> ATTR_EVENT_ID =
             AttributeKey.stringKey("ikanos.event.id");
 
-    private static final Interpreter INTERPRETER = view -> {
-        Optional<ActionOutcome> outcome = view.outcome(FLOW);
-        if (outcome.isEmpty()) {
-            return List.of(new Command.ScheduleAction(FLOW, FLOW.value(), null));
-        }
-        if (outcome.get() instanceof ActionOutcome.Failed failed) {
-            return List.of(new Command.Fail(failed.failure()));
-        }
-        return List.of(new Command.Complete(((ActionOutcome.Succeeded) outcome.get()).value()));
-    };
-
     private final JournaledRunner runner;
     private final Clock clock;
     private final Map<String, FlowTrigger> triggers;
+    private final Map<String, RetryPolicy> retries;
+    private final DeadLetters deadLetters;
     private final ExecutorService workers;
     private final Map<ExecutionId, Future<?>> running = new ConcurrentHashMap<>();
     private final AtomicBoolean draining = new AtomicBoolean();
@@ -149,15 +151,70 @@ final class TriggeredExecutions {
      * @param triggers the triggers, by flow
      */
     TriggeredExecutions(JournaledRunner runner, Clock clock, Map<String, FlowTrigger> triggers) {
-        this(runner, clock, triggers, Executors.newVirtualThreadPerTaskExecutor());
+        this(runner, clock, triggers, Map.of(), new DeadLetters(runner, clock, java.util.Set.of()));
+    }
+
+    /**
+     * @param retries the retry policy of the flows each source's events start, by event name;
+     *        a single attempt for the others
+     * @param deadLetters where an event whose flow failed for good is kept under {@code none}
+     */
+    TriggeredExecutions(JournaledRunner runner, Clock clock, Map<String, FlowTrigger> triggers,
+            Map<String, RetryPolicy> retries, DeadLetters deadLetters) {
+        this(runner, clock, triggers, retries, deadLetters,
+                Executors.newVirtualThreadPerTaskExecutor());
     }
 
     TriggeredExecutions(JournaledRunner runner, Clock clock, Map<String, FlowTrigger> triggers,
-            ExecutorService workers) {
+            Map<String, RetryPolicy> retries, DeadLetters deadLetters, ExecutorService workers) {
         this.runner = runner;
         this.clock = clock;
         this.triggers = Map.copyOf(triggers);
+        this.retries = Map.copyOf(retries);
+        this.deadLetters = deadLetters;
         this.workers = workers;
+    }
+
+    /** The attempts of the flows the events of {@code name} start. */
+    RetryPolicy retryOf(String name) {
+        return retries.getOrDefault(name, RetryPolicy.NONE);
+    }
+
+    /** The action that runs attempt {@code attempt} of the flow: {@code flow}, {@code flow-2}. */
+    static NodePath attemptPath(int attempt) {
+        return attempt == 1 ? FLOW : NodePath.of(FLOW.value() + "-" + attempt);
+    }
+
+    /** The attempt an action of {@link #attemptPath} runs. */
+    static int attemptOf(NodePath path) {
+        String value = path.value();
+        return value.equals(FLOW.value()) ? 1
+                : Integer.parseInt(value.substring(FLOW.value().length() + 1));
+    }
+
+    /**
+     * Runs the flow's attempts, one action each, until one succeeds or {@code maxAttempts} have
+     * failed: the last failure, naming the attempts, ends the execution.
+     */
+    static Interpreter interpreter(int maxAttempts) {
+        return view -> {
+            for (int attempt = 1;; attempt++) {
+                NodePath path = attemptPath(attempt);
+                Optional<ActionOutcome> outcome = view.outcome(path);
+                if (outcome.isEmpty()) {
+                    return List.of(new Command.ScheduleAction(path, path.value(), null));
+                }
+                if (outcome.get() instanceof ActionOutcome.Succeeded succeeded) {
+                    return List.of(new Command.Complete(succeeded.value()));
+                }
+                Failure failure = ((ActionOutcome.Failed) outcome.get()).failure();
+                if (attempt >= maxAttempts) {
+                    return List.of(new Command.Fail(attempt == 1 ? failure
+                            : new Failure(failure.errorClass(), "After " + attempt
+                                    + " attempts: " + failure.message())));
+                }
+            }
+        };
     }
 
     /** Whether starts are recorded before they are acknowledged. */
@@ -169,15 +226,16 @@ final class TriggeredExecutions {
      * Starts the trigger's flow for an event, unless its key started one within the key's
      * lifetime. In a durable mode the start is recorded when this returns.
      *
-     * @param fromLog whether the event was read from the event log rather than pushed
+     * @param checked whether the event comes from a source a cursor re-reads (the event log, a
+     *        polled or an upstream MCP source) rather than one that pushes it (a webhook)
      * @return whether an execution was started
      */
-    boolean start(FlowTrigger trigger, EventEnvelope event, boolean fromLog) {
+    boolean start(FlowTrigger trigger, EventEnvelope event, boolean checked) {
         if (draining.get()) {
             throw new IllegalStateException("The capability is stopping: no execution starts");
         }
         String key = trigger.key(event);
-        Duration ttl = trigger.keyTtl(fromLog);
+        Duration ttl = trigger.keyTtl(checked);
         Map<String, Object> inputs = trigger.inputs(event);
         if (runner == null) {
             return startDirect(trigger, key, ttl, event, inputs);
@@ -203,7 +261,7 @@ final class TriggeredExecutions {
             boolean busy = false;
             try {
                 started = runner.start(ExecutionRequest.of(id, input),
-                        ENTRY_PREFIX + trigger.ref(), Map.of(TRIGGER, trigger.ref()));
+                        ENTRY_PREFIX + trigger.ref(), labels(trigger, event));
             } catch (ExecutionBusyException e) {
                 // Another replica holds it: decided below from what it recorded
                 started = false;
@@ -269,10 +327,7 @@ final class TriggeredExecutions {
         ExecutionId id = new ExecutionId("direct:" + java.util.UUID.randomUUID());
         FutureTask<Void> task = new FutureTask<>(() -> {
             try {
-                runFlow(trigger, event, inputs);
-            } catch (Exception e) {
-                LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' failed for event '"
-                        + event.eventId() + "' of '" + event.name() + "'", e);
+                runAttempts(trigger, event, inputs);
             } finally {
                 running.remove(id);
             }
@@ -286,6 +341,111 @@ final class TriggeredExecutions {
             throw e;
         }
         return true;
+    }
+
+    /**
+     * Runs the flow under {@code none}, as many times as its source's retry policy allows, and
+     * keeps the event as a dead letter when the last attempt fails.
+     */
+    private void runAttempts(FlowTrigger trigger, EventEnvelope event,
+            Map<String, Object> inputs) throws InterruptedException {
+        RetryPolicy policy = retryOf(event.name());
+        for (int attempt = 1; attempt <= policy.maxAttempts(); attempt++) {
+            if (!backoff(policy, attempt)) {
+                return;
+            }
+            try {
+                runFlow(trigger, event, inputs);
+                return;
+            } catch (Exception e) {
+                LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' failed for event '"
+                        + event.eventId() + "' of '" + event.name() + "' (attempt " + attempt
+                        + " of " + policy.maxAttempts() + ")", e);
+                if (attempt == policy.maxAttempts() && deadLetters.keeps(event.name())) {
+                    deadLetters.flow(trigger.ref(), event, MAPPER.valueToTree(inputs),
+                            new Failure(e.getClass().getSimpleName(), "After " + attempt
+                                    + (attempt == 1 ? " attempt: " : " attempts: ")
+                                    + (e.getMessage() == null ? "" : e.getMessage())));
+                }
+            }
+        }
+    }
+
+    /**
+     * The labels of an execution of {@code trigger}: the flow, and the event's source when it
+     * keeps dead letters, so that the store lists the failed ones that are dead letters alone.
+     */
+    private Map<String, String> labels(FlowTrigger trigger, EventEnvelope event) {
+        return deadLetters.keeps(event.name())
+                ? Map.of(TRIGGER, trigger.ref(), DeadLetters.LABEL, event.name())
+                : Map.of(TRIGGER, trigger.ref());
+    }
+
+    /**
+     * Waits the delay before attempt {@code attempt}, in slices, so a stop is not held up.
+     *
+     * @return {@code false} when the capability started stopping meanwhile
+     */
+    private boolean backoff(RetryPolicy policy, int attempt) throws InterruptedException {
+        long nanos = policy.backoffBefore(attempt).toNanos();
+        long deadline = System.nanoTime() + nanos;
+        while (!draining.get()) {
+            long left = deadline - System.nanoTime();
+            if (left <= 0) {
+                return true;
+            }
+            TimeUnit.NANOSECONDS.sleep(Math.min(left, BACKOFF_SLICE.toNanos()));
+        }
+        return false;
+    }
+
+    /**
+     * Replays a flow that failed for good: a new execution of the trigger with the event and
+     * inputs of the failed one ({@code <id>~r1}), or under {@code none} a new run of the flow.
+     * A dead letter is replayed once; a replay that fails is a dead letter of its own.
+     *
+     * @return the ID of the execution started
+     * @throws IllegalArgumentException when the flow is no longer triggered
+     * @throws DeadLetters.AlreadyReplayed when it was replayed already
+     */
+    String replay(DeadLetters.Entry entry) {
+        if (draining.get()) {
+            throw new IllegalStateException("The capability is stopping: no execution starts");
+        }
+        FlowTrigger trigger = triggers.get(entry.where());
+        if (trigger == null || entry.event() == null) {
+            throw new IllegalArgumentException("Flow '" + entry.where() + "' is not started by"
+                    + " events any more");
+        }
+        EventEnvelope event = EventEnvelope.fromJson(entry.event());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> inputs = entry.inputs() == null ? Map.of()
+                : MAPPER.convertValue(entry.inputs(), Map.class);
+        if (runner == null) {
+            deadLetters.retire(entry.id());
+            ExecutionId id = new ExecutionId("direct:" + java.util.UUID.randomUUID());
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                try {
+                    runAttempts(trigger, event, inputs);
+                } finally {
+                    running.remove(id);
+                }
+                return null;
+            });
+            running.put(id, task);
+            workers.execute(task);
+            return id.value();
+        }
+        ObjectNode input = MAPPER.createObjectNode();
+        input.set(EVENT, event.toJson());
+        input.set(INPUTS, MAPPER.valueToTree(inputs));
+        ExecutionId id = DeadLetters.replayOf(entry.id());
+        if (!runner.start(ExecutionRequest.of(id, input), ENTRY_PREFIX + trigger.ref(),
+                labels(trigger, event))) {
+            throw new DeadLetters.AlreadyReplayed(entry.id());
+        }
+        submit(id, trigger);
+        return id.value();
     }
 
     /**
@@ -379,8 +539,11 @@ final class TriggeredExecutions {
     private void submit(ExecutionId id, FlowTrigger trigger) {
         FutureTask<Void> task = new FutureTask<>(() -> {
             try {
-                runner.run(ExecutionRequest.of(id, null), INTERPRETER,
-                        request -> execute(id, trigger));
+                RetryPolicy policy = runner.input(id).map(JsonNode.class::cast)
+                        .map(input -> input.path(EVENT).path(io.ikanos.validation.EventExpressions.NAME).asString(""))
+                        .map(this::retryOf).orElse(RetryPolicy.NONE);
+                runner.run(ExecutionRequest.of(id, null), interpreter(policy.maxAttempts()),
+                        request -> execute(id, trigger, policy, attemptOf(request.path())));
             } catch (ExecutionBusyException | DurableScope.Superseded e) {
                 // Another replica runs it, or took it over
             } finally {
@@ -397,7 +560,12 @@ final class TriggeredExecutions {
         }
     }
 
-    private Object execute(ExecutionId id, FlowTrigger trigger) throws Exception {
+    private Object execute(ExecutionId id, FlowTrigger trigger, RetryPolicy policy, int attempt)
+            throws Exception {
+        if (!backoff(policy, attempt)) {
+            // Stopping: no outcome is journaled, the next process runs this attempt
+            throw new DurableScope.Stopped();
+        }
         JsonNode input = runner.input(id).map(JsonNode.class::cast).orElseThrow(
                 () -> new IllegalStateException("Execution " + id + " has no recorded input"));
         EventEnvelope event = EventEnvelope.fromJson(input.get(EVENT));
@@ -405,7 +573,7 @@ final class TriggeredExecutions {
         Map<String, Object> inputs = input.hasNonNull(INPUTS)
                 ? MAPPER.convertValue(input.get(INPUTS), Map.class) : Map.of();
         try {
-            return DurableScope.with(runner, id, draining::get,
+            return DurableScope.with(runner, id, attempt, draining::get,
                     () -> runFlow(trigger, event, inputs));
         } catch (Exception e) {
             throw new ActionFailedException(new Failure(e.getClass().getSimpleName(),

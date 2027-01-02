@@ -25,8 +25,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * reports, how its deliveries arrive, and how each one maps to the envelope
  * {@code {eventId, name, timestamp, data}}.
  *
- * <p>The engine runs the sources delivered by {@code webhook}, and refuses to load one delivered
- * by {@code poll} or {@code mcp} for now.</p>
+ * <p>The engine runs the sources delivered by {@code webhook}, {@code poll} and {@code mcp}.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class EventSourceSpec {
@@ -37,6 +36,7 @@ public class EventSourceSpec {
     private volatile String eventId;
     private volatile String timestamp;
     private volatile Map<String, EventPayloadParameterSpec> outputParameters;
+    private volatile OnFailureSpec onFailure;
 
     public EventSourceSpec() {}
 
@@ -68,6 +68,10 @@ public class EventSourceSpec {
         this.outputParameters = outputParameters == null ? null
                 : Collections.unmodifiableMap(new LinkedHashMap<>(outputParameters));
     }
+
+    /** @return the retry and dead-letter policy of the source's events, or {@code null} */
+    public OnFailureSpec getOnFailure() { return onFailure; }
+    public void setOnFailure(OnFailureSpec onFailure) { this.onFailure = onFailure; }
 
     /** @return whether a {@code eventId} is a JSONPath rather than a CEL expression */
     public static boolean isJsonPath(String eventId) {

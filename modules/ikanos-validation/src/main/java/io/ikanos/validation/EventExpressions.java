@@ -76,6 +76,8 @@ public final class EventExpressions {
     /** The request of a webhook delivery. */
     public static final String HEADERS = "headers";
     public static final String BODY = "body";
+    /** The root of a polled item, in a poll source's {@code eventId}. */
+    public static final String ITEM = "item";
     /** The answer of {@code register.exists.call}, and the endpoint, in its {@code match}. */
     public static final String RESULT = "result";
     public static final String PUBLIC_URL = "publicUrl";

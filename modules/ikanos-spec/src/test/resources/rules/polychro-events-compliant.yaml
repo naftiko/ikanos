@@ -63,7 +63,7 @@ capability:
             items: "$.changes"
             cursor: "$.next"
             intervalMs: 60000
-          eventId: "body.imo + ':' + body.version"
+          eventId: "item.imo + ':' + item.version"
           outputParameters:
             imo: { type: string, mapping: "$.item.imo" }
   aggregates:
