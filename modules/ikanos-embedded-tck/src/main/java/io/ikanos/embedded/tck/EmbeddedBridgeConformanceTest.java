@@ -28,6 +28,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import io.ikanos.approval.ToolApprovalPolicy;
 import io.ikanos.approval.ToolHints;
 import io.ikanos.Capability;
@@ -42,10 +43,10 @@ import io.ikanos.embedded.tck.EmbeddedBridge.BridgeResult;
  * themselves, with {@link EmbeddedCapabilities}, before handing them to the bridge.</p>
  *
  * <p>The engine turns a failure inside a tool (a step, an upstream call) into an error result that
- * names a log reference only ({@link #callShouldHideTheCauseWhenAStepFails}). It throws when it
- * rejects the call itself, such as an argument of the wrong type, which a bridge reports as a
- * failure naming the tool only ({@link #callShouldNameOnlyTheToolWhenTheEngineRejectsAnArgument}).
- * </p>
+ * names a log reference only ({@link #callShouldHideTheCauseWhenAStepFails}). Arguments that break
+ * the tool's input schema, such as a missing or mistyped one, get an error result that tells the
+ * model why, and the tool does not run
+ * ({@link #callShouldGiveTheModelTheReasonWhenArgumentsBreakTheInputSchema}).</p>
  *
  * <p>Not covered here: the lifecycle of the framework's own components, which each bridge tests in
  * its framework (the shared {@link EmbeddedCapabilities} lifecycle is tested in
@@ -169,14 +170,15 @@ public abstract class EmbeddedBridgeConformanceTest {
         assertFalse(error.text().contains("Crew service down"), error.text());
     }
 
-    @Test
-    void callShouldNameOnlyTheToolWhenTheEngineRejectsAnArgument() throws IOException {
-        BridgeResult result = fleetBridge().call(FleetFixture.LIST_SHIPS, "{\"status\":{\"a\":1}}");
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"status\":{\"a\":1}}", "{}"})
+    void callShouldGiveTheModelTheReasonWhenArgumentsBreakTheInputSchema(String arguments)
+            throws IOException {
+        BridgeResult result = fleetBridge().call(FleetFixture.LIST_SHIPS, arguments);
 
-        BridgeResult.Failure failure = assertInstanceOf(BridgeResult.Failure.class, result);
-        assertTrue(failure.message().contains("Tool '" + FleetFixture.LIST_SHIPS + "' failed"),
-                failure.message());
-        assertFalse(failure.message().contains("declared type"), failure.message());
+        BridgeResult.VisibleError error = assertInstanceOf(BridgeResult.VisibleError.class, result);
+        assertTrue(error.text().contains("Invalid arguments"), error.text());
+        assertTrue(error.text().contains("status"), error.text());
         assertTrue(fixture.requests.isEmpty(), "the upstream must not be called");
     }
 

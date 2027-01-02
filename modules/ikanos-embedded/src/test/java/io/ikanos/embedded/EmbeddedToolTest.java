@@ -31,8 +31,12 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import io.ikanos.approval.ToolHints;
+import io.ikanos.spec.util.IkanosMappers;
 import io.modelcontextprotocol.spec.McpSchema;
+import tools.jackson.core.type.TypeReference;
 
 class EmbeddedToolTest {
 
@@ -94,6 +98,60 @@ class EmbeddedToolTest {
         }).call(null);
 
         assertEquals(Map.of(), passed.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"limit\":101}", "{\"limit\":\"10\"}", "{}", "{\"limit\":null}",
+        "{\"limit\":10,\"order\":\"random\"}"})
+    void callShouldRefuseArgumentsThatBreakTheInputSchemaWithoutRunningTheTool(String json) {
+        List<Map<String, Object>> passed = new CopyOnWriteArrayList<>();
+
+        ToolOutcome outcome = pagedTool(passed).call(arguments(json));
+
+        McpSchema.CallToolResult result =
+                assertInstanceOf(ToolOutcome.VisibleError.class, outcome).result();
+        assertEquals(Boolean.TRUE, result.isError());
+        McpSchema.TextContent text =
+                assertInstanceOf(McpSchema.TextContent.class, result.content().get(0));
+        assertTrue(text.text().startsWith("Invalid arguments"), text.text());
+        assertEquals(List.of(), passed);
+    }
+
+    @Test
+    void callShouldCheckMissingArgumentsToo() {
+        List<Map<String, Object>> passed = new CopyOnWriteArrayList<>();
+
+        assertInstanceOf(ToolOutcome.VisibleError.class, pagedTool(passed).call(null));
+        assertEquals(List.of(), passed);
+    }
+
+    @Test
+    void callShouldLeaveOutANullForAnOptionalInput() {
+        List<Map<String, Object>> passed = new CopyOnWriteArrayList<>();
+
+        ToolOutcome outcome =
+                pagedTool(passed).call(arguments("{\"limit\":10,\"order\":null}"));
+
+        assertInstanceOf(ToolOutcome.Success.class, outcome);
+        assertEquals(List.of(Map.of("limit", 10)), passed);
+    }
+
+    /** A tool with a required bounded {@code limit} and an optional {@code order}. */
+    private static EmbeddedTool pagedTool(List<Map<String, Object>> passed) {
+        McpSchema.Tool tool = McpSchema.Tool.builder("list-ships", Map.of(
+                "type", "object",
+                "properties", Map.of(
+                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100),
+                        "order", Map.of("type", "string", "enum", List.of("asc", "desc"))),
+                "required", List.of("limit"))).build();
+        return new EmbeddedTool("fleet", tool, "list-ships", (name, arguments) -> {
+            passed.add(arguments);
+            return OK;
+        });
+    }
+
+    private static Map<String, Object> arguments(String json) {
+        return IkanosMappers.json().readValue(json, new TypeReference<Map<String, Object>>() {});
     }
 
     @Test
