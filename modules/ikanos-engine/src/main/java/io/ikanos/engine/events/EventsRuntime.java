@@ -193,6 +193,8 @@ public final class EventsRuntime {
     /** The events an {@code await} step waits for. */
     private final Set<String> awaited;
     private final DurableTimers timers;
+    /** Whether a trigger or a step of this spec sets timers, so they are claimed all the time. */
+    private final boolean timing;
     private final Map<String, List<FlowTrigger>> triggers;
     private final Set<String> contracts;
     private final Map<String, List<DirectRoute>> routes;
@@ -257,34 +259,39 @@ public final class EventsRuntime {
         StatefulTriggers kept = stores == null ? null
                 : new StatefulTriggers(stores.inbox(), clock, executions, byFlow.values(), limit);
         AwaitedEvents waits = stores == null || runner == null ? null
-                : new AwaitedEvents(runner, stores.index(), clock, awaitSteps, limit,
-                        executions::wake);
+                : new AwaitedEvents(runner, stores.index(), stores.queue(), clock, awaitSteps,
+                        limit, executions::wake);
         this.stateful = kept == null || kept.isEmpty() ? null : kept;
         this.buffers = kept;
         this.awaits = waits == null || waits.isEmpty() ? null : waits;
         // Kept whenever there is a store, as for the buffers: the waits an earlier spec left
         // are still listed and purged once no flow awaits any more
         this.waitStore = waits;
+        if (waits != null) {
+            executions.onRunEnded(waits::end);
+        }
         Set<String> names = new LinkedHashSet<>();
         awaitSteps.forEach(step -> names.addAll(step.getEventNames()));
         this.awaited = this.awaits == null ? Set.of() : Set.copyOf(names);
         Map<String, DurableTimers.Handler> handlers = new LinkedHashMap<>();
-        if (this.stateful != null) {
+        // The timers an earlier spec left too: without a handler, one is claimed over and over
+        if (kept != null) {
             handlers.put(StatefulTriggers.TIMER_KIND, kept::fire);
         }
-        if (this.awaits != null) {
+        if (waits != null) {
             handlers.put(AwaitedEvents.TIMER_KIND, waits::fire);
         }
+        this.timing = this.stateful != null || this.awaits != null;
         this.timers = handlers.isEmpty() ? null
                 : new DurableTimers(stores.queue(), runner.owner(), handlers);
-        if (this.stateful != null) {
+        if (kept != null) {
             kept.useTimers(timers);
             kept.onOverflow(operations::overflow);
         }
         emitter.onEmit(operations::emitted);
         deadLetters.onKept(operations::deadLetter);
         executions.onRun(operations::flow);
-        if (this.awaits != null) {
+        if (waits != null) {
             waits.useTimers(timers);
         }
     }
@@ -1023,6 +1030,12 @@ public final class EventsRuntime {
                 purge();
             }
             refreshBacklog();
+            executions.retryOtherVersions();
+            if (!timing && waitStore != null && waitStore.anyOpen()) {
+                // Left by a version that awaits, such as one whose run ended without it. A limit,
+                // since the timers of an unknown trigger come due again after a while
+                timers.fireDue(PURGE_LIMIT);
+            }
         } catch (RuntimeException e) {
             // A scheduled task that throws is never run again
             LOGGER.log(Level.WARNING, "Events housekeeping failed; trying again in "
@@ -1316,7 +1329,7 @@ public final class EventsRuntime {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
         }
         executions.takeOverPeriodically();
-        if (timers != null) {
+        if (timing) {
             timers.start();
         }
         for (CheckSource source : checkSources.values()) {
@@ -1395,16 +1408,17 @@ public final class EventsRuntime {
             webSocketClients.forEach(WebSocketClient::stop);
             webSocketClients.clear();
         }
+        if (timers != null) {
+            // A timer being fired finishes; the next ones fire in the next process. Before the
+            // housekeeping is waited for, which may be firing some
+            timers.stop();
+        }
         if (keeping != null) {
             try {
                 keeping.awaitTermination(FOLLOW_RETRY.toMillis(), TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-        }
-        if (timers != null) {
-            // A timer being fired finishes; the next ones fire in the next process
-            timers.stop();
         }
         int cutShort = executions.drain(DRAIN_TIMEOUT);
         if (cutShort > 0) {
@@ -1629,7 +1643,12 @@ public final class EventsRuntime {
         return executions;
     }
 
-    /** The durable timers of the stateful triggers, or {@code null} without any, for tests. */
+    /** Where the check sources are up to, for tests. */
+    SourceCheckpoints checkpoints() {
+        return sourceCheckpoints.get();
+    }
+
+    /** The durable timers, or {@code null} without a store, for tests. */
     DurableTimers timers() {
         return timers;
     }

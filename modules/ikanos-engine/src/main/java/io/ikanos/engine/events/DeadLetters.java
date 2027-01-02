@@ -54,9 +54,15 @@ import tools.jackson.databind.node.ObjectNode;
  * the oldest dropped first, a delivery under the same derived ID.</p>
  *
  * <p>Only the sources whose {@code onFailure} declares {@code deadLetter: store} keep dead
- * letters: a failed flow of another source, or of a contract, is not one. A dead letter is
- * replayed once: its replay (an execution {@code <id>~r1}, or under {@code none} its removal)
- * retires it, and a replay that fails in turn is a dead letter of its own.</p>
+ * letters: a failed flow of another source, of a contract or of a schedule is not one. The
+ * exception is a run that failed because the capability changed before it ended
+ * ({@link OtherVersionRuns}): it leaves a dead letter whatever started it. Its labels were given
+ * when it started, so when they do not make it one, an execution of its own is recorded with its
+ * envelope and inputs ({@link #ofRun}).</p>
+ *
+ * <p>A dead letter is replayed once: its replay (an execution {@code <id>~r1}, or under
+ * {@code none} its removal) retires it, and a replay that fails in turn is a dead letter of its
+ * own.</p>
  */
 final class DeadLetters {
 
@@ -77,6 +83,9 @@ final class DeadLetters {
 
     /** The most dead letters kept in memory under {@code none}. */
     static final int MAX_IN_MEMORY = 1_000;
+
+    /** In the input of a dead letter of its own, the flow and the run it is for. */
+    static final String RUN = "run";
 
     static final String SOURCE = "source";
     static final String DELIVERY = "delivery";
@@ -202,6 +211,42 @@ final class DeadLetters {
         }
     }
 
+    /**
+     * Records the dead letter of a run about to fail with {@code failure} because the capability
+     * changed, unless the failed run itself is one. Recorded once, however often it is asked, it
+     * is listed only when the run did fail for that reason: a run that went on after all, on a
+     * replica of its version, has none.
+     *
+     * @param input the run's recorded input: its envelope and the flow's inputs
+     */
+    void ofRun(ExecutionRecord run, JsonNode input, Failure failure) {
+        if (run.labels().containsKey(LABEL)) {
+            return;
+        }
+        String flow = run.labels().get(TriggeredExecutions.TRIGGER);
+        ExecutionId id = new ExecutionId("dead-letter:run:"
+                + TriggeredExecutions.digest(run.executionId().value()));
+        ObjectNode letter = MAPPER.createObjectNode();
+        letter.put(RUN, run.executionId().value());
+        letter.put(FLOW, flow);
+        letter.set(TriggeredExecutions.EVENT, input.get(TriggeredExecutions.EVENT));
+        letter.set(TriggeredExecutions.INPUTS, input.get(TriggeredExecutions.INPUTS));
+        // Not labelled with the flow: it is no run of it, which a schedule would wait for
+        Map<String, String> labels = Map.of(LABEL,
+                input.path(TriggeredExecutions.EVENT).path("name").asString(flow));
+        if (!runner.start(ExecutionRequest.of(id, letter), LABEL + ":" + RUN, labels)
+                && runner.input(id).isEmpty()) {
+            // Cut short between its entry and its input, which nothing could replay: recorded
+            // again. No other process records it meanwhile, as this one holds the run's lease
+            runner.fail(id, failure);
+            if (runner.purge(id)) {
+                runner.start(ExecutionRequest.of(id, letter), LABEL + ":" + RUN, labels);
+            }
+        }
+        // Asked again when a process stopped in between; does nothing once it failed
+        runner.fail(id, failure);
+    }
+
     /** Keeps, under {@code none}, an event whose flow failed after its last attempt. */
     void flow(String flow, EventEnvelope event, JsonNode inputs, Failure failure) {
         onKept.accept(flow);
@@ -324,8 +369,10 @@ final class DeadLetters {
         String flow = record.labels().get(TriggeredExecutions.TRIGGER);
         if (flow != null) {
             JsonNode event = input == null ? null : input.get(TriggeredExecutions.EVENT);
-            if (event == null || !keeps(event.path("name").asString())) {
-                // A failed flow of a source that keeps no dead letters, or of a contract
+            if (event == null || !keeps(event.path("name").asString())
+                    && !TriggeredExecutions.SPEC_CHANGED.equals(failure.errorClass())) {
+                // A failed flow of a source that keeps no dead letters any more. One that failed
+                // because the capability changed is kept, as that change may be the source's
                 return Optional.empty();
             }
             return Optional.of(new Entry(id.value(), FLOW, flow,
@@ -333,7 +380,24 @@ final class DeadLetters {
                     input == null ? null : input.get(TriggeredExecutions.INPUTS), null, failure,
                     record.createdAt()));
         }
+        if (input != null && input.hasNonNull(RUN)) {
+            if (!failedAsChanged(new ExecutionId(input.get(RUN).asString()))) {
+                return Optional.empty();
+            }
+            return Optional.of(new Entry(id.value(), FLOW, input.path(FLOW).asString(),
+                    input.get(TriggeredExecutions.EVENT), input.get(TriggeredExecutions.INPUTS),
+                    null, failure, record.createdAt()));
+        }
         return Optional.of(new Entry(id.value(), PAYLOAD, record.labels().get(LABEL), null, null,
                 input == null ? null : input.get(DELIVERY), failure, record.createdAt()));
+    }
+
+    /** Whether a run failed because the capability changed, or is no longer kept. */
+    private boolean failedAsChanged(ExecutionId run) {
+        Optional<ExecutionRecord> record = runner.record(run);
+        return record.isEmpty() || record.get().status() == ExecutionStatus.FAILED
+                && runner.result(run).filter(ExecutionResult.Failed.class::isInstance)
+                        .map(result -> ((ExecutionResult.Failed) result).failure().errorClass())
+                        .filter(TriggeredExecutions.SPEC_CHANGED::equals).isPresent();
     }
 }

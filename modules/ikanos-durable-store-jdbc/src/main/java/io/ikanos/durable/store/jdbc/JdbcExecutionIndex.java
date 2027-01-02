@@ -29,6 +29,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.store.ExecutionIndex;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.durable.store.UnleasedQuery;
 
 /** Execution index in the {@code executions} and {@code execution_labels} tables. */
 final class JdbcExecutionIndex implements ExecutionIndex {
@@ -201,24 +202,29 @@ final class JdbcExecutionIndex implements ExecutionIndex {
     @Override
     public List<ExecutionRecord> listUnleased(ExecutionStatus status, String key, Instant now,
             int limit) {
-        return unleased(status, key, now, limit, false);
+        return listUnleased(UnleasedQuery.of(status, key), now, limit);
     }
 
     @Override
     public List<ExecutionRecord> listUnleasedWithUpdates(ExecutionStatus status, String key,
             Instant now, int limit) {
-        return unleased(status, key, now, limit, true);
+        return listUnleased(UnleasedQuery.of(status, key).havingUpdates(), now, limit);
     }
 
-    private List<ExecutionRecord> unleased(ExecutionStatus status, String key, Instant now,
-            int limit, boolean withUpdates) {
+    @Override
+    public List<ExecutionRecord> listUnleased(UnleasedQuery query, Instant now, int limit) {
         // The leases and the inbox live in the same database: filtered in the query, so the
         // executions left out, however many, never take the place of one kept.
         String sql = "SELECT " + COLUMNS + " FROM executions e WHERE status = ? AND EXISTS "
                 + "(SELECT 1 FROM execution_labels l WHERE l.execution_id = e.execution_id "
-                + "AND l.label_key = ?) AND NOT EXISTS (SELECT 1 FROM leases s "
+                + "AND l.label_key = ?" + (query.value() != null ? " AND l.label_value = ?" : "")
+                + ") AND NOT EXISTS (SELECT 1 FROM leases s "
                 + "WHERE s.execution_id = e.execution_id AND s.expires_at > ?)"
-                + (withUpdates ? " AND EXISTS (SELECT 1 FROM inbox i WHERE i.execution_id = "
+                + (query.specDigest() == null ? "" : query.spec() == UnleasedQuery.Spec.SAME
+                        ? " AND spec_digest = ?" : " AND spec_digest <> ?")
+                + (query.after() == null ? ""
+                        : " AND (created_at > ? OR (created_at = ? AND e.execution_id > ?))")
+                + (query.withUpdates() ? " AND EXISTS (SELECT 1 FROM inbox i WHERE i.execution_id = "
                         + "e.execution_id AND i.acknowledged = FALSE)" : "")
                 + " ORDER BY created_at, execution_id LIMIT ?";
         return database.call(c -> {
@@ -227,10 +233,22 @@ final class JdbcExecutionIndex implements ExecutionIndex {
             // not delay a takeover.
             Instant at = clock == null ? JdbcDatabase.timeOf(c, null) : now;
             return select(c, sql, s -> {
-                s.setString(1, status.name());
-                s.setString(2, key);
-                JdbcDatabase.setInstant(s, 3, at);
-                s.setInt(4, limit);
+                int i = 1;
+                s.setString(i++, query.status().name());
+                s.setString(i++, query.key());
+                if (query.value() != null) {
+                    s.setString(i++, query.value());
+                }
+                JdbcDatabase.setInstant(s, i++, at);
+                if (query.specDigest() != null) {
+                    s.setString(i++, query.specDigest());
+                }
+                if (query.after() != null) {
+                    JdbcDatabase.setInstant(s, i++, query.after().createdAt());
+                    JdbcDatabase.setInstant(s, i++, query.after().createdAt());
+                    s.setString(i++, query.after().executionId().value());
+                }
+                s.setInt(i, limit);
             });
         });
     }

@@ -94,8 +94,8 @@ final class StatefulTriggers {
 
     /**
      * How long a timer of a buffer no trigger of this replica keeps is left to the others (a
-     * replica running another version of the capability, during a rolling deploy) after the
-     * buffer's newest event, before it is dropped.
+     * replica running another version of the capability, during a rolling deploy) after this
+     * one first saw it and after the buffer's newest event, before it is dropped.
      */
     static final Duration UNKNOWN_GRACE = Duration.ofHours(1);
 
@@ -124,6 +124,19 @@ final class StatefulTriggers {
 
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+            return size() > MAX_COUNTS;
+        }
+    };
+    /** A timer of no trigger of this replica, seen first {@code since} with that newest event. */
+    private record Unknown(Instant since, Instant newest) {
+    }
+
+    /** Those timers, by name, in memory; one forgotten past the limit is counted from anew. */
+    private final Map<String, Unknown> unknowns = new LinkedHashMap<>(16, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Unknown> eldest) {
             return size() > MAX_COUNTS;
         }
     };
@@ -391,21 +404,30 @@ final class StatefulTriggers {
 
     /**
      * A timer of a buffer no trigger of this replica keeps: left to another replica, which may
-     * run a version of the capability that has it, until {@link #UNKNOWN_GRACE} after the
-     * buffer's newest event; then its flow no longer keeps state, and the timer is dropped.
+     * run a version of the capability that has it, until {@link #UNKNOWN_GRACE} after this
+     * replica first saw it, and after the buffer's newest event; then its flow no longer keeps
+     * state, and the timer is dropped. Counted from the first sight since a window may be longer
+     * than that, and its key quiet: its replicas get that long to fire it all the same.
      */
-    private Optional<Instant> unknown(String name, String buffer, Instant now) {
+    private synchronized Optional<Instant> unknown(String name, String buffer, Instant now) {
         if (!buffer.startsWith(BUFFER_PREFIX)) {
             return Optional.empty();
         }
         List<Buffered> events = events(buffer);
         if (events.isEmpty()) {
+            unknowns.remove(name);
             return Optional.empty();
         }
         Instant newest = events.get(events.size() - 1).arrivedAt();
-        if (newest.plus(UNKNOWN_GRACE).isAfter(now)) {
+        Unknown seen = unknowns.get(name);
+        if (seen == null || !seen.newest().equals(newest)) {
+            seen = new Unknown(now, newest);
+            unknowns.put(name, seen);
+        }
+        if (seen.since().plus(UNKNOWN_GRACE).isAfter(now)) {
             return Optional.of(now.plus(UNKNOWN_RETRY));
         }
+        unknowns.remove(name);
         LOGGER.log(Level.INFO, () -> "Timer '" + name + "' names no stateful trigger of this"
                 + " capability since " + UNKNOWN_GRACE + "; dropped");
         return Optional.empty();

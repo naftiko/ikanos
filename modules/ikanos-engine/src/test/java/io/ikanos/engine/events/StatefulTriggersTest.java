@@ -409,9 +409,19 @@ class StatefulTriggersTest {
         process.timers.fireDue();
         assertEquals(1, started().size(), "the replica that has the flow closes the window");
 
+        // Its key quiet for longer than the grace when the other replica first sees the timer
         process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1"));
         clock.advance(StatefulTriggers.UNKNOWN_GRACE.plusSeconds(1));
-        otherTimers.fireDue();
+        assertEquals(1, otherTimers.fireDue());
+        clock.advance(StatefulTriggers.UNKNOWN_RETRY);
+        process.timers.fireDue();
+        assertEquals(2, started().size(), "still there for the replica that has the flow");
+
+        process.stateful.offer(trigger, event("p3", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals(1, otherTimers.fireDue());
+        clock.advance(StatefulTriggers.UNKNOWN_GRACE);
+        assertEquals(1, otherTimers.fireDue());
         assertEquals(0, process.timers.fireDue(), "past the grace, the timer is dropped");
         assertEquals(1, buffered(trigger, process, ""));
     }
@@ -575,6 +585,8 @@ class StatefulTriggersTest {
         assertEquals(1, started().size());
         assertEquals(2, started().get(0).path("count").asInt());
 
+        // Later than the start before, which the list of starts goes by
+        clock.advance(Duration.ofMillis(1));
         process.stateful.offer(trigger, event("q1", "ais.positions", "IMO2"));
         process.stateful.offer(trigger, event("q2", "ais.positions", "IMO2"));
         process.stateful.offer(trigger, event("q3", "ais.positions", "IMO2"));

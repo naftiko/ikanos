@@ -174,7 +174,8 @@ public class EngineMetrics {
 
         this.eventDeadLetters = meter.counterBuilder("ikanos.events.dead_letters")
                 .setDescription("Events kept as dead letters, by source or flow: a delivery that "
-                        + "did not fit its source, or a flow that failed after its last attempt")
+                        + "did not fit its source, a flow that failed after its last attempt, or a "
+                        + "run that another version of the capability left unfinished")
                 .build();
 
         this.eventOverflows = meter.counterBuilder("ikanos.events.overflows")

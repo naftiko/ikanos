@@ -37,6 +37,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -52,8 +54,10 @@ import io.ikanos.durable.NodePath;
 import io.ikanos.durable.RetryPolicy;
 import io.ikanos.durable.core.ExecutionBusyException;
 import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.ExecutionIndex;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.durable.store.UnleasedQuery;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
@@ -83,7 +87,8 @@ import tools.jackson.databind.node.ObjectNode;
  * as the execution's one action, on a virtual thread, its steps journaled under it, so a restart
  * ({@link #resume}), or another replica once the lease expired ({@link #takeOverPeriodically}),
  * resumes it from its last journaled step. An execution started by another version of the
- * capability fails with {@code spec-changed} instead, as an MCP task does.</p>
+ * capability is not run by this one, nor woken: {@link OtherVersionRuns} leaves it to the
+ * replicas of its version, if the store has any, then fails it with {@code spec-changed}.</p>
  *
  * <p>Under {@code none}, nothing is recorded: the keys seen are kept in memory, at most
  * {@value #MAX_KEYS_IN_MEMORY}, and the flow runs at once, unjournaled, so an event is lost when
@@ -103,8 +108,10 @@ import tools.jackson.databind.node.ObjectNode;
  * replica runs it: when no unfinished execution of the lane is leased.
  * A new execution whose lane has another unfinished one that this process does not run is left
  * for that takeover, and a replica that finds an execution of its lane taken over
- * gives up the rest of the lane queued behind it. One race remains, needing a replica that
- * stalls past its lease: it can still run while another took its lane over.</p>
+ * gives up the rest of the lane queued behind it. An execution of another version holds its lane
+ * until a replica of that version ran it or it is failed: those behind it wait, and those before
+ * it run here. One race remains, needing a replica that stalls past its lease: it can still run
+ * while another took its lane over.</p>
  */
 final class TriggeredExecutions {
 
@@ -172,6 +179,8 @@ final class TriggeredExecutions {
     private final DeadLetters deadLetters;
     private final ExecutorService workers;
     private final OrderedLanes lanes;
+    /** What other versions of the capability left, or {@code null} under {@code none}. */
+    private final OtherVersionRuns otherVersions;
     /** Make a lane's check and dispatch one step with giving the lane up. */
     private final Object[] laneGuards = new Object[LANE_GUARDS];
     private final Map<ExecutionId, Future<?>> running = new ConcurrentHashMap<>();
@@ -218,6 +227,8 @@ final class TriggeredExecutions {
         this.deadLetters = deadLetters;
         this.workers = workers;
         this.lanes = new OrderedLanes(workers);
+        this.otherVersions = runner == null ? null
+                : new OtherVersionRuns(runner, clock, deadLetters, draining::get);
         java.util.Arrays.setAll(laneGuards, i -> new Object());
     }
 
@@ -230,6 +241,16 @@ final class TriggeredExecutions {
      */
     void onRun(BiConsumer<String, String> listener) {
         this.onRun = listener;
+        if (otherVersions != null) {
+            otherVersions.onFailed(flow -> listener.accept(flow, EventOperations.FAILED));
+        }
+    }
+
+    /** Sets what ends the open waits of a run that failed while it was parked. */
+    void onRunEnded(Consumer<ExecutionId> listener) {
+        if (otherVersions != null) {
+            otherVersions.onEnded(listener);
+        }
     }
 
     /** The attempts of the flows the events of {@code name} start. */
@@ -668,7 +689,8 @@ final class TriggeredExecutions {
 
     /**
      * Starts again the unfinished executions this process can run: on a store of one process,
-     * every one; on a shared store, those whose lease expired.
+     * every one; on a shared store, those whose lease expired. Before that, fails those of
+     * another version that no process can go on with ({@link OtherVersionRuns#sweep}).
      *
      * @return the number started again
      */
@@ -676,10 +698,13 @@ final class TriggeredExecutions {
         if (runner == null || draining.get()) {
             return 0;
         }
-        List<ExecutionRecord> unfinished = runner.isShared()
-                ? freeLanes(runner.listUnowned(ExecutionStatus.RUNNING, TRIGGER, RESUME_LIMIT))
-                : runner.listLabelled(ExecutionStatus.RUNNING, TRIGGER, null, null,
-                        RESUME_LIMIT);
+        otherVersions.sweep();
+        // This version's alone, so those of another, left where they are, never take their place
+        List<ExecutionRecord> unfinished = runner.listUnowned(UnleasedQuery
+                .of(ExecutionStatus.RUNNING, TRIGGER).ofSpec(runner.specDigest()), RESUME_LIMIT);
+        if (runner.isShared()) {
+            unfinished = freeLanes(unfinished);
+        }
         int resumed = wakeArrived();
         for (ExecutionRecord record : unfinished) {
             try {
@@ -694,28 +719,49 @@ final class TriggeredExecutions {
     }
 
     /**
-     * Of the unowned executions of a shared store, oldest first, those this replica may run: an
-     * unordered one, or one of a lane that no replica runs, which is when every unfinished
-     * execution of the lane is unowned (of a longer lane, the oldest {@value #LANE_SCAN} and one
-     * more looked at: those a replica runs first). A lane one of whose executions another
-     * replica runs is left to it, with the executions waiting there.
+     * Fails again the runs of another version that could not be at the start, on a store of one
+     * process. Does nothing on a shared store, which each {@link #resume} sweeps.
+     */
+    void retryOtherVersions() {
+        if (runner != null && !runner.isShared() && !draining.get()) {
+            otherVersions.retry();
+        }
+    }
+
+    /**
+     * Of the unowned executions of this version on a shared store, oldest first, those this
+     * replica may run: an unordered one, or one of a lane that no replica runs, which is when
+     * every unfinished execution of the lane is unowned (of a longer lane, the oldest
+     * {@value #LANE_SCAN} and one more looked at: those a replica runs first), up to the lane's
+     * first execution of another version, which has to end before those behind it. A lane one of
+     * whose executions another replica runs is left to it, with the executions waiting there.
      */
     private List<ExecutionRecord> freeLanes(List<ExecutionRecord> unowned) {
-        Map<String, Boolean> free = new java.util.HashMap<>();
-        java.util.Set<ExecutionId> ids = new java.util.HashSet<>();
-        unowned.forEach(record -> ids.add(record.executionId()));
+        Map<String, Predicate<ExecutionRecord>> free = new java.util.HashMap<>();
         List<ExecutionRecord> runnable = new ArrayList<>();
         for (ExecutionRecord record : unowned) {
             String lane = record.labels().get(LANE);
-            if (lane == null || free.computeIfAbsent(lane, l -> {
-                List<ExecutionRecord> all = runner.listLabelled(ExecutionStatus.RUNNING, LANE, l,
-                        null, LANE_SCAN + 1);
-                return all.stream().allMatch(each -> ids.contains(each.executionId()));
-            })) {
+            if (lane == null || free.computeIfAbsent(lane, this::freeIn).test(record)) {
                 runnable.add(record);
             }
         }
         return runnable;
+    }
+
+    /** Which executions of a lane this replica may run now, all of them unowned. */
+    private Predicate<ExecutionRecord> freeIn(String lane) {
+        UnleasedQuery query = UnleasedQuery.of(ExecutionStatus.RUNNING, LANE).labelled(lane);
+        List<ExecutionRecord> all = runner.listLabelled(ExecutionStatus.RUNNING, LANE, lane,
+                null, LANE_SCAN + 1);
+        java.util.Set<ExecutionId> ids = new java.util.HashSet<>();
+        runner.listUnowned(query, LANE_SCAN + 1).forEach(each -> ids.add(each.executionId()));
+        if (!all.stream().allMatch(each -> ids.contains(each.executionId()))) {
+            return each -> false;
+        }
+        List<ExecutionRecord> others = runner.listUnowned(
+                query.ofOtherSpecs(runner.specDigest()), 1);
+        return each -> others.isEmpty()
+                || ExecutionIndex.OLDEST_FIRST.compare(each, others.get(0)) < 0;
     }
 
     /**
@@ -765,9 +811,9 @@ final class TriggeredExecutions {
                             "The execution was not fully recorded before the process stopped"));
             return false;
         }
-        if (trigger == null || !record.specDigest().equals(runner.specDigest())) {
-            runner.fail(id, new Failure(SPEC_CHANGED,
-                    "The capability changed since this execution started"));
+        if (trigger == null) {
+            // Not expected of this version, whose triggers are those that started it
+            otherVersions.fail(record);
             return false;
         }
         String lane = null;
@@ -908,18 +954,31 @@ final class TriggeredExecutions {
     /**
      * Wakes a parked execution once something arrived for its steps: runs it again, on this
      * replica, unless it is not parked (still being parked, which then sees what arrived, or
-     * already woken).
+     * already woken). One of another version stays parked, with what arrived, for a replica of
+     * that version ({@link #wakeArrived}); on a store of one process, where none can come, it is
+     * failed.
      *
      * @return whether it was woken here
      */
     boolean wake(ExecutionId id) {
-        if (runner == null || draining.get() || !runner.compareAndSetStatus(id,
-                ExecutionStatus.SUSPENDED, ExecutionStatus.RUNNING)) {
+        if (runner == null || draining.get()) {
             // Stopping: left parked, the next start finds what arrived (wakeArrived)
             return false;
         }
-        Optional<ExecutionRecord> record = runner.record(id);
+        Optional<ExecutionRecord> record = runner.record(id)
+                .filter(parked -> parked.status() == ExecutionStatus.SUSPENDED);
         if (record.isEmpty()) {
+            return false;
+        }
+        // Decided before its status changes: undone after, a wake could leave it running nowhere
+        if (otherVersions.isOther(record.get())) {
+            if (!runner.isShared()) {
+                otherVersions.fail(record.get());
+            }
+            return false;
+        }
+        if (!runner.compareAndSetStatus(id, ExecutionStatus.SUSPENDED,
+                ExecutionStatus.RUNNING)) {
             return false;
         }
         try {
@@ -930,7 +989,8 @@ final class TriggeredExecutions {
     }
 
     /**
-     * Wakes the parked executions something arrived for that were not woken, as when a process
+     * Wakes the parked executions of this version something arrived for that were not woken, as
+     * when a replica of another version delivered it, or a process
      * stopped between delivering an event to a wait and waking its execution. A wait marks the
      * flow's execution before it delivers to its steps (AwaitedEvents#resolve), so the parked
      * executions with an update are those: a store that sees its inbox from its index filters
@@ -944,8 +1004,9 @@ final class TriggeredExecutions {
             return 0;
         }
         int woken = 0;
-        for (ExecutionRecord parked : runner.listUnownedWithUpdates(ExecutionStatus.SUSPENDED,
-                TRIGGER, RESUME_LIMIT)) {
+        for (ExecutionRecord parked : runner.listUnowned(UnleasedQuery
+                .of(ExecutionStatus.SUSPENDED, TRIGGER).ofSpec(runner.specDigest())
+                .havingUpdates(), RESUME_LIMIT)) {
             if (runner.hasPendingUpdates(parked.executionId()) && wake(parked.executionId())) {
                 woken++;
             }

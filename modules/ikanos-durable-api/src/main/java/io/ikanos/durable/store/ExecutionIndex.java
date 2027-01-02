@@ -14,12 +14,17 @@
 package io.ikanos.durable.store;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import io.ikanos.durable.ExecutionId;
 
 /** Index of executions: creation, status and listing. */
 public interface ExecutionIndex {
+
+    /** The order the index lists executions in: by creation time, then ID. */
+    Comparator<ExecutionRecord> OLDEST_FIRST = Comparator.comparing(ExecutionRecord::createdAt)
+            .thenComparing(record -> record.executionId().value());
 
     /**
      * Creates an execution. Returns {@code false}, and changes nothing, when one with the same ID
@@ -84,6 +89,20 @@ public interface ExecutionIndex {
     default List<ExecutionRecord> listUnleasedWithUpdates(ExecutionStatus status, String key,
             Instant now, int limit) {
         return listUnleased(status, key, now, limit);
+    }
+
+    /**
+     * Lists up to {@code limit} of the executions {@code query} asks for that no replica runs, as
+     * {@link #listUnleased(ExecutionStatus, String, Instant, int)} does, oldest first, filtered
+     * before the limit. The default filters every unleased execution with the status and the
+     * label; a store should narrow it in its query.
+     */
+    default List<ExecutionRecord> listUnleased(UnleasedQuery query, Instant now, int limit) {
+        List<ExecutionRecord> unleased = query.withUpdates()
+                ? listUnleasedWithUpdates(query.status(), query.key(), now, Integer.MAX_VALUE)
+                : listUnleased(query.status(), query.key(), now, Integer.MAX_VALUE);
+        return unleased.stream().filter(query::keeps).sorted(OLDEST_FIRST).limit(limit)
+                .toList();
     }
 
     /** Finds the executions labelled {@code key} = {@code value}, oldest first. */
