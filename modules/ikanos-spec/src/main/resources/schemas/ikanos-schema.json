@@ -2684,17 +2684,17 @@
         "minLength": {
           "type": "integer",
           "minimum": 0,
-          "description": "Fewest characters a string parameter takes. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`."
+          "description": "Fewest characters a string parameter takes. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`, or a call made through the `call-tool` tool of `toolSearch`."
         },
         "maxLength": {
           "type": "integer",
           "minimum": 0,
-          "description": "Most characters a string parameter takes. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`."
+          "description": "Most characters a string parameter takes. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`, or a call made through the `call-tool` tool of `toolSearch`."
         },
         "pattern": {
           "type": "string",
           "minLength": 1,
-          "description": "Regular expression a string parameter must contain a match of: anchor it with `^` and `$` to constrain the whole value. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`. One that does not compile stops the capability from loading. Keep it simple: an expression with nested repetitions, such as `(a+)+$`, can take very long on a crafted value."
+          "description": "Regular expression a string parameter must contain a match of: anchor it with `^` and `$` to constrain the whole value. Ikanos runs it as a Java regular expression and clients may read it as a JavaScript one, so keep to the syntax both share. Advertised to MCP clients in the tool's inputSchema. The MCP server refuses a call that breaks it, with an error result, before the tool runs. Ikanos does not check it on other callers, such as a REST operation that inherits the input through `ref`, or a call made through the `call-tool` tool of `toolSearch`. One that does not compile stops the capability from loading. Keep it simple: an expression with nested repetitions, such as `(a+)+$`, can take very long on a crafted value, and `maxLength` does not prevent it. Prefer `[ab]*` to `(a|b)*`, which fails on a long value."
         },
         "items": {
           "$ref": "#/$defs/McpToolInputSchema",

@@ -80,7 +80,8 @@ class InputParameterSerializerTest {
         assertEquals("request payload", json.get("description").asString());
         assertEquals(4, json.get("precision").asInt());
         assertEquals(2, json.get("scale").asInt());
-        assertEquals("128", json.get("maxLength").asString());
+        assertTrue(json.get("maxLength").isInt(), "the schema takes a whole number");
+        assertEquals(128, json.get("maxLength").asInt());
         assertEquals("utf-8", json.get("contentEncoding").asString());
         assertEquals("gzip", json.get("contentCompression").asString());
         assertEquals("application/json", json.get("contentMediaType").asString());
@@ -185,7 +186,8 @@ class InputParameterSerializerTest {
         assertEquals("meta desc", meta.path("description").asString());
         assertEquals(1, meta.path("precision").asInt());
         assertEquals(2, meta.path("scale").asInt());
-        assertEquals("3", meta.path("maxLength").asString());
+        assertTrue(meta.path("maxLength").isInt(), "the schema takes a whole number");
+        assertEquals(3, meta.path("maxLength").asInt());
         assertEquals("enc", meta.path("contentEncoding").asString());
         assertEquals("zip", meta.path("contentCompression").asString());
         assertEquals("application/json", meta.path("contentMediaType").asString());

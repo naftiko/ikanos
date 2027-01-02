@@ -750,8 +750,9 @@ public class OasExportBuilder {
      * aggregate flow input, which a {@code ref} operation inherits, declares the most): type,
      * {@code items}, {@code properties} and their {@code required} names,
      * {@code additionalProperties}, {@code enum}, {@code format}, {@code minimum},
-     * {@code maximum}, {@code minLength}, {@code maxLength}, {@code pattern} and {@code default}. An array always gets {@code items}, which OpenAPI 3.0
-     * requires: the declared ones, or an empty schema (#1078).
+     * {@code maximum}, {@code minLength}, {@code maxLength}, {@code pattern} and
+     * {@code default}. An array always gets {@code items}, which OpenAPI 3.0 requires: the
+     * declared ones, or an empty schema (#1078).
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     Schema<?> buildInputSchema(InputParameterSpec inputParam) {

@@ -117,7 +117,7 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
         }
 
         if (spec.getMaxLength() != null) {
-            node.put("maxLength", spec.getMaxLength());
+            writeMaxLength(spec, node);
         }
 
         // Write content fields
@@ -239,7 +239,7 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
         }
 
         if (spec.getMaxLength() != null) {
-            node.put("maxLength", spec.getMaxLength());
+            writeMaxLength(spec, node);
         }
 
         if (spec.getContentEncoding() != null) {
@@ -324,9 +324,20 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
         }
     }
 
+    /** Write {@code maxLength} as the whole number the schema asks for, or as its text. */
+    private void writeMaxLength(InputParameterSpec spec, ObjectNode node) {
+        Integer maxLength = spec.maxLengthAsInteger();
+        if (maxLength != null) {
+            node.put("maxLength", maxLength);
+        } else {
+            node.put("maxLength", spec.getMaxLength());
+        }
+    }
+
     /**
      * Write the MCP tool input schema hints ({@code format}, {@code minimum}, {@code maximum},
-     * {@code minLength}, {@code pattern}, {@code additionalProperties}) and the input {@code default}, with its JSON type.
+     * {@code minLength}, {@code pattern}, {@code additionalProperties}) and the input
+     * {@code default}, with its JSON type.
      */
     private void writeSchemaHints(InputParameterSpec spec, ObjectNode node) {
         if (spec.getFormat() != null) {

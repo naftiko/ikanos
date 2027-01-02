@@ -239,6 +239,7 @@ public class InputParameterRoundTripTest {
         assertEquals(255, roundTrip.maxLengthAsInteger());
         assertEquals("^[A-Za-z0-9_]+$", roundTrip.getPattern());
         assertEquals(1, roundTrip.copy().getMinLength());
+        assertEquals(255, roundTrip.copy().maxLengthAsInteger());
         assertEquals("^[A-Za-z0-9_]+$", roundTrip.copy().getPattern());
     }
 

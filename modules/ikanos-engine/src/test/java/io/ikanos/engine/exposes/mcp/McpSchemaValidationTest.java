@@ -100,6 +100,20 @@ class McpSchemaValidationTest {
         assertEquals("{\"count\":\"three\"}", response.jsonStructuredOutput());
     }
 
+    /** java.util.regex recurses once per repetition of a group, so a long value overflows. */
+    @Test
+    void validatorShouldRefuseAValueTooLongForItsPattern() {
+        McpSchemaValidation.install();
+        Map<String, Object> schema = Map.of("type", "object", "properties",
+                Map.of("key", Map.of("type", "string", "pattern", "^(a|b)*$")));
+
+        ValidationResponse response = McpJsonDefaults.getSchemaValidator().validate(schema,
+                Map.of("key", "ab".repeat(500_000)));
+
+        assertFalse(response.valid(), "response: " + response);
+        assertEquals("A value is too long to match against its pattern", response.errorMessage());
+    }
+
     private static McpServerAdapter start() throws Exception {
         IkanosSpec spec = IkanosMappers.lenientYaml()
                 .readValue(Files.readString(Path.of(CAPABILITY)), IkanosSpec.class);

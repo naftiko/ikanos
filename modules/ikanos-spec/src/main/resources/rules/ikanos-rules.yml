@@ -515,8 +515,9 @@ rules:
       when they are objects with properties; in a mapped (call-mode) output, its
       `type`, `properties` and `items` of any type. Its input-only keywords
       (`description`, `enum`, `format`, `minimum`, `maximum`, `minLength`,
-      `maxLength`, `pattern`, `required`, `additionalProperties`) are not carried: this note flags them where the
-      schema is used, so that the drop is never silent.
+      `maxLength`, `pattern`, `required`, `additionalProperties`) are not carried:
+      this note flags them where the schema is used, so that the drop is never
+      silent.
     severity: info
     recommended: true
     given: "$"

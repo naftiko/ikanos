@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import com.networknt.schema.regex.JDKRegularExpressionFactory;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
@@ -195,7 +196,7 @@ public final class InputDefaults {
             List<String> errors) {
         if (param.getPattern() != null) {
             try {
-                Pattern.compile(param.getPattern());
+                compilePattern(param.getPattern());
             } catch (PatternSyntaxException e) {
                 errors.add(location + "pattern '" + param.getPattern()
                         + "' is not a regular expression: " + e.getDescription());
@@ -209,6 +210,21 @@ public final class InputDefaults {
                 collectPatternErrors(child, location + "property '" + child.getName() + "': ",
                         errors);
             }
+        }
+    }
+
+    /**
+     * Compile a pattern as the validator of the MCP server does, which rewrites some constructs
+     * first: {@code $} becomes {@code \z}, and {@code \p{Letter}} becomes {@code \p{L}}.
+     *
+     * @throws PatternSyntaxException when it is not a regular expression
+     */
+    private static void compilePattern(String pattern) {
+        try {
+            JDKRegularExpressionFactory.getInstance().getRegularExpression(pattern);
+        } catch (LinkageError olderNetworknt) {
+            // A host that pins networknt 1.x: its MCP server does not check arguments either
+            Pattern.compile(pattern);
         }
     }
 

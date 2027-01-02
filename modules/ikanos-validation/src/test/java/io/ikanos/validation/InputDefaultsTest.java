@@ -420,6 +420,18 @@ class InputDefaultsTest {
     }
 
     @Test
+    void findPatternErrorsShouldCompileAPatternAsTheMcpServerDoes() throws Exception {
+        // Java alone refuses \p{Letter} and takes [a[b]$], whose $ the validator rewrites
+        List<String> errors = InputDefaults.findPatternErrors(spec("""
+                word: { type: string, description: Word, pattern: '^\\p{Letter}+$' }
+                code: { type: string, description: Code, pattern: '[a[b]$]' }
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("'code': pattern '[a[b]$]'"), errors.get(0));
+    }
+
+    @Test
     void validateShouldRefuseAPatternThatDoesNotCompile() throws Exception {
         IkanosSpec spec = spec("""
                 code: { type: string, description: Code, pattern: "(" }
