@@ -24,8 +24,8 @@ import io.ikanos.spec.consumes.ClientSpec;
 
 /**
  * A {@code consumes: type: kafka} entry: a Kafka cluster whose topics the capability reads as
- * event sources ({@code events}, {@code delivery.type: kafka}). It has no operations: a flow
- * cannot call it. Its runtime is the optional {@code ikanos-client-kafka} module.
+ * event sources ({@code events}, {@code delivery.type: kafka}), and to which it publishes records
+ * ({@code operations}). Its runtime is the optional {@code ikanos-client-kafka} module.
  */
 @JsonDeserialize(using = ValueDeserializer.None.class)
 public class KafkaClientSpec extends ClientSpec {
@@ -39,6 +39,10 @@ public class KafkaClientSpec extends ClientSpec {
             new AtomicReference<>();
     private final AtomicReference<Map<String, String>> properties =
             new AtomicReference<>(Map.of());
+
+    @JsonDeserialize(using = KafkaOperationMapDeserializer.class)
+    private final Map<String, KafkaOperationSpec> operations =
+            Collections.synchronizedMap(new LinkedHashMap<>());
 
     public KafkaClientSpec() {
         super(TYPE, null);
@@ -88,7 +92,7 @@ public class KafkaClientSpec extends ClientSpec {
     }
 
     /**
-     * @return further Kafka consumer properties, by name, each value possibly a template; empty
+     * @return further Kafka client properties, by name, each value possibly a template; empty
      *         when none
      */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
@@ -99,5 +103,21 @@ public class KafkaClientSpec extends ClientSpec {
     public void setProperties(Map<String, String> properties) {
         this.properties.set(properties == null ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(properties)));
+    }
+
+    /** @return the publishing operations, keyed by name; empty when none */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, KafkaOperationSpec> getOperations() {
+        return operations;
+    }
+
+    public void setOperations(Map<String, KafkaOperationSpec> values) {
+        operations.clear();
+        if (values != null) {
+            values.forEach((name, operation) -> {
+                operation.setName(name);
+                operations.put(name, operation);
+            });
+        }
     }
 }

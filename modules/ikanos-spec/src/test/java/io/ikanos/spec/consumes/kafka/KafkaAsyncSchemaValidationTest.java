@@ -126,6 +126,93 @@ class KafkaAsyncSchemaValidationTest {
                 .path("events").path("placed").path("delivery").path("topic").asString());
     }
 
+    private static final String PUBLISHING = """
+                - type: kafka
+                  namespace: orders
+                  bootstrapServers: "{{KAFKA_BROKERS}}"
+                  operations:
+                    publish-shipped:
+                      description: Announces a shipped order
+                      topic: shop.shipped
+            %s
+            """;
+
+    private static final String SHIPPED = """
+                      key: "{{order}}"
+                      headers: { event-id: "shipped-{{order}}" }
+                      value: { order: "{{order}}", parcels: 2 }
+                      inputParameters:
+                        order: { type: string }
+                      outputParameters:
+                        offset: { type: number, value: "$.offset" }
+            """;
+
+    @Test
+    void schemaShouldAcceptAnAdapterThatOnlyPublishesAndReadIt() throws Exception {
+        String yaml = capability(PUBLISHING.formatted(SHIPPED));
+        List<Error> errors = validate(yaml);
+        assertTrue(errors.isEmpty(), "Expected no errors, got:\n" + errors);
+
+        IkanosSpec spec = IkanosMappers.yaml().readValue(yaml, IkanosSpec.class);
+        KafkaOperationSpec operation = assertInstanceOf(KafkaClientSpec.class,
+                spec.getCapability().getConsumes().get(0)).getOperations().get("publish-shipped");
+        assertEquals("publish-shipped", operation.getName());
+        assertEquals("shop.shipped", operation.getTopic());
+        assertEquals("{{order}}", operation.getKey());
+        assertEquals(Map.of("event-id", "shipped-{{order}}"), operation.getHeaders());
+        assertEquals("$.offset", operation.getOutputParameters().get(0).getMapping());
+
+        // Written back as read
+        JsonNode written = IkanosMappers.yaml().valueToTree(spec);
+        assertEquals("{{order}}", written.path("capability").path("consumes").path(0)
+                .path("operations").path("publish-shipped").path("value").path("order")
+                .asString());
+    }
+
+    @Test
+    void referenceExampleShouldValidateAgainstSchema() throws Exception {
+        String resource = "schemas/examples/capability-kafka-client.yml";
+        try (InputStream in = KafkaAsyncSchemaValidationTest.class.getClassLoader()
+                .getResourceAsStream(resource)) {
+            String yaml = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            List<Error> errors = validate(yaml);
+            assertTrue(errors.isEmpty(), "reference example must validate: " + errors);
+        }
+    }
+
+    @Test
+    void schemaShouldAcceptATombstoneAndATextValue() throws Exception {
+        assertTrue(validate(capability(PUBLISHING.formatted("""
+                      key: "{{order}}"
+                      tombstone: true
+            """))).isEmpty());
+        assertTrue(validate(capability(PUBLISHING.formatted("""
+                      value: "order {{order}}"
+                      valueFormat: string
+            """))).isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseAnOperationThatCannotMakeARecord() throws Exception {
+        for (String fields : List.of("key: a", "tombstone: true", "{ value: {}, tombstone: true }",
+                "{ value: {}, valueFormat: string }", "{ value: {}, partition: 1 }")) {
+            String yaml = fields.startsWith("{")
+                    ? fields.substring(1, fields.length() - 1).replace(", ", "\n").strip()
+                            .replace("\n", "\n          ") : fields;
+            assertFalse(validate(capability(PUBLISHING.formatted("          " + yaml)))
+                    .isEmpty(), fields);
+        }
+    }
+
+    @Test
+    void schemaShouldRefuseAnAdapterWithNeitherEventsNorOperations() throws Exception {
+        assertFalse(validate(capability("""
+                - type: kafka
+                  namespace: orders
+                  bootstrapServers: localhost:9092
+            """)).isEmpty());
+    }
+
     @Test
     void schemaShouldRefuseAKafkaDeliveryWithoutTopicOrWithAnUnknownField() throws Exception {
         assertFalse(validate(capability(KAFKA.formatted("""

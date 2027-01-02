@@ -331,6 +331,11 @@ function buildSafety(capability) {
       for (const p of entries(consumed.procedures)) {
         safe.set(consumed.namespace + "." + p.key, !(p.value && p.value.readOnly === false));
       }
+    } else if (consumed.type === "kafka") {
+      // Every operation publishes a record
+      for (const o of entries(consumed.operations)) {
+        safe.set(consumed.namespace + "." + o.key, false);
+      }
     } else {
       for (const r of entries(consumed.resources)) {
         for (const o of entries(r.value && r.value.operations)) {

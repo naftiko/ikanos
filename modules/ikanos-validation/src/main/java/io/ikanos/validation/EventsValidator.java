@@ -466,13 +466,15 @@ public final class EventsValidator {
     // ---------------------------------------------------------------------------------------
 
     /**
-     * The Kafka consumer properties the engine sets itself: the brokers, the security, the
-     * group and its offsets, the isolation and the deserializers.
+     * The Kafka client properties the engine sets itself: the brokers, the security, the group
+     * and its offsets, the isolation, the acknowledgements and idempotence of a publication, and
+     * the (de)serializers. Transactions are not supported.
      */
     static final Set<String> KAFKA_RESERVED = Set.of("bootstrap.servers", "security.protocol",
             "sasl.mechanism", "sasl.jaas.config", "group.id", "group.protocol",
             "enable.auto.commit", "auto.offset.reset", "isolation.level", "key.deserializer",
-            "value.deserializer");
+            "value.deserializer", "key.serializer", "value.serializer", "acks",
+            "enable.idempotence", "transactional.id");
 
     /** A Kafka adapter sets no property the engine sets, and sends no password in clear. */
     private static void checkKafka(KafkaClientSpec kafka, Findings findings) {

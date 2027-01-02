@@ -13,7 +13,7 @@
 
     <artifactId>ikanos-client-kafka</artifactId>
     <name>Ikanos Client — Kafka</name>
-    <description>Runtime of the consumes type kafka: reads the topics of a Kafka cluster as event sources, in consumer groups, with the Apache Kafka client. Drop this jar and its dependencies (target/lib) on the classpath to run capabilities that consume Kafka topics; the engine finds it with ServiceLoader.</description>
+    <description>Runtime of the consumes type kafka: reads the topics of a Kafka cluster as event sources, in consumer groups, and publishes records to them, with the Apache Kafka client. Drop this jar and its dependencies (target/lib) on the classpath to run capabilities that consume Kafka topics; the engine finds it with ServiceLoader.</description>
 
     <dependencies>
         <!-- ClientAdapterFactory and BrokerClient SPIs. Provided: the engine is in ikanos.jar,

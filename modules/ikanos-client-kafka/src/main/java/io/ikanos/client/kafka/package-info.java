@@ -13,6 +13,7 @@
  */
 /**
  * Runtime of the consumes type {@code kafka}: the topics of a Kafka cluster read as event
- * sources, in consumer groups, with the Apache Kafka client (plan item 34).
+ * sources, in consumer groups, and records published to them, with the Apache Kafka client (#1481,
+ * #1607).
  */
 package io.ikanos.client.kafka;

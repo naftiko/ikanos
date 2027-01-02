@@ -8281,7 +8281,7 @@
     },
     "ConsumesKafka": {
       "type": "object",
-      "description": "Kafka cluster adapter: the topics a capability reads as event sources (`events`, `delivery.type: kafka`). It has no operations, so a flow cannot call it; publishing to Kafka is not supported yet. Requires the `ikanos-client-kafka` module at runtime.\n\n**Example**:\n```yaml\n- type: kafka\n  namespace: ais\n  bootstrapServers: \"{{KAFKA_BROKERS}}\"\n  tls: true\n  authentication:\n    mechanism: SCRAM-SHA-512\n    username: \"{{KAFKA_USER}}\"\n    password: \"{{KAFKA_PASSWORD}}\"\n  events:\n    position-reported:\n      delivery:\n        type: kafka\n        topic: vessel.positions\n      outputParameters:\n        imo: { type: string, mapping: \"$.data.imo\" }\n```",
+      "description": "Kafka cluster adapter: the topics a capability reads as event sources (`events`, `delivery.type: kafka`), and those it publishes to (`operations`), called like any consumed operation from a step's `what:` or a unit's `call:` (`namespace.operation`). It declares `events`, `operations` or both. Requires the `ikanos-client-kafka` module at runtime.\n\n**Example**:\n```yaml\n- type: kafka\n  namespace: ais\n  bootstrapServers: \"{{KAFKA_BROKERS}}\"\n  tls: true\n  authentication:\n    mechanism: SCRAM-SHA-512\n    username: \"{{KAFKA_USER}}\"\n    password: \"{{KAFKA_PASSWORD}}\"\n  events:\n    position-reported:\n      delivery:\n        type: kafka\n        topic: vessel.positions\n      outputParameters:\n        imo: { type: string, mapping: \"$.data.imo\" }\n  operations:\n    report-arrival:\n      description: Announce that a vessel has arrived\n      topic: vessel.arrivals\n      key: \"{{imo}}\"\n      value: { imo: \"{{imo}}\", port: \"{{port}}\" }\n      inputParameters:\n        imo: { type: string }\n        port: { type: string }\n```",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -8320,14 +8320,197 @@
           },
           "minProperties": 1,
           "description": "Event sources of this cluster, keyed by source name, each delivered by `kafka` from one topic."
+        },
+        "operations": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedKafkaOperation"
+          },
+          "minProperties": 1,
+          "description": "Operations that publish to this cluster, keyed by name, each one record to one topic per call."
         }
       },
       "required": [
         "namespace",
         "type",
-        "bootstrapServers",
-        "events"
+        "bootstrapServers"
       ],
+      "anyOf": [
+        {
+          "required": [
+            "events"
+          ]
+        },
+        {
+          "required": [
+            "operations"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedKafkaOperation": {
+      "type": "object",
+      "description": "Publishes one record to a topic. The call answers once all the in-sync replicas have acknowledged the record, with `{topic, partition, offset, timestamp}`. It fails with 504 when they do not in time (30 s by default, `delivery.timeout.ms` in `properties`), which leaves open whether the record was written, 413 when the record is too large, and 502 otherwise. Every operation is a write: a read-only MCP tool, an MCP resource or prompt, a REST operation with a safe method and a flow with `semantics.safe: true` may not reach one.\n\nA record is published at least once: in a durable mode, a step whose outcome was not journaled before a crash runs again. Give the record an identifier its consumers can deduplicate on, such as an `event-id` header made from an input.\n\n`key`, `headers` and `value` are templates of the operation's `inputParameters`, of bindings and of the caller's claims (`{{auth.claims.sub}}`); any other name, or a whole bind namespace, is refused at load. A name inside a `{{#section}}` is optional, so an unknown one is not reported. A call whose caller lacks a claim they read fails.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Human-readable title."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of the operation, for authors and agents. Never copied to an exposed tool."
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The topic to publish to. Placeholders are resolved once at load time from `binds`, never from call parameters, so a caller cannot choose the topic."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Template of the record's key: Kafka keeps the records of one key in order, in one partition. An input it uses must have a value, and a key that renders empty fails the call. Without `key`, the record has none."
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "description": "Templates of the record's headers, by name, sent as UTF-8 text. A header that uses an absent optional input is left out. The engine adds the trace context (`traceparent`, `tracestate`)."
+        },
+        "value": {
+          "type": [
+            "string",
+            "object",
+            "array"
+          ],
+          "description": "The record's value. An object or a list is built as structured JSON data, as the body of a consumed HTTP operation is: a string that is one placeholder takes the input's JSON type, a member whose input is absent is left out, and the `$onlyIf`, `$first` and `$keep` markers apply; `$inputs` is refused. A string is a JSON template, whose values are JSON-escaped, or a text template with `valueFormat: string`; every input it uses outside a `{{#section}}` must have a value."
+        },
+        "valueFormat": {
+          "type": "string",
+          "enum": [
+            "json",
+            "string"
+          ],
+          "default": "json",
+          "description": "Whether `value` is JSON (`json`, the default) or text published as rendered (`string`)."
+        },
+        "tombstone": {
+          "type": "boolean",
+          "const": true,
+          "description": "Publish a `null` value instead of `value`, which deletes the records of the `key` on a compacted topic."
+        },
+        "inputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedKafkaInputParameter"
+          },
+          "description": "The values the templates use, keyed by name. Values come from the calling step's `with`."
+        },
+        "outputParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOutputParameter"
+          },
+          "description": "Values extracted with JsonPath from `{topic, partition, offset, timestamp}`, such as `$.offset`."
+        }
+      },
+      "required": [
+        "description",
+        "topic"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "tombstone"
+            ]
+          }
+        },
+        {
+          "required": [
+            "tombstone",
+            "key"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "value"
+                ]
+              },
+              {
+                "required": [
+                  "valueFormat"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "if": {
+        "required": [
+          "valueFormat"
+        ],
+        "properties": {
+          "valueFormat": {
+            "const": "string"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ConsumedKafkaInputParameter": {
+      "type": "object",
+      "description": "One value the templates of a Kafka operation use.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "object",
+            "array"
+          ],
+          "description": "Type of the value. Text is converted for an `integer`, `number` or `boolean`, and published as text for an `object` or `array`. A number or boolean is written as text for a `string`. Any other mismatch fails the call."
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the step must supply the value. Default `true`."
+        }
+      },
       "additionalProperties": false
     },
     "KafkaAuthentication": {
@@ -8364,7 +8547,7 @@
       "additionalProperties": {
         "type": "string"
       },
-      "description": "Further Kafka consumer properties, by name, such as `client.id` or `ssl.truststore.location`; values may be templates of bindings. The ones the engine sets itself (`bootstrap.servers`, `security.protocol`, `sasl.mechanism`, `sasl.jaas.config`, `group.id`, `group.protocol`, `enable.auto.commit`, `auto.offset.reset`, `isolation.level`, `key.deserializer`, `value.deserializer`) are refused."
+      "description": "Further Kafka client properties, by name, such as `client.id`, `ssl.truststore.location` or `compression.type`, passed to the consumers of `events` and the producer of `operations`; values may be templates of bindings. The ones the engine sets itself (`bootstrap.servers`, `security.protocol`, `sasl.mechanism`, `sasl.jaas.config`, `group.id`, `group.protocol`, `enable.auto.commit`, `auto.offset.reset`, `isolation.level`, `key.deserializer`, `value.deserializer`, `key.serializer`, `value.serializer`, `acks`, `enable.idempotence`, `transactional.id`) are refused."
     },
     "ConsumesAsync": {
       "type": "object",

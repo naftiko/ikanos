@@ -13,10 +13,14 @@
  */
 package io.ikanos.client.kafka;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.Function;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
@@ -25,12 +29,14 @@ import io.ikanos.engine.events.BrokerClient;
 import io.ikanos.engine.events.BrokerConsumer;
 import io.ikanos.spec.consumes.kafka.KafkaAuthenticationSpec;
 import io.ikanos.spec.consumes.kafka.KafkaClientSpec;
+import io.ikanos.spec.consumes.kafka.KafkaOperationSpec;
 import io.ikanos.spec.events.EventDeliverySpec;
 import io.ikanos.spec.events.EventSourceSpec;
 
 /**
  * The {@code consumes: type: kafka} adapter: a Kafka cluster whose topics the events runtime
- * reads as sources ({@link BrokerClient}), one consumer per source. It has no operations.
+ * reads as sources ({@link BrokerClient}), one consumer per source, and to which the declared
+ * operations publish ({@link KafkaPublisher}).
  *
  * <p>The brokers, the credentials and the further properties are resolved from the bindings
  * once, when the adapter is built, so an unbound one fails the load. Each consumer reads its
@@ -44,10 +50,30 @@ public class KafkaClientAdapter extends ClientAdapter implements BrokerClient {
     static final int MAX_POLL_RECORDS = 100;
 
     private final Properties base;
+    private final Map<String, KafkaOperation> operations;
+
+    /** {@code null} when the adapter declares no operation. */
+    private final KafkaPublisher publisher;
 
     public KafkaClientAdapter(Capability capability, KafkaClientSpec spec) {
+        this(capability, spec, capability != null ? capability.getBindings() : null,
+                KafkaProducer::new);
+    }
+
+    /** With given bindings and producers: package-private for tests. */
+    KafkaClientAdapter(Capability capability, KafkaClientSpec spec, Map<String, Object> bindings,
+            Function<Properties, Producer<byte[], byte[]>> producers) {
         super(capability, spec);
-        this.base = connection(spec, capability != null ? capability.getBindings() : null);
+        this.base = connection(spec, bindings);
+        String namespace = spec.getNamespace();
+        Map<String, KafkaOperation> built = new LinkedHashMap<>();
+        for (KafkaOperationSpec operation : spec.getOperations().values()) {
+            built.put(operation.getName(), new KafkaOperation(namespace, operation,
+                    resolveFromBindings(namespace, "topic of operation '" + operation.getName()
+                            + "'", operation.getTopic(), bindings), bindings));
+        }
+        this.operations = built;
+        this.publisher = built.isEmpty() ? null : new KafkaPublisher(namespace, base, producers);
     }
 
     /** The connection properties: brokers, security and the declared ones. */
@@ -111,20 +137,34 @@ public class KafkaClientAdapter extends ClientAdapter implements BrokerClient {
     @Override
     public void start() {
         // Each source opens its consumer when it first reads
+        if (publisher != null) {
+            publisher.start();
+        }
     }
 
     @Override
     public void stop() {
         // Each source closes its consumer when it stops
+        if (publisher != null) {
+            publisher.stop();
+        }
     }
 
     @Override
     public ConsumedInvocation prepare(String operationName, Map<String, Object> parameters) {
-        return null;
+        KafkaOperation operation = operations.get(operationName);
+        return operation == null ? null : new KafkaInvocation(getNamespace(), publisher,
+                operation, operation.record(parameters));
     }
 
     @Override
     public boolean declaresOperation(String operationName) {
-        return false;
+        return operations.containsKey(operationName);
+    }
+
+    /** Every operation publishes. */
+    @Override
+    public boolean isWriteOperation(String operationName) {
+        return operations.containsKey(operationName);
     }
 }

@@ -1,0 +1,113 @@
+# Kafka client example — read and publish records.
+#
+# A flow starts from each order placed on a topic, books its shipment over HTTP,
+# and publishes the result to another topic of the same cluster
+# (`consumes: type: kafka`, with `events` to read and `operations` to publish).
+#
+# The brokers and the credentials come from `binds`, resolved once when the
+# capability loads. A caller never chooses the topic. A record is published at
+# least once: the `event-id` header lets its consumers drop a repeat.
+# Requires the `ikanos-client-kafka` module (in the image, build the `kafka`
+# target).
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Order shipping — Kafka client example"
+  description: "Book a shipment for each order placed, and announce it."
+
+capability:
+  binds:
+    - namespace: "kafka"
+      description: "Kafka brokers and SASL credentials."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        KAFKA_BROKERS: "kafka-brokers"
+        KAFKA_USER: "kafka-user"
+        KAFKA_PASSWORD: "kafka-password"
+  consumes:
+    - type: "kafka"
+      namespace: "orders"
+      description: "The shop's order topics."
+      bootstrapServers: "{{KAFKA_BROKERS}}"
+      tls: true
+      authentication:
+        mechanism: "SCRAM-SHA-512"
+        username: "{{KAFKA_USER}}"
+        password: "{{KAFKA_PASSWORD}}"
+      events:
+        placed:
+          description: "An order was placed."
+          delivery:
+            type: "kafka"
+            topic: "shop.orders.placed"
+          outputParameters:
+            order: { type: "string", required: true, mapping: "$.data.order" }
+      operations:
+        publish-shipped:
+          description: "Announce that an order has shipped."
+          topic: "shop.orders.shipped"
+          key: "{{order-id}}"
+          headers:
+            event-id: "shipped-{{order-id}}"
+          value:
+            order: "{{order-id}}"
+            tracking: "{{tracking}}"
+          inputParameters:
+            order-id:
+              type: "string"
+              description: "Order id."
+            tracking:
+              type: "string"
+              description: "Tracking number."
+
+    - type: "http"
+      namespace: "carrier"
+      baseUri: "https://carrier.example.com/api"
+      resources:
+        shipments:
+          path: "/shipments"
+          operations:
+            book-shipment:
+              method: "POST"
+              inputParameters:
+                order-id:
+                  in: "body"
+              body:
+                type: "json"
+                data:
+                  reference: "{{order-id}}"
+              outputParameters:
+                tracking: { type: "string", value: "$.tracking" }
+
+  aggregates:
+    - title: "Shipping"
+      namespace: "shipping"
+      flows:
+        ship-order:
+          description: "Book the shipment of an order and announce it."
+          on:
+            event: "orders.placed"
+            with:
+              order-id: "$.data.order"
+          inputParameters:
+            order-id:
+              type: "string"
+              required: true
+              description: "Order id."
+          steps:
+            - name: booked
+              type: "call"
+              what: "carrier.book-shipment"
+              with:
+                order-id: "{{order-id}}"
+            - name: announced
+              type: "call"
+              what: "orders.publish-shipped"
+              with:
+                order-id: "{{order-id}}"
+                tracking: "{{booked.tracking}}"
+
+  exposes:
+    - type: "control"
+      address: "localhost"
+      port: 9090
