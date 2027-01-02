@@ -245,6 +245,32 @@
             <artifactId>sqlite-jdbc</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- The drivers a cloud login hands a token to, against a stand-in server; never shipped -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <version>26.10.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mariadb.jdbc</groupId>
+            <artifactId>mariadb-java-client</artifactId>
+            <version>3.5.11</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.microsoft.sqlserver</groupId>
+            <artifactId>mssql-jdbc</artifactId>
+            <version>13.6.3.jre11</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- Loads a driver from a jar inside a jar, as an executable Spring Boot application does -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-loader</artifactId>
+            <version>4.2.1</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -255,6 +281,72 @@
             </resource>
         </resources>
         <plugins>
+            <!-- The oldest JDBC drivers a cloud login accepts, for SqlTokenDriverTlsTest. Each one
+                 is loaded alone in its own class loader: they are on no class path, and never
+                 shipped. Keep the versions in step with SqlTokenDriver. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.8.1</version>
+                <executions>
+                    <execution>
+                        <id>minimum-sql-drivers</id>
+                        <phase>process-test-resources</phase>
+                        <goals>
+                            <goal>copy</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/minimum-sql-drivers</outputDirectory>
+                            <overWriteReleases>true</overWriteReleases>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>org.postgresql</groupId>
+                                    <artifactId>postgresql</artifactId>
+                                    <version>42.2.5</version>
+                                    <destFileName>postgresql.jar</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>mysql</groupId>
+                                    <artifactId>mysql-connector-java</artifactId>
+                                    <version>8.0.13</version>
+                                    <destFileName>mysql.jar</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>org.mariadb.jdbc</groupId>
+                                    <artifactId>mariadb-java-client</artifactId>
+                                    <version>3.5.9</version>
+                                    <destFileName>mariadb.jar</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>com.microsoft.sqlserver</groupId>
+                                    <artifactId>mssql-jdbc</artifactId>
+                                    <version>13.2.1.jre11</version>
+                                    <destFileName>sqlserver.jar</destFileName>
+                                </artifactItem>
+                                <!-- The last ones refused, for SqlTokenDriverTest -->
+                                <artifactItem>
+                                    <groupId>mysql</groupId>
+                                    <artifactId>mysql-connector-java</artifactId>
+                                    <version>8.0.12</version>
+                                    <destFileName>mysql-too-old.jar</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>org.mariadb.jdbc</groupId>
+                                    <artifactId>mariadb-java-client</artifactId>
+                                    <version>3.5.8</version>
+                                    <destFileName>mariadb-too-old.jar</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>com.microsoft.sqlserver</groupId>
+                                    <artifactId>mssql-jdbc</artifactId>
+                                    <version>13.2.0.jre11</version>
+                                    <destFileName>sqlserver-too-old.jar</destFileName>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
@@ -275,7 +367,8 @@
                     </environmentVariables>
                 </configuration>
             </plugin>
-            <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint of the client modules' oauth2 tests -->
+            <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint of the client modules' oauth2 tests,
+                 and TestPki, throwaway certificates -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
@@ -287,6 +380,7 @@
                         <configuration>
                             <includes>
                                 <include>io/ikanos/engine/consumes/oauth2/TokenEndpoint*.class</include>
+                                <include>io/ikanos/engine/consumes/http/TestPki*.class</include>
                             </includes>
                         </configuration>
                     </execution>

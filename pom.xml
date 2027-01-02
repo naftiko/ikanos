@@ -122,12 +122,20 @@
         <module>modules/ikanos-client-grpc</module>
         <module>modules/ikanos-client-smithy</module>
         <!--
-          ikanos-client-s3, the runtime of consumes type s3 (#1550), follows the same rule. It is
-          the only module on the AWS SDK for Java (s3 on its URLConnection HTTP client, plus sts for
+          ikanos-client-s3, the runtime of consumes type s3 (#1550), follows the same rule. Only
+          it and ikanos-sql-iam-aws are on the AWS SDK for Java (here s3 on its URLConnection HTTP client, plus sts for
           the web identity credentials of the AWS credential chain), which never reaches
           ikanos.jar or the image unless an operator adds its -all jar.
         -->
         <module>modules/ikanos-client-s3</module>
+        <!--
+          The cloud logins of consumes type sql (#1632) follow the same rule: ikanos-engine holds
+          the SqlTokenProvider SPI and no cloud library, and each cloud has its own module, so a
+          deployment never loads the SDK of another one.
+        -->
+        <module>modules/ikanos-sql-iam-aws</module>
+        <module>modules/ikanos-sql-iam-gcp</module>
+        <module>modules/ikanos-sql-iam-azure</module>
         <!--
           The script step runtimes follow the same rule (#748): ikanos-engine holds the
           ScriptRuntime SPI and no scripting library, and each runtime is found with
@@ -173,8 +181,12 @@
         <polychro.version>1.0.0-beta7</polychro.version>
         <openziti.version>0.35.0</openziti.version>
         <lucene.version>10.6.0</lucene.version>
-        <!-- AWS SDK for Java v2, in ikanos-client-s3 only -->
+        <!-- AWS SDK for Java v2, in ikanos-client-s3 and ikanos-sql-iam-aws only -->
         <awssdk.version>2.61.7</awssdk.version>
+        <!-- The token libraries of ikanos-sql-iam-gcp and ikanos-sql-iam-azure only -->
+        <google-auth.version>1.61.0</google-auth.version>
+        <azure-identity.version>1.19.1</azure-identity.version>
+        <azure-core-http-jdk-httpclient.version>1.4.0</azure-core-http-jdk-httpclient.version>
         <!-- Testcontainers of the ikanos-client-s3 integration tests; as microcks-testcontainers -->
         <testcontainers.version>1.21.4</testcontainers.version>
         <bouncycastle.version>1.85</bouncycastle.version>
@@ -394,7 +406,24 @@
                 <version>3.1.2</version>
             </dependency>
 
-            <!-- The AWS SDK for Java v2 of ikanos-client-s3 -->
+            <!-- The token libraries of ikanos-sql-iam-gcp and ikanos-sql-iam-azure -->
+            <dependency>
+                <groupId>com.google.auth</groupId>
+                <artifactId>google-auth-library-oauth2-http</artifactId>
+                <version>${google-auth.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.azure</groupId>
+                <artifactId>azure-identity</artifactId>
+                <version>${azure-identity.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.azure</groupId>
+                <artifactId>azure-core-http-jdk-httpclient</artifactId>
+                <version>${azure-core-http-jdk-httpclient.version}</version>
+            </dependency>
+
+            <!-- The AWS SDK for Java v2 of ikanos-client-s3 and ikanos-sql-iam-aws -->
             <dependency>
                 <groupId>software.amazon.awssdk</groupId>
                 <artifactId>bom</artifactId>

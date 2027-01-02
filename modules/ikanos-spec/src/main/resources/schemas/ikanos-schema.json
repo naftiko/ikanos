@@ -4420,6 +4420,10 @@
           "type": "string",
           "description": "Database password. Take it from `binds` (`{{DB_PASSWORD}}`); a literal password is a lint error."
         },
+        "authentication": {
+          "$ref": "#/$defs/SqlAuthentication",
+          "description": "Cloud login in place of `password`: each new connection signs in with a short-lived token of the identity the engine runs as. Needs `username`, and a TLS connection that checks the server's certificate, which is set by default and cannot be turned off. The URL and `properties` may then hold only a short list of driver settings (TLS trust and client certificates, timeouts, application name, database); any other is refused. Certificate and store settings name local files only. Minimum drivers: pgjdbc 42.2.5, MySQL Connector/J 8.0.13, MariaDB Connector/J 3.5.9, mssql-jdbc 13.2.1; an older one is refused, on any release line."
+        },
         "driverClassName": {
           "type": "string",
           "description": "JDBC driver class, only for drivers that do not register themselves."
@@ -4434,6 +4438,82 @@
       },
       "required": [
         "url"
+      ],
+      "dependentSchemas": {
+        "authentication": {
+          "required": [
+            "username"
+          ],
+          "properties": {
+            "password": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SqlAuthentication": {
+      "description": "Cloud login of a `SqlConnection`. The credential comes from where the engine runs, never from the capability, and the token never appears in the URL, a log or an error. Each type needs its optional runtime module.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SqlAwsCredentialChain"
+        },
+        {
+          "$ref": "#/$defs/SqlGcpIam"
+        },
+        {
+          "$ref": "#/$defs/SqlAzureEntra"
+        }
+      ]
+    },
+    "SqlAwsCredentialChain": {
+      "type": "object",
+      "description": "IAM database authentication of Amazon RDS and Aurora, for PostgreSQL, MySQL and MariaDB, with the standard AWS credential chain (see `AwsCredentialChain`). `connection.url` must name the RDS endpoint itself, as the token is signed for its host and port: a custom DNS name or a tunnel is refused by the database. Requires the ikanos-sql-iam-aws module.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "awsCredentialChain"
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "description": "AWS region of the database, such as `eu-west-1`. Default: the region in the RDS host name. An Aurora global endpoint names none, so it needs this field."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "SqlGcpIam": {
+      "type": "object",
+      "description": "IAM database authentication of Google Cloud SQL (PostgreSQL, MySQL), with the application default credentials: `GOOGLE_APPLICATION_CREDENTIALS`, the gcloud default credentials, or the attached service account. The token is limited to signing in to the database, except with the gcloud credentials of a user, whose scopes are fixed. The only type that accepts a TLS mode without a host name check: `verify-ca`, with the certificate authority of the instance as the trusted one. Use it only for an instance with a certificate authority of its own (the default, `GOOGLE_MANAGED_INTERNAL_CA`), whose certificate names no host. The shared authority (`GOOGLE_MANAGED_CAS_CA`) signs for the instances of other customers too, so with it, or with a customer-managed one, keep the default mode, which checks the host name, and connect by the DNS name of the instance: the engine cannot tell these authorities apart. AlloyDB is not supported, since a direct connection to it cannot check the server's certificate. Requires the ikanos-sql-iam-gcp module.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "gcpIam"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "SqlAzureEntra": {
+      "type": "object",
+      "description": "Microsoft Entra authentication of Azure Database for PostgreSQL, Azure Database for MySQL and Azure SQL, with the identity of the environment: a service principal in the `AZURE_*` environment variables, a workload identity (AKS), then a managed identity. On Azure SQL the token alone names the user: `username` is required but not sent. Requires the ikanos-sql-iam-azure module.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "azureEntra"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Client ID of the user-assigned managed identity or of the workload identity. Default: `AZURE_CLIENT_ID`, else the system-assigned identity."
+        }
+      },
+      "required": [
+        "type"
       ],
       "additionalProperties": false
     },

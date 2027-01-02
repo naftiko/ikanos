@@ -1,0 +1,71 @@
+# SQL cloud login example — no database password (issue #1632).
+#
+# A capability reads orders from Amazon Aurora PostgreSQL. Each connection signs in with a
+# short-lived token of the IAM identity the engine runs as, so there is no password to store or
+# rotate.
+#
+# On AWS: enable IAM database authentication on the cluster, run
+# `grant rds_iam to <user>` in the database, and allow the engine's role `rds-db:connect` on that
+# user. The JVM must trust the Amazon RDS certificate authorities: `sslrootcert` names the bundle
+# to download from AWS.
+#
+# Google Cloud SQL uses `type: gcpIam` (AlloyDB is not supported), Azure Database and Azure SQL
+# `type: azureEntra`. Add the matching module (ikanos-sql-iam-aws, -gcp or -azure) and the JDBC
+# driver to the class path (in the image, the `/app/lib` extension directory).
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "Orders — SQL cloud login example"
+  description: "Read orders from Aurora PostgreSQL with an IAM token instead of a password."
+
+capability:
+  binds:
+    - namespace: "orders-db"
+      description: "Orders database connection."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        JDBC_URL: "orders-jdbc-url"
+        DB_USER: "orders-db-user"
+  consumes:
+    - type: "sql"
+      namespace: "orders"
+      description: "Orders on Aurora PostgreSQL."
+      connection:
+        url: "{{JDBC_URL}}"
+        username: "{{DB_USER}}"
+        authentication:
+          type: "awsCredentialChain"
+          region: "eu-west-1"
+        properties:
+          sslrootcert: "/app/certs/rds-global-bundle.pem"
+      procedures:
+        get-order:
+          description: "One order by id."
+          statement: |
+            select o.id, o.status
+            from public.orders o
+            where o.id = {{order-id}}
+          inputParameters:
+            order-id:
+              type: "string"
+              description: "Order id."
+          outputParameters:
+            status: { type: "string", value: "$.rows[0].status" }
+
+  exposes:
+    - type: "mcp"
+      namespace: "orders-mcp"
+      port: 3001
+      tools:
+        get-order:
+          description: "Status of one order."
+          hints:
+            readOnly: true
+          inputParameters:
+            order-id:
+              type: "string"
+              required: true
+              description: "Order id."
+          call: "orders.get-order"
+          with:
+            order-id: "{{order-id}}"

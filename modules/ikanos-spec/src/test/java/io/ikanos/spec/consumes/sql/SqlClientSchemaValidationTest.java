@@ -21,9 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.dataformat.yaml.YAMLMapper;
@@ -445,5 +448,69 @@ class SqlClientSchemaValidationTest {
                 "{ type: string }"));
 
         assertFalse(validate(yaml).isEmpty(), "a stored-procedure input needs a position");
+    }
+
+    private static String signedIn(String authentication) {
+        return capability(GET_CUSTOMER).replace("password: \"{{DB_PASSWORD}}\"",
+                "authentication: " + authentication);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{ type: awsCredentialChain }",
+        "{ type: awsCredentialChain, region: eu-west-1 }", "{ type: gcpIam }",
+        "{ type: azureEntra }",
+        "{ type: azureEntra, clientId: \"{{CLIENT_ID}}\" }"})
+    void schemaShouldAcceptEachCloudLogin(String authentication) throws Exception {
+        List<Error> errors = validate(signedIn(authentication));
+
+        assertTrue(errors.isEmpty(), authentication + " must validate: " + errors);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{ type: basic }", "{ region: eu-west-1 }",
+        "{ type: gcpIam, region: eu-west-1 }", "{ type: gcpIam, service: alloyDb }",
+        "{ type: awsCredentialChain, clientId: x }", "{ type: azureEntra, token: x }"})
+    void schemaShouldRejectAnUnknownCloudLogin(String authentication) throws Exception {
+        assertFalse(validate(signedIn(authentication)).isEmpty(), authentication);
+    }
+
+    @Test
+    void schemaShouldRequireAUserAndNoPasswordWithACloudLogin() throws Exception {
+        String login = signedIn("{ type: gcpIam }");
+
+        assertFalse(validate(login.replace("username: \"{{DB_USER}}\"", "")).isEmpty(),
+                "a cloud login needs a username");
+        assertFalse(validate(login.replace("username: \"{{DB_USER}}\"",
+                "username: \"{{DB_USER}}\"\n        password: \"{{DB_PASSWORD}}\"")).isEmpty(),
+                "a cloud login replaces the password");
+    }
+
+    @Test
+    void runtimeShouldReadACloudLogin() throws Exception {
+        SqlAuthenticationSpec login = login(
+                "{ type: awsCredentialChain, region: eu-west-1 }");
+        assertEquals("awsCredentialChain", login.getType());
+        assertEquals("eu-west-1", login.getRegion());
+
+        assertEquals("app-id", login("{ type: azureEntra, clientId: app-id }").getClientId());
+    }
+
+    private static SqlAuthenticationSpec login(String authentication) throws Exception {
+        SqlClientSpec sql = (SqlClientSpec) YAML.readValue(signedIn(authentication),
+                IkanosSpec.class).getCapability().getConsumes().get(0);
+        return sql.getConnection().getAuthentication();
+    }
+
+    @Test
+    void cloudLoginExampleShouldValidateAgainstSchema() throws Exception {
+        String resource = "schemas/examples/capability-sql-cloud-login.yml";
+        try (InputStream in = SqlClientSchemaValidationTest.class.getClassLoader()
+                .getResourceAsStream(resource)) {
+            assertNotNull(in, resource + " must be on the classpath");
+
+            List<Error> errors = validate(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+
+            assertTrue(errors.isEmpty(), "the example must validate: " + errors);
+        }
     }
 }

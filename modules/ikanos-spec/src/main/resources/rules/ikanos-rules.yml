@@ -1511,6 +1511,32 @@ rules:
         # match in either case through character classes
         notMatch: "(^|[?&;:(,])\\s*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Ww][Dd])\\s*=(?!\\s*\\{\\{)|//[^/@?;]*:[^/@?;{]+@|:[Tt][Hh][Ii][Nn]:[^@/:{]+/[^@{]+@"
 
+  ikanos-sql-cloud-login-tls:
+    message: "With `connection.authentication`, `connection.url` must not turn off TLS or the check of the server's certificate."
+    description: >
+      A cloud login sends a short-lived token to the database as a password.
+      The engine sets TLS with a check of the server's certificate and host
+      name, and refuses, when the capability loads, a URL that weakens it
+      (`sslmode=require`, `useSSL=false`, `encrypt=false`,
+      `trustServerCertificate=true`). Remove the setting, and name the
+      certificate authority of the database, as a local file, if the JVM does
+      not trust it. This rule reports the literal URLs before they are deployed.
+      It does not report a driver that is too old or a certificate authority
+      that is not a local file, which the engine refuses too, nor
+      `verify-ca`, which the engine accepts for Cloud SQL (`gcpIam`) only: use
+      it only with the certificate authority of a single instance. The shared
+      authority of Cloud SQL signs for other customers' instances too, so with
+      it the host name must be checked, which is the default mode.
+    severity: error
+    recommended: true
+    given:
+      - "$.consumes[?(@.type == 'sql' && @.connection.authentication)].connection.url"
+      - "$.capability.consumes[?(@.type == 'sql' && @.connection.authentication)].connection.url"
+    then:
+      function: pattern
+      functionOptions:
+        notMatch: "[?&;]\\s*(?:[Ss][Ss][Ll][Mm][Oo][Dd][Ee]\\s*=\\s*(?:[Dd][Ii][Ss][Aa][Bb][Ll][Ee]|[Aa][Ll][Ll][Oo][Ww]|[Pp][Rr][Ee][Ff][Ee][Rr]|[Rr][Ee][Qq][Uu][Ii][Rr][Ee]|[Tt][Rr][Uu][Ss][Tt])[A-Za-z]*|(?:[Ss][Ss][Ll]|[Uu][Ss][Ee][Ss][Ss][Ll]|[Vv][Ee][Rr][Ii][Ff][Yy][Ss][Ee][Rr][Vv][Ee][Rr][Cc][Ee][Rr][Tt][Ii][Ff][Ii][Cc][Aa][Tt][Ee])\\s*=\\s*[Ff][Aa][Ll][Ss][Ee]|[Ee][Nn][Cc][Rr][Yy][Pp][Tt]\\s*=\\s*(?:[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Pp][Tt][Ii][Oo][Nn][Aa][Ll])|[Tt][Rr][Uu][Ss][Tt][Ss][Ee][Rr][Vv][Ee][Rr][Cc][Ee][Rr][Tt][Ii][Ff][Ii][Cc][Aa][Tt][Ee]\\s*=\\s*(?:[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]))\\s*(?:[&;]|$)"
+
   ikanos-sql-statement-read-only:
     message: "A SQL procedure `statement` must read (SELECT, WITH or VALUES) unless it declares `readOnly: false`."
     description: >

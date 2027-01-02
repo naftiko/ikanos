@@ -29,6 +29,7 @@ public class SqlConnectionSpec {
     private final AtomicReference<String> url = new AtomicReference<>();
     private final AtomicReference<String> username = new AtomicReference<>();
     private final AtomicReference<String> password = new AtomicReference<>();
+    private final AtomicReference<SqlAuthenticationSpec> authentication = new AtomicReference<>();
     private final AtomicReference<String> driverClassName = new AtomicReference<>();
     private final Map<String, String> properties =
             Collections.synchronizedMap(new LinkedHashMap<>());
@@ -65,6 +66,16 @@ public class SqlConnectionSpec {
 
     public void setPassword(String password) {
         this.password.set(password);
+    }
+
+    /** @return the cloud login used in place of a password, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public SqlAuthenticationSpec getAuthentication() {
+        return authentication.get();
+    }
+
+    public void setAuthentication(SqlAuthenticationSpec authentication) {
+        this.authentication.set(authentication);
     }
 
     /** @return the driver class, for drivers that do not register themselves, or {@code null} */

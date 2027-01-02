@@ -123,6 +123,24 @@
 
         <dependency>
             <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-sql-iam-aws</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-sql-iam-gcp</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-sql-iam-azure</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
             <artifactId>ikanos-script-groovy</artifactId>
             <version>${project.version}</version>
         </dependency>

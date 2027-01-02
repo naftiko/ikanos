@@ -1,0 +1,15 @@
+The -all jar of ikanos-sql-iam-aws includes these libraries.
+
+AWS SDK for Java 2.x (software.amazon.awssdk)
+  Apache License 2.0: META-INF/LICENSE.txt
+  Notice: META-INF/NOTICE.txt
+Jackson core, relocated inside the AWS SDK
+  Apache License 2.0: META-INF/LICENSE
+  Notice: META-INF/NOTICE
+  FastDoubleParser: META-INF/FastDoubleParser-LICENSE, META-INF/FastDoubleParser-ThirdParty-LICENSE
+  Schubfach: META-INF/Schubfach-LICENSE
+AWS EventStream for Java (eventstream)
+  Apache License 2.0: META-INF/LICENSE.txt
+  Notice: META-INF/licenses/eventstream/NOTICE
+Reactive Streams (reactive-streams)
+  MIT No Attribution: META-INF/licenses/reactive-streams/LICENSE

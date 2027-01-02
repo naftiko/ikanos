@@ -1,0 +1,69 @@
+# Spectral fixture — cloud logins that check the server.
+# MUST NOT FIRE ikanos-sql-cloud-login-tls.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Consumed SQL rules — cloud login"
+  description: "Fixture with cloud logins and their TLS settings."
+capability:
+  binds:
+    - namespace: db
+      description: "Database user."
+      location: "file:///./shared/secrets.yaml"
+      keys: { DB_USER: "db-user" }
+  consumes:
+    - type: sql
+      namespace: db-0
+      description: "Database 0."
+      connection:
+        url: "jdbc:postgresql://db.abc.eu-west-1.rds.amazonaws.com/erp"
+        username: "{{DB_USER}}"
+        authentication: { type: awsCredentialChain }
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+    - type: sql
+      namespace: db-1
+      description: "Database 1."
+      connection:
+        url: "jdbc:postgresql://10.0.0.3/erp?sslmode=verify-ca&sslrootcert=/certs/server-ca.pem"
+        username: "{{DB_USER}}"
+        authentication: { type: gcpIam }
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+    - type: sql
+      namespace: db-2
+      description: "Database 2."
+      connection:
+        url: "jdbc:sqlserver://s.database.windows.net;encrypt=true;trustServerCertificate=false"
+        username: "{{DB_USER}}"
+        authentication: { type: azureEntra }
+      procedures:
+        get-one:
+          description: One row.
+          statement: "select 1 as one"
+          outputParameters:
+            one: { type: number, value: "$.rows[0].one" }
+  exposes:
+    - type: mcp
+      namespace: db-mcp
+      port: 3001
+      tools:
+        get-0:
+          description: One row of database 0.
+          hints: { readOnly: true }
+          call: db-0.get-one
+        get-1:
+          description: One row of database 1.
+          hints: { readOnly: true }
+          call: db-1.get-one
+        get-2:
+          description: One row of database 2.
+          hints: { readOnly: true }
+          call: db-2.get-one
