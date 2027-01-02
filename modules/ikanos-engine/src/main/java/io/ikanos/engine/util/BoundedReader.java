@@ -16,11 +16,13 @@ package io.ikanos.engine.util;
 import java.io.FilterReader;
 import java.io.IOException;
 import java.io.Reader;
+import org.restlet.representation.Representation;
 
 /**
  * A reader that fails once more than {@code maxChars} characters have been read, so an upstream
  * answer of unknown length (chunked, or a lying {@code Content-Length}) cannot be read whole into
- * memory. Shared by the consumed MCP transport and the consumed {@code oauth2} token manager.
+ * memory. Shared by the consumed MCP transport, the consumed {@code oauth2} token manager and the
+ * exposed {@code oauth2} token introspection.
  */
 public final class BoundedReader extends FilterReader {
 
@@ -39,6 +41,80 @@ public final class BoundedReader extends FilterReader {
     public BoundedReader(Reader in, long maxChars) {
         super(in);
         this.maxChars = maxChars;
+    }
+
+    /**
+     * Reads a response entity whole, up to {@code maxChars} characters, and always releases it.
+     *
+     * @param entity   the entity, may be {@code null}
+     * @param maxChars the most characters read
+     * @return the text read, or {@code null} when there is no entity, it is longer than
+     *         {@code maxChars}, or reading it fails
+     */
+    public static String readEntity(Representation entity, long maxChars) {
+        if (entity == null) {
+            return null;
+        }
+        try {
+            if (entity.getSize() > maxChars) {
+                return null;
+            }
+            Reader reader = entity.getReader();
+            // Bounded while reading: a chunked answer has no size to check first
+            return reader == null ? null : readAll(reader, maxChars);
+        } catch (IOException e) {
+            return null;
+        } finally {
+            entity.release();
+        }
+    }
+
+    /**
+     * Reads a response entity whole, up to {@code maxBytes} bytes, and always releases it, telling
+     * a body that could not be read whole from one that is too long: an exposed {@code oauth2}
+     * introspection answers {@code 503} for the first and {@code 401} for the second (#1444).
+     * Unlike {@link #readEntity}, a body shorter than its {@code Content-Length} is a failure, not
+     * a shorter text.
+     *
+     * @param entity   the entity, may be {@code null}
+     * @param maxBytes the most bytes read
+     * @return the text read, decoded with the entity's character set or else UTF-8, or
+     *         {@code null} when there is no entity
+     * @throws TooLargeException when the body is longer than {@code maxBytes}
+     * @throws IOException       when it ends before its declared size, or reading it fails
+     */
+    public static String readEntityWhole(Representation entity, int maxBytes) throws IOException {
+        if (entity == null) {
+            return null;
+        }
+        try {
+            long declared = entity.getSize();
+            if (declared > maxBytes) {
+                throw new TooLargeException(maxBytes);
+            }
+            java.io.InputStream in = entity.getStream();
+            if (in == null) {
+                return null;
+            }
+            byte[] bytes;
+            try (in) {
+                // One byte past the cap tells a body of exactly maxBytes from a longer one
+                bytes = in.readNBytes(maxBytes + 1);
+            }
+            if (bytes.length > maxBytes) {
+                throw new TooLargeException(maxBytes);
+            }
+            if (declared >= 0 && bytes.length < declared) {
+                throw new IOException("Body ended after " + bytes.length + " of " + declared
+                        + " bytes");
+            }
+            java.nio.charset.Charset charset = entity.getCharacterSet() != null
+                    ? entity.getCharacterSet().toCharset()
+                    : java.nio.charset.StandardCharsets.UTF_8;
+            return new String(bytes, charset);
+        } finally {
+            entity.release();
+        }
     }
 
     /**

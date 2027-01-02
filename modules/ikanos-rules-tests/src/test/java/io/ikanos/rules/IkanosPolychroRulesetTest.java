@@ -905,6 +905,39 @@ public class IkanosPolychroRulesetTest {
             result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // Token introspection (#1444)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void introspectionRuleShouldFireWhenTheIntrospectionBlockIsMissing() {
+        LintResult result = lintFixture("rules/polychro-oauth2-introspection-violations.yaml");
+        assertTrue(result.output().lines().anyMatch(line ->
+                line.contains("  ikanos-oauth2-introspection  ")
+                    && line.contains("needs an 'introspection' block")),
+            result.output());
+    }
+
+    @Test
+    public void introspectionUnusedRuleShouldWarnOnABlockWithJwksValidation() {
+        LintResult result = lintFixture("rules/polychro-oauth2-introspection-violations.yaml");
+        assertTrue(result.output().contains("ikanos-oauth2-introspection-unused"), result.output());
+    }
+
+    @Test
+    public void introspectionEndpointRuleShouldFireOnAPlainHttpRemoteEndpoint() {
+        LintResult result = lintFixture("rules/polychro-oauth2-introspection-violations.yaml");
+        assertTrue(result.output().contains("ikanos-oauth2-introspection-endpoint-https"),
+            result.output());
+    }
+
+    @Test
+    public void introspectionRulesShouldNotFireOnAValidIntrospectionSetup() {
+        LintResult result = lintFixture("rules/polychro-oauth2-introspection-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-oauth2-introspection"), result.output());
+    }
+
     @Test
     public void oauth2ScopesNotEnforcedRuleShouldWarnWhenNoAuthorizationIsDeclared() {
         LintResult result = lintFixture("rules/polychro-authorization-violations.yaml");

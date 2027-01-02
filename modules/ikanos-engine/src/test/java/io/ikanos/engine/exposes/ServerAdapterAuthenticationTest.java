@@ -227,6 +227,153 @@ class ServerAdapterAuthenticationTest {
     }
 
     @Test
+    void oauth2IntrospectionWithoutBlockShouldBeRefusedAtStartup() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
+            ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "https://auth.example.com"
+                            resource: "https://api.example.com"
+                            tokenValidation: "introspection"
+                    """);
+            adapter.buildServerChain(new Router());
+        });
+
+        assertTrue(e.getMessage().contains("'introspection' block"), e.getMessage());
+    }
+
+    @Test
+    void oauth2IntrospectionWithBlankEndpointShouldBeRefusedAtStartup() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
+            ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "https://auth.example.com"
+                            resource: "https://api.example.com"
+                            tokenValidation: "introspection"
+                            introspection:
+                              clientId: "ikanos-rs"
+                              clientSecret: "{{API_KEY}}"
+                              endpoint: " "
+                    """);
+            adapter.buildServerChain(new Router());
+        });
+
+        assertTrue(e.getMessage().contains("introspection endpoint"), e.getMessage());
+    }
+
+    @Test
+    void oauth2IntrospectionWithPlainHttpEndpointShouldBeRefusedAtStartup() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
+            ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "https://auth.example.com"
+                            resource: "https://api.example.com"
+                            tokenValidation: "introspection"
+                            introspection:
+                              clientId: "ikanos-rs"
+                              clientSecret: "{{API_KEY}}"
+                              endpoint: "http://idp.example.org/introspect"
+                    """);
+            adapter.buildServerChain(new Router());
+        });
+
+        assertTrue(e.getMessage().contains("clear text"), e.getMessage());
+        assertFalse(e.getMessage().contains("s3cr3t"), e.getMessage());
+    }
+
+    @Test
+    void oauth2IntrospectionWithEndpointOnPlainHttpAuthorizationServerShouldStart()
+            throws Exception {
+        ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "http://idp.internal:8080/realms/demo"
+                        resource: "https://api.example.com"
+                        tokenValidation: "introspection"
+                        introspection:
+                          clientId: "ikanos-rs"
+                          clientSecret: "{{API_KEY}}"
+                          endpoint: "http://idp.internal:8080/realms/demo/introspect"
+                """);
+
+        assertEquals(OAuth2AuthenticationRestlet.class,
+                adapter.buildServerChain(new Router()).getClass());
+    }
+
+    @Test
+    void adapterStopShouldReleaseTheOAuth2ClientsAndRestartShouldRebuildThem() throws Exception {
+        ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "https://auth.example.com"
+                        resource: "https://api.example.com"
+                        tokenValidation: "introspection"
+                        introspection:
+                          clientId: "ikanos-rs"
+                          clientSecret: "{{API_KEY}}"
+                """);
+        OAuth2AuthenticationRestlet restlet =
+                assertInstanceOf(OAuth2AuthenticationRestlet.class, adapter.getOAuth2Restlet());
+
+        adapter.start();
+        try {
+            org.restlet.Client before = restlet.getHttpClient();
+            adapter.stop();
+            assertTrue(restlet.isStopped());
+            assertTrue(before.isStopped());
+
+            adapter.start();
+            assertTrue(restlet.isStarted());
+            assertTrue(restlet.getHttpClient().isStarted());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"P106751991168D,too long", "-PT1M,negative",
+            "one minute,not an ISO 8601 duration"})
+    void oauth2IntrospectionWithAnUnusableCacheTtlShouldBeRefusedAtStartup(String cacheTtl,
+            String reason) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> {
+            ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "https://auth.example.com"
+                            resource: "https://api.example.com"
+                            tokenValidation: "introspection"
+                            introspection:
+                              clientId: "ikanos-rs"
+                              clientSecret: "{{API_KEY}}"
+                              cacheTtl: "%s"
+                    """.formatted(cacheTtl));
+            adapter.buildServerChain(new Router());
+        });
+
+        assertTrue(e.getMessage().contains("cacheTtl"), e.getMessage());
+        assertTrue(e.getMessage().contains(reason), e.getMessage());
+    }
+
+    @Test
+    void oauth2IntrospectionWithBoundCredentialsShouldStart() throws Exception {
+        ServerAdapter adapter = adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "https://auth.example.com"
+                        resource: "https://api.example.com"
+                        tokenValidation: "introspection"
+                        introspection:
+                          clientId: "ikanos-rs"
+                          clientSecret: "{{API_KEY}}"
+                """);
+
+        assertEquals(OAuth2AuthenticationRestlet.class,
+                adapter.buildServerChain(new Router()).getClass());
+    }
+
+    @Test
     void serverSpecShouldDeserializeAuthentication() throws Exception {
         String authBlock = """
                       authentication:

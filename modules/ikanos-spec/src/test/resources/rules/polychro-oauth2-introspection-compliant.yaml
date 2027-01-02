@@ -1,0 +1,132 @@
+# Fixture: the token introspection rules MUST NOT FIRE (issue #1444).
+#
+# - fleet-discovered: introspection with the endpoint discovered from the metadata.
+# - fleet-declared: an `https://` endpoint and a cache TTL.
+# - fleet-loopback: an `http://` endpoint on the loopback interface (a sidecar).
+# - fleet-bound: an endpoint taken whole from a binding.
+# - fleet-jwks: JWKS validation, without any `introspection` block.
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "OAuth2 introspection - compliant"
+  description: "Positive fixture: token introspection configured."
+
+capability:
+  binds:
+    - namespace: "idp"
+      location: "file:///run/secrets/idp.yaml"
+      keys:
+        IDP_CLIENT_SECRET: "idp-client-secret"
+        IDP_INTROSPECTION_URL: "idp-introspection-url"
+  aggregates:
+    - namespace: "fleet"
+      title: "Fleet"
+      flows:
+        list-ships:
+          description: "Lists the ships."
+          outputParameters:
+            status:
+              type: "string"
+              value: "ok"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/discovered"
+      namespace: "fleet-discovered"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/discovered"
+        scopes: ["fleet.read"]
+        tokenValidation: "introspection"
+        introspection:
+          clientId: "fleet-rs"
+          clientSecret: "{{IDP_CLIENT_SECRET}}"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "mcp"
+      port: 8080
+      path: "/declared"
+      namespace: "fleet-declared"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/declared"
+        scopes: ["fleet.read"]
+        tokenValidation: "introspection"
+        introspection:
+          clientId: "fleet-rs"
+          clientSecret: "{{IDP_CLIENT_SECRET}}"
+          endpoint: "https://idp.example.org/realms/app/introspect"
+          cacheTtl: "PT30S"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "mcp"
+      port: 8080
+      path: "/loopback"
+      namespace: "fleet-loopback"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/loopback"
+        scopes: ["fleet.read"]
+        tokenValidation: "introspection"
+        introspection:
+          clientId: "fleet-rs"
+          clientSecret: "{{IDP_CLIENT_SECRET}}"
+          endpoint: "http://127.0.0.1:9000/introspect"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "mcp"
+      port: 8080
+      path: "/bound"
+      namespace: "fleet-bound"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/bound"
+        scopes: ["fleet.read"]
+        tokenValidation: "introspection"
+        introspection:
+          clientId: "fleet-rs"
+          clientSecret: "{{IDP_CLIENT_SECRET}}"
+          endpoint: "{{IDP_INTROSPECTION_URL}}"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "mcp"
+      port: 8080
+      path: "/jwks"
+      namespace: "fleet-jwks"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/jwks"
+        scopes: ["fleet.read"]
+        tokenValidation: "jwks"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"

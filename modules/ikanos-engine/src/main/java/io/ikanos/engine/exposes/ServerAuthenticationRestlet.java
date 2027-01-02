@@ -20,6 +20,8 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
+import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.OAuth2IntrospectionSpec;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
@@ -167,6 +169,12 @@ public class ServerAuthenticationRestlet extends Restlet {
      * accept an empty one, and a partly empty one a guessable one (#856). Someone who wants no
      * credential removes the authentication block instead.
      *
+     * <p>An oauth2 authentication that validates tokens by introspection (#1444) must declare an
+     * {@code introspection} block whose {@code clientId}, {@code clientSecret} and, when declared,
+     * {@code endpoint} are not blank, whose endpoint uses https, a loopback host or the
+     * authorization server's origin, and whose {@code cacheTtl} is an ISO 8601 duration, not
+     * negative and countable in milliseconds.</p>
+     *
      * <p>A basic or digest password that is omitted stays an empty one, as decided in #699; a
      * declared one follows the same rule as the username.</p>
      *
@@ -188,6 +196,50 @@ public class ServerAuthenticationRestlet extends Restlet {
         } else if (authentication instanceof DigestAuthenticationSpec digest) {
             requireNotBlank("digest username", digest.getUsername(), bindings, adapter);
             requireDeclaredPassword("digest password", digest.getPassword(), bindings, adapter);
+        } else if (authentication instanceof OAuth2AuthenticationSpec oauth2
+                && oauth2.usesIntrospection()) {
+            requireIntrospection(oauth2, bindings, adapter);
+        }
+    }
+
+    /**
+     * Fails when {@code tokenValidation: introspection} has no {@code introspection} block, a
+     * credential or endpoint of it that renders blank, an endpoint that would get the tokens in
+     * clear text, or a {@code cacheTtl} that is not a duration (#1444).
+     */
+    private static void requireIntrospection(OAuth2AuthenticationSpec oauth2,
+            Map<String, Object> bindings, String adapter) {
+        OAuth2IntrospectionSpec introspection = oauth2.getIntrospection();
+        if (introspection == null) {
+            throw new IllegalArgumentException("The oauth2 authentication of " + adapter
+                    + " validates tokens by introspection but declares no 'introspection' block"
+                    + " with the clientId and clientSecret to call the introspection endpoint"
+                    + " with.");
+        }
+        requireNotBlank("oauth2 introspection clientId", introspection.getClientId(), bindings,
+                adapter);
+        requireNotBlank("oauth2 introspection clientSecret", introspection.getClientSecret(),
+                bindings, adapter);
+        if (introspection.getEndpoint() != null) {
+            requireNotBlank("oauth2 introspection endpoint", introspection.getEndpoint(),
+                    bindings, adapter);
+            String endpoint = Secrets.resolve(introspection.getEndpoint(),
+                    bindings != null ? bindings : Map.of());
+            if (!OAuth2AuthenticationRestlet.isSafeIntrospectionEndpoint(endpoint,
+                    oauth2.getAuthorizationServerUri())) {
+                // Name the template, never the rendered value
+                throw new IllegalArgumentException("The oauth2 introspection endpoint of "
+                        + adapter + " (" + introspection.getEndpoint() + ") would receive the"
+                        + " tokens and the client secret in clear text: use https://, a"
+                        + " loopback host, or the origin of authorizationServerUri.");
+            }
+        }
+        try {
+            TokenIntrospection.cacheTtlMillis(introspection.cacheTtlOrDefault());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("The oauth2 introspection cacheTtl of " + adapter
+                    + " (" + introspection.cacheTtlOrDefault() + ") is " + e.getMessage() + ".",
+                    e);
         }
     }
 

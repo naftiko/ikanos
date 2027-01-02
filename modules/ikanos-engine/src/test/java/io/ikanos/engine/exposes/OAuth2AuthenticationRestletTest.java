@@ -21,8 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
@@ -37,6 +39,7 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.OAuth2IntrospectionSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 
 /**
@@ -572,25 +575,518 @@ class OAuth2AuthenticationRestletTest {
                 "Issuer with trailing slash should match configured issuer without trailing slash");
     }
 
+    // ─── Token introspection (#1444) ────────────────────────────────────────────
+
+    private static final String INTROSPECTION_ENDPOINT = "https://auth.example.com/introspect";
+
     @Test
-    void handleShouldRejectIntrospectionMode() throws Exception {
-        OAuth2AuthenticationSpec spec = minimalSpec();
-        spec.setTokenValidation("introspection");
-        OAuth2AuthenticationRestlet restlet = buildRestlet(spec);
+    void handleShouldDispatchAnActiveIntrospectedToken() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                answers("{\"active\":true,\"iss\":\"https://auth.example.com\","
+                        + "\"aud\":\"https://mcp.example.com/mcp\",\"sub\":\"agent-42\","
+                        + "\"exp\":" + futureEpochSeconds() + "}"));
 
-        String token = signedJwt(new JWTClaimsSet.Builder()
-                .issuer("https://auth.example.com")
-                .expirationTime(futureDate())
-                .build());
+        Request request = bearerRequest("opaque-token");
+        restlet.handle(request, new Response(request));
 
-        Request request = bearerRequest(token);
+        assertTrue(tracker.wasCalled(), "An active token should reach the next restlet");
+        JWTClaimsSet claims = (JWTClaimsSet) request.getAttributes()
+                .get(OAuth2AuthenticationRestlet.VALIDATED_CLAIMS_ATTRIBUTE);
+        assertEquals("agent-42", claims.getSubject());
+    }
+
+    @Test
+    void handleShouldRefuseAnInactiveIntrospectedTokenAsInvalid() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet =
+                introspectionRestlet(tracker, answers("{\"active\":false}"));
+
+        Request request = bearerRequest("revoked-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("error=\"invalid_token\""));
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void handleShouldAnswerServiceUnavailableWhenTheAuthorizationServerCannotAnswer() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                new StubIntrospection(token -> new TokenIntrospection.Unavailable("down")));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+        assertNotNull(response.getRetryAfter(), "A 503 should carry Retry-After");
+        assertTrue(response.getChallengeRequests().isEmpty(),
+                "A 503 should not tell the client to drop its token");
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void handleShouldRefuseAnActiveIntrospectedTokenForAnotherAudience() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers("{\"active\":true,\"iss\":\"https://auth.example.com\","
+                        + "\"aud\":\"https://other.example.com\"}"));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("Invalid audience"));
+    }
+
+    @Test
+    void handleShouldRefuseAnActiveIntrospectedTokenFromAnotherIssuer() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers("{\"active\":true,\"iss\":\"https://evil.example.com\","
+                        + "\"aud\":\"https://mcp.example.com/mcp\"}"));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("Invalid issuer"));
+    }
+
+    @Test
+    void handleShouldRefuseAnActiveIntrospectedTokenPastItsExpiry() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers("{\"active\":true,\"iss\":\"https://auth.example.com\","
+                        + "\"aud\":[\"https://mcp.example.com/mcp\"],\"exp\":"
+                        + (System.currentTimeMillis() / 1000 - 60) + "}"));
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(response.getChallengeRequests().get(0).getRawValue()
+                .contains("Token expired"));
+    }
+
+    @Test
+    void handleShouldAskTheDiscoveredIntrospectionEndpoint() {
+        List<String> endpoints = new java.util.concurrent.CopyOnWriteArrayList<>();
+        StubIntrospection stub = new StubIntrospection(token -> activeAnswer(), endpoints);
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), new TrackingRestlet(), Map.of(), null, stub) {
+            @Override
+            protected String fetchUri(String uri) {
+                return uri.endsWith("/.well-known/oauth-authorization-server")
+                        ? "{\"issuer\":\"https://auth.example.com\",\"introspection_endpoint\":"
+                                + "\"https://auth.example.com/oauth/introspect\"}"
+                        : null;
+            }
+        };
+
+        Request request = bearerRequest("opaque-token");
+        restlet.handle(request, new Response(request));
+
+        assertEquals(List.of("https://auth.example.com/oauth/introspect"), endpoints);
+    }
+
+    @Test
+    void handleShouldAskTheDeclaredEndpointWithoutDiscovery() {
+        List<String> endpoints = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<String> fetched = new java.util.concurrent.CopyOnWriteArrayList<>();
+        StubIntrospection stub = new StubIntrospection(token -> activeAnswer(), endpoints);
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec("{{INTROSPECTION_URL}}"), new TrackingRestlet(),
+                Map.of("INTROSPECTION_URL", INTROSPECTION_ENDPOINT), null, stub) {
+            @Override
+            protected String fetchUri(String uri) {
+                fetched.add(uri);
+                return null;
+            }
+        };
+
+        Request request = bearerRequest("opaque-token");
+        restlet.handle(request, new Response(request));
+
+        assertEquals(List.of(INTROSPECTION_ENDPOINT), endpoints);
+        assertTrue(fetched.isEmpty(), "A declared endpoint should not need discovery: " + fetched);
+    }
+
+    @Test
+    void handleShouldAnswerServiceUnavailableWhenNoIntrospectionEndpointIsDiscovered() {
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), tracker, Map.of(), null,
+                new StubIntrospection(token -> activeAnswer())) {
+            @Override
+            protected String fetchUri(String uri) {
+                return "{\"issuer\":\"https://auth.example.com\"}";
+            }
+        };
+
+        Request request = bearerRequest("opaque-token");
+        Response response = new Response(request);
+        restlet.handle(request, response);
+
+        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void handleShouldNotRetryDiscoveryOnEveryRequestWhileItFails() {
+        List<String> fetched = new java.util.concurrent.CopyOnWriteArrayList<>();
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), new TrackingRestlet(), Map.of(), null,
+                new StubIntrospection(token -> activeAnswer())) {
+            @Override
+            protected String fetchUri(String uri) {
+                fetched.add(uri);
+                return null;
+            }
+        };
+
+        for (int i = 0; i < 3; i++) {
+            Request request = bearerRequest("opaque-token");
+            restlet.handle(request, new Response(request));
+        }
+
+        // One discovery: both well-known documents, once
+        assertEquals(2, fetched.size(), fetched.toString());
+    }
+
+    @Test
+    void handleShouldAnswer503WithinTheTimeoutWhenTheIntrospectionEndpointNeverAnswers()
+            throws Exception {
+        try (TokenIntrospectionTest.SilentServer silent =
+                new TokenIntrospectionTest.SilentServer()) {
+            TrackingRestlet tracker = new TrackingRestlet();
+            OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                    introspectionSpec(silent.endpoint()), tracker,
+                    Map.of("CLIENT_SECRET", "s3cret"));
+            try {
+                Request request = bearerRequest("opaque-token");
+                Response response = new Response(request);
+                long started = System.nanoTime();
+                restlet.handle(request, response);
+                long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+                assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+                assertNotNull(response.getRetryAfter());
+                assertFalse(tracker.wasCalled());
+                // Within the 10 s idle timeout, with room for a loaded machine, and well before
+                // the connector's 30 s default
+                assertTrue(elapsedMs < 25_000, "waited " + elapsedMs + " ms");
+            } finally {
+                restlet.stop();
+            }
+        }
+    }
+
+    @Test
+    void stopAndStartShouldReleaseAndRebuildTheClients() throws Exception {
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(INTROSPECTION_ENDPOINT), new TrackingRestlet(),
+                Map.of("CLIENT_SECRET", "s3cret"));
+        restlet.start();
+        Client before = restlet.getHttpClient();
+        // Discovery runs under the lock other requests wait on: bounded like introspection
+        assertEquals(Long.toString(TokenIntrospection.IDLE_TIMEOUT_MS),
+                before.getContext().getParameters().getFirstValue("idleTimeout"));
+        assertEquals(Long.toString(TokenIntrospection.CONNECT_TIMEOUT_MS),
+                before.getContext().getParameters().getFirstValue("connectTimeout"));
+
+        restlet.stop();
+        assertTrue(before.isStopped());
+
+        restlet.start();
+        assertTrue(restlet.getHttpClient().isStarted());
+        restlet.stop();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"Basic YWxpY2U6cHc=",
+            "DPoP opaque-token", "Foo opaque-token", "Digest username=\"a\""})
+    void introspectionShouldNeverReceiveACredentialOfAnotherScheme(String authorization) {
+        List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                new StubIntrospection(token -> activeAnswer(), asked));
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getHeaders().set("Authorization", authorization);
         Response response = new Response(request);
 
         restlet.handle(request, response);
 
         assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
-        String rawValue = response.getChallengeRequests().get(0).getRawValue();
-        assertTrue(rawValue.contains("introspection is not yet supported"));
+        assertFalse(response.getChallengeRequests().isEmpty());
+        assertTrue(asked.isEmpty(), "the credential was sent to the introspection endpoint");
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void challengeWithoutAnErrorShouldStillCarryAValueSoRestletWritesIt() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                new StubIntrospection(token -> activeAnswer()));
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        Response response = new Response(request);
+
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertEquals("realm=\"https://mcp.example.com/mcp\"",
+                response.getChallengeRequests().get(0).getRawValue());
+    }
+
+    @Test
+    void bearerTokenShouldBeSentWithoutTheSpacesAroundIt() {
+        List<String> tokens = new java.util.concurrent.CopyOnWriteArrayList<>();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                new StubIntrospection(token -> {
+                    tokens.add(token);
+                    return activeAnswer();
+                }));
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getHeaders().set("Authorization", "Bearer   opaque-token ");
+
+        restlet.handle(request, new Response(request));
+
+        assertEquals(List.of("opaque-token"), tokens);
+    }
+
+    @Test
+    void blankBearerTokenInTheRawHeaderShouldBeNoToken() {
+        List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                new StubIntrospection(token -> activeAnswer(), asked));
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getHeaders().set("Authorization", "Bearer    ");
+        request.setChallengeResponse(null);
+        Response response = new Response(request);
+
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(asked.isEmpty());
+        assertFalse(tracker.wasCalled());
+        assertEquals(null, restlet.extractBearerToken(request));
+    }
+
+    @Test
+    void introspectionShouldTakeABearerTokenInAnyCase() {
+        List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(tracker,
+                new StubIntrospection(token -> activeAnswer(), asked));
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getHeaders().set("Authorization", "bearer opaque-token");
+
+        restlet.handle(request, new Response(request));
+
+        assertEquals(1, asked.size());
+        assertTrue(tracker.wasCalled());
+    }
+
+    @Test
+    void jwtOfAnotherSchemeShouldBeRefused() throws Exception {
+        String token = signedJwt(new JWTClaimsSet.Builder()
+                .issuer("https://auth.example.com")
+                .audience("https://mcp.example.com/mcp")
+                .expirationTime(futureDate())
+                .build());
+        TrackingRestlet tracker = new TrackingRestlet();
+        OAuth2AuthenticationRestlet restlet = buildRestlet(minimalSpec(), tracker);
+        Request request = new Request(Method.POST, "http://localhost/mcp");
+        request.getHeaders().set("Authorization", "DPoP " + token);
+        Response response = new Response(request);
+
+        restlet.handle(request, response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertFalse(tracker.wasCalled());
+    }
+
+    @Test
+    void requestsDuringADiscoveryShouldGet503AtOnceWithoutQueueingOneEach() throws Exception {
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        List<String> fetched = new java.util.concurrent.CopyOnWriteArrayList<>();
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), new TrackingRestlet(), Map.of(), null,
+                new StubIntrospection(token -> activeAnswer())) {
+            @Override
+            protected String fetchUri(String uri) throws java.io.IOException {
+                fetched.add(uri);
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return null;
+            }
+        };
+        Thread first = Thread.ofVirtual().start(() -> {
+            Request request = bearerRequest("opaque-token");
+            restlet.handle(request, new Response(request));
+        });
+        try {
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+            for (int i = 0; i < 5; i++) {
+                Request request = bearerRequest("opaque-token");
+                Response response = new Response(request);
+                long started = System.nanoTime();
+                restlet.handle(request, response);
+                long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+                assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+                assertNotNull(response.getRetryAfter());
+                assertTrue(elapsedMs < 2_000, "waited " + elapsedMs + " ms");
+            }
+            assertEquals(1, fetched.size(), fetched.toString());
+        } finally {
+            release.countDown();
+            first.join(10_000);
+        }
+    }
+
+    @Test
+    void discoveryShouldBeRetriedThirtySecondsAfterTheLastAttemptEnded() {
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(
+                1_000_000L);
+        java.util.concurrent.atomic.AtomicInteger discoveries =
+                new java.util.concurrent.atomic.AtomicInteger();
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(
+                introspectionSpec(null), new TrackingRestlet(), Map.of(), null,
+                new StubIntrospection(token -> activeAnswer())) {
+            @Override
+            protected String fetchUri(String uri) {
+                if (uri.endsWith("/oauth-authorization-server")) {
+                    discoveries.incrementAndGet();
+                }
+                // A discovery that takes longer than the retry interval
+                clock.addAndGet(20_000L);
+                return null;
+            }
+
+            @Override
+            long currentTimeMillis() {
+                return clock.get();
+            }
+        };
+
+        Request request = bearerRequest("opaque-token");
+        restlet.handle(request, new Response(request));
+        Request next = bearerRequest("opaque-token");
+        Response response = new Response(next);
+        restlet.handle(next, response);
+
+        assertEquals(Status.SERVER_ERROR_SERVICE_UNAVAILABLE, response.getStatus());
+        assertEquals(1, discoveries.get());
+
+        clock.addAndGet(31_000L);
+        Request later = bearerRequest("opaque-token");
+        restlet.handle(later, new Response(later));
+        assertEquals(2, discoveries.get());
+    }
+
+    @Test
+    void discoveredIntrospectionEndpointShouldBeSecureOrOnTheAuthorizationServerOrigin() {
+        OAuth2AuthenticationRestlet restlet = introspectionRestlet(new TrackingRestlet(),
+                answers(activeAnswerJson()));
+
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "https://other.example.com/introspect"));
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://localhost:8080/introspect"));
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "https://auth.example.com/oauth2/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://evil.example.com/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint("not a uri"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(" "));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(null));
+    }
+
+    @Test
+    void discoveredPlainHttpEndpointShouldBeAcceptedOnTheAuthorizationServerOrigin() {
+        OAuth2AuthenticationSpec spec = introspectionSpec(null);
+        spec.setAuthorizationServerUri("http://idp.internal:8080/realms/demo");
+        OAuth2AuthenticationRestlet restlet = new OAuth2AuthenticationRestlet(spec,
+                new TrackingRestlet(), Map.of(), null, answers(activeAnswerJson()));
+
+        assertTrue(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://idp.internal:8080/realms/demo/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://idp.internal:9090/introspect"));
+        assertFalse(restlet.acceptsDiscoveredIntrospectionEndpoint(
+                "http://user@idp.internal:8080/introspect"));
+    }
+
+    private static String activeAnswerJson() {
+        return "{\"active\":true,\"iss\":\"https://auth.example.com\","
+                + "\"aud\":\"https://mcp.example.com/mcp\"}";
+    }
+
+    private static TokenIntrospection.Answer activeAnswer() {
+        return TokenIntrospection.read(activeAnswerJson());
+    }
+
+    private static long futureEpochSeconds() {
+        return futureDate().getTime() / 1000;
+    }
+
+    private static OAuth2AuthenticationSpec introspectionSpec(String endpoint) {
+        OAuth2AuthenticationSpec spec = minimalSpec();
+        spec.setTokenValidation("introspection");
+        OAuth2IntrospectionSpec introspection = new OAuth2IntrospectionSpec();
+        introspection.setClientId("resource-server");
+        introspection.setClientSecret("{{CLIENT_SECRET}}");
+        introspection.setEndpoint(endpoint);
+        spec.setIntrospection(introspection);
+        return spec;
+    }
+
+    private static StubIntrospection answers(String json) {
+        return new StubIntrospection(token -> TokenIntrospection.read(json));
+    }
+
+    private static OAuth2AuthenticationRestlet introspectionRestlet(Restlet next,
+            TokenIntrospection introspection) {
+        return new OAuth2AuthenticationRestlet(introspectionSpec(INTROSPECTION_ENDPOINT), next,
+                Map.of(), null, introspection);
+    }
+
+    /** Answers every introspection request from a function, without any HTTP call. */
+    private static class StubIntrospection extends TokenIntrospection {
+
+        private final java.util.function.Function<String, Answer> answers;
+        private final List<String> endpoints;
+
+        StubIntrospection(java.util.function.Function<String, Answer> answers) {
+            this(answers, new java.util.ArrayList<>());
+        }
+
+        StubIntrospection(java.util.function.Function<String, Answer> answers,
+                List<String> endpoints) {
+            super(introspectionSpec(null).getIntrospection(), Map.of("CLIENT_SECRET", "secret"),
+                    null, System::currentTimeMillis);
+            this.answers = answers;
+            this.endpoints = endpoints;
+        }
+
+        @Override
+        Answer ask(String endpoint, String token) {
+            endpoints.add(endpoint);
+            return answers.apply(token);
+        }
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────────

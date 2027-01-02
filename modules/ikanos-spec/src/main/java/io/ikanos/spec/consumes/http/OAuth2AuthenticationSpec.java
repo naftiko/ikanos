@@ -36,6 +36,10 @@ public class OAuth2AuthenticationSpec extends AuthenticationSpec {
     private final AtomicReference<String> tokenEndpoint = new AtomicReference<>();
     private final AtomicReference<String> tokenValidation = new AtomicReference<>();
     private final AtomicReference<Boolean> machineClients = new AtomicReference<>();
+    private final AtomicReference<OAuth2IntrospectionSpec> introspection = new AtomicReference<>();
+
+    /** {@code tokenValidation: introspection}. */
+    public static final String TOKEN_VALIDATION_INTROSPECTION = "introspection";
 
     public OAuth2AuthenticationSpec() {
         super("oauth2");
@@ -79,6 +83,24 @@ public class OAuth2AuthenticationSpec extends AuthenticationSpec {
 
     public void setTokenValidation(String tokenValidation) {
         this.tokenValidation.set(tokenValidation);
+    }
+
+    /** Whether tokens are validated by introspection (RFC 7662) rather than against the JWKS. */
+    public boolean usesIntrospection() {
+        return TOKEN_VALIDATION_INTROSPECTION.equals(tokenValidation.get());
+    }
+
+    /**
+     * @return the {@code introspection} block, needed with {@code tokenValidation: introspection},
+     *         or {@code null}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public OAuth2IntrospectionSpec getIntrospection() {
+        return introspection.get();
+    }
+
+    public void setIntrospection(OAuth2IntrospectionSpec introspection) {
+        this.introspection.set(introspection);
     }
 
     public String getTokenEndpoint() {

@@ -13,8 +13,6 @@
  */
 package io.ikanos.engine.consumes.oauth2;
 
-import java.io.IOException;
-import java.io.Reader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -40,7 +38,6 @@ import org.restlet.data.Form;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Preference;
-import org.restlet.representation.Representation;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
@@ -475,22 +472,7 @@ public final class OAuth2TokenManager {
     }
 
     private static String readBody(Response response) {
-        Representation entity = response.getEntity();
-        if (entity == null) {
-            return null;
-        }
-        try {
-            if (entity.getSize() > MAX_RESPONSE_CHARS) {
-                return null;
-            }
-            Reader reader = entity.getReader();
-            // Bounded while reading: a chunked answer has no size to check first
-            return reader == null ? null : BoundedReader.readAll(reader, MAX_RESPONSE_CHARS);
-        } catch (IOException e) {
-            return null;
-        } finally {
-            entity.release();
-        }
+        return BoundedReader.readEntity(response.getEntity(), MAX_RESPONSE_CHARS);
     }
 
     /**

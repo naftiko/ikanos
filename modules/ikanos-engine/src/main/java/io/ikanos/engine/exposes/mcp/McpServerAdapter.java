@@ -449,7 +449,8 @@ public class McpServerAdapter extends ServerAdapter {
 
     @Override
     protected Restlet createOAuth2Restlet(OAuth2AuthenticationSpec oauth2, Restlet next) {
-        McpOAuth2Restlet restlet = new McpOAuth2Restlet(oauth2, next);
+        McpOAuth2Restlet restlet =
+                new McpOAuth2Restlet(oauth2, next, getCapability().getBindings());
         this.oauth2Restlet.set(restlet);
         String warning = McpResourceIdentifier.warning(getMcpServerSpec());
         this.startupWarning.set(warning);

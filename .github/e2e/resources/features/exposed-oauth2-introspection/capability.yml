@@ -1,0 +1,94 @@
+ikanos: "1.0.0-beta12"
+
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "introspection-env"
+    description: "Client secret the adapters call the Keycloak introspection endpoint with, written by prepare.sh."
+    location: "file:///app/shared/exposed-oauth2-introspection.yaml"
+    keys:
+      INTROSPECTION_CLIENT_SECRET: "introspection-client-secret"
+  consumes:
+  - namespace: registry
+    type: http
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ships:
+        path: "/ships"
+        operations:
+          list-ships:
+            method: GET
+  exposes:
+  # Token introspection (RFC 7662, #1444), port 3001: every token is checked with Keycloak's
+  # introspection endpoint, discovered from the realm's authorization server metadata, so a token
+  # revoked before it expires is refused. The ikanos-e2e client authenticates the requests.
+  # NOTE: http:// is intentional for CI (plain-HTTP Keycloak), see exposed-oauth2.
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: shipyard-introspected
+    description: "Shipyard MCP tools behind token introspection"
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+      tokenValidation: introspection
+      introspection:
+        clientId: "ikanos-e2e"
+        clientSecret: "{{INTROSPECTION_CLIENT_SECRET}}"
+        cacheTtl: "PT30S"
+    tools:
+      list-ships:
+        description: "List ships in the shipyard"
+        call: registry.list-ships
+        outputParameters:
+        - type: array
+          mapping: "$."
+          items:
+            type: object
+            properties:
+              imo:
+                type: string
+                mapping: "$.imo_number"
+
+  # Authorization server out of reach, port 3002: the declared introspection endpoint has no
+  # listener, so every request gets 503 with Retry-After and is never let through.
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3002
+    namespace: shipyard-unreachable
+    description: "Shipyard MCP tools whose introspection endpoint is down"
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+      tokenValidation: introspection
+      introspection:
+        clientId: "ikanos-e2e"
+        clientSecret: "{{INTROSPECTION_CLIENT_SECRET}}"
+        endpoint: "http://localhost:1/introspect"
+    tools:
+      list-ships:
+        description: "List ships in the shipyard"
+        call: registry.list-ships
+        outputParameters:
+        - type: array
+          mapping: "$."
+          items:
+            type: object
+            properties:
+              imo:
+                type: string
+                mapping: "$.imo_number"

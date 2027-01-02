@@ -1,0 +1,88 @@
+# Fixture: the token introspection rules MUST FIRE (issue #1444).
+#
+# - fleet-missing: `tokenValidation: introspection` without an `introspection` block
+#   (ikanos-oauth2-introspection).
+# - fleet-unused: an `introspection` block with JWKS validation (ikanos-oauth2-introspection-unused).
+# - fleet-plain: an `http://` introspection endpoint on a remote host
+#   (ikanos-oauth2-introspection-endpoint-https).
+ikanos: "1.0.0-beta12"
+
+info:
+  title: "OAuth2 introspection - violations"
+  description: "Negative fixture: token introspection misconfigured."
+
+capability:
+  binds:
+    - namespace: "idp"
+      location: "file:///run/secrets/idp.yaml"
+      keys:
+        IDP_CLIENT_SECRET: "idp-client-secret"
+        IDP_INTROSPECTION_URL: "idp-introspection-url"
+  aggregates:
+    - namespace: "fleet"
+      title: "Fleet"
+      flows:
+        list-ships:
+          description: "Lists the ships."
+          outputParameters:
+            status:
+              type: "string"
+              value: "ok"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/missing"
+      namespace: "fleet-missing"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/missing"
+        scopes: ["fleet.read"]
+        tokenValidation: "introspection"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "mcp"
+      port: 8080
+      path: "/unused"
+      namespace: "fleet-unused"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/unused"
+        scopes: ["fleet.read"]
+        introspection:
+          clientId: "fleet-rs"
+          clientSecret: "{{IDP_CLIENT_SECRET}}"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "mcp"
+      port: 8080
+      path: "/plain"
+      namespace: "fleet-plain"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/plain"
+        scopes: ["fleet.read"]
+        tokenValidation: "introspection"
+        introspection:
+          clientId: "fleet-rs"
+          clientSecret: "{{IDP_CLIENT_SECRET}}"
+          endpoint: "http://idp.example.org/realms/app/introspect"
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
