@@ -74,7 +74,8 @@ import tools.jackson.databind.node.ObjectNode;
  * execution of the {@link JournaledRunner} whose ID derives from the flow and the key, recorded
  * with the envelope and the flow's inputs before {@link #start} returns: a second start with the
  * same key finds it and is dropped while the key is kept ({@code keyTtlMs}, counted from the
- * first start); past it, the key starts a new execution, numbered after the first. The flow runs
+ * first start); past it, the key starts a new execution, numbered after the last
+ * ({@link KeyGenerations}), as often as it comes back. The flow runs
  * as the execution's one action, on a virtual thread, its steps journaled under it, so a restart
  * ({@link #resume}), or another replica once the lease expired ({@link #takeOverPeriodically}),
  * resumes it from its last journaled step. An execution started by another version of the
@@ -130,14 +131,14 @@ final class TriggeredExecutions {
     /** Most keys a start without a journal remembers; the oldest is forgotten first. */
     static final int MAX_KEYS_IN_MEMORY = 100_000;
 
-    /** Most later executions of one key, past which a start is dropped. */
-    static final int MAX_GENERATIONS = 1_000;
-
     /** The slices a delay between attempts is waited in, so a stop is seen soon. */
     static final Duration BACKOFF_SLICE = Duration.ofMillis(200);
 
     /** Most unfinished executions resumed at once. */
     static final int RESUME_LIMIT = 10_000;
+
+    /** The latest generation of a key, before it is read. */
+    private static final long UNREAD = -1;
 
     static final String EVENT = "event";
     static final String INPUTS = "inputs";
@@ -160,6 +161,8 @@ final class TriggeredExecutions {
 
     private final JournaledRunner runner;
     private final Clock clock;
+    /** The latest execution of each key that started several, or {@code null} under {@code none}. */
+    private final KeyGenerations generations;
     private final Map<String, FlowTrigger> triggers;
     private final Map<String, RetryPolicy> retries;
     private final DeadLetters deadLetters;
@@ -205,6 +208,7 @@ final class TriggeredExecutions {
             Map<String, RetryPolicy> retries, DeadLetters deadLetters, ExecutorService workers) {
         this.runner = runner;
         this.clock = clock;
+        this.generations = runner == null ? null : new KeyGenerations(runner.inbox(), clock);
         this.triggers = Map.copyOf(triggers);
         this.retries = Map.copyOf(retries);
         this.deadLetters = deadLetters;
@@ -280,6 +284,20 @@ final class TriggeredExecutions {
      * @return whether an execution was started
      */
     boolean start(FlowTrigger trigger, EventEnvelope event, boolean checked) {
+        return start(trigger, event, checked, null);
+    }
+
+    /**
+     * Starts the trigger's flow for an event of the event log, as {@link #start} does, unless its
+     * key was kept when the event was recorded: the log is read again after a restart, and by
+     * each replica, and an event dropped as a repeat stays one however late it is read.
+     */
+    boolean startLogged(FlowTrigger trigger, EventEnvelope event, Instant recordedAt) {
+        return start(trigger, event, true, recordedAt);
+    }
+
+    private boolean start(FlowTrigger trigger, EventEnvelope event, boolean checked,
+            Instant recordedAt) {
         if (draining.get()) {
             throw new IllegalStateException("The capability is stopping: no execution starts");
         }
@@ -290,7 +308,7 @@ final class TriggeredExecutions {
         if (runner == null) {
             return startDirect(trigger, key, ttl, event, inputs, lane);
         }
-        return startRecorded(trigger, key, ttl, event, inputs, lane, List.of());
+        return startRecorded(trigger, key, ttl, event, inputs, lane, List.of(), recordedAt);
     }
 
     /**
@@ -337,6 +355,16 @@ final class TriggeredExecutions {
     private boolean startRecorded(FlowTrigger trigger, String key, Duration ttl,
             EventEnvelope event, Map<String, Object> inputs, String lane,
             List<String> collected) {
+        return startRecorded(trigger, key, ttl, event, inputs, lane, collected, null);
+    }
+
+    /**
+     * @param recordedAt when the event was recorded in the event log, the time at which its key
+     *        is looked at, or {@code null} for now
+     */
+    private boolean startRecorded(FlowTrigger trigger, String key, Duration ttl,
+            EventEnvelope event, Map<String, Object> inputs, String lane,
+            List<String> collected, Instant recordedAt) {
         ObjectNode input = MAPPER.createObjectNode();
         input.set(EVENT, event.toJson());
         input.set(INPUTS, MAPPER.valueToTree(inputs));
@@ -344,18 +372,40 @@ final class TriggeredExecutions {
             input.set(COLLECTED, MAPPER.valueToTree(collected));
         }
         String base = baseId(trigger.ref(), key);
-        for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
+        // The latest generation recorded for the key, read once the first does not decide
+        long latest = UNREAD;
+        for (long generation = 1;; generation = Math.max(generation + 1, latest)) {
             ExecutionId id = new ExecutionId(generation == 1 ? base : base + "~" + generation);
             // A repeat of an execution fully recorded is decided without its lock: while the
             // flow runs, its run holds the lock (and, on a shared store, the lease), so a start
             // would wait for the flow to end, or fail on another replica, rather than drop the
             // repeat
             Optional<ExecutionRecord> recorded = runner.record(id);
-            if (recorded.isPresent() && runner.input(id).isPresent()) {
-                if (recorded.get().createdAt().plus(ttl).isAfter(clock.instant())) {
-                    return false;
+            boolean complete = recorded.isPresent() && runner.input(id).isPresent();
+            if (complete && recorded.get().createdAt().plus(ttl)
+                    .isAfter(recordedAt == null ? clock.instant() : recordedAt)) {
+                if (latest != UNREAD && generation > latest) {
+                    // Its start stopped before its number was recorded
+                    recordGeneration(trigger, base, generation);
                 }
+                return false;
+            }
+            if (latest == UNREAD) {
+                latest = generations.latest(base);
+            }
+            if (complete || generation < latest
+                    || generation == latest && recorded.isEmpty()) {
+                // Its key is no longer kept, or a later generation started, or retention removed
+                // it: an ID that started once is never started again
                 continue;
+            }
+            if (generation - 1 > latest) {
+                // The one before started, and its number is not recorded: the first, or one whose
+                // process stopped. Recorded now, and failing the start when it cannot be, so the
+                // number is one behind at most, and the one before is never started again once
+                // retention removes it
+                latest = generation - 1;
+                generations.record(base, latest);
             }
             boolean started;
             boolean busy = false;
@@ -369,6 +419,9 @@ final class TriggeredExecutions {
             }
             if (started) {
                 submitInLane(id, trigger, lane);
+                // Last, and never failing the start, which is recorded: the next one looks one
+                // further, and records it
+                recordGeneration(trigger, base, generation);
                 return true;
             }
             Optional<ExecutionRecord> record = runner.record(id);
@@ -396,14 +449,32 @@ final class TriggeredExecutions {
                 }
                 continue;
             }
-            if (created.plus(ttl).isAfter(now)) {
+            if (created.plus(ttl).isAfter(recordedAt == null ? now : recordedAt)) {
                 return false;
             }
         }
-        LOGGER.log(Level.WARNING, () -> "Flow '" + trigger.ref() + "' was started "
-                + MAX_GENERATIONS + " times for one key; event '" + event.eventId()
-                + "' starts it no more");
-        return false;
+    }
+
+    /** Records the latest generation of a key; the first is found without it. */
+    private void recordGeneration(FlowTrigger trigger, String base, long generation) {
+        if (generation == 1) {
+            return;
+        }
+        try {
+            generations.record(base, generation);
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "The number of the last start of flow '" + trigger.ref()
+                    + "' for a key could not be recorded; the next one looks for it", e);
+        }
+    }
+
+    /**
+     * Removes the numbers of the key generations that a later one replaced, which nothing reads.
+     *
+     * @return how many were removed
+     */
+    long purgeGenerations() {
+        return generations == null ? 0 : generations.purge(clock.instant());
     }
 
     /** The ID of the first execution of a key: the flow and a digest of the key. */

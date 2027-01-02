@@ -880,7 +880,8 @@ public final class EventsRuntime {
      * Purges what the events no longer need (plan item 25): the waits of {@code await} steps
      * that ended, registered more than {@link #WAIT_RETENTION} ago, and the buffer entries of
      * stateful triggers past {@link #BUFFER_RETENTION} (events taken, and buffers no trigger
-     * keeps any more). Run every {@link #PURGE_INTERVAL}, and on demand from the control port.
+     * keeps any more), and the generation numbers of trigger keys that a later one replaced
+     * (not counted). Run every {@link #PURGE_INTERVAL}, and on demand from the control port.
      *
      * @return how many of each were removed: {@code {"waits": n, "bufferedEvents": m}}, and
      *         {@code "schedules"}, the checkpoints and pauses of schedules that are gone
@@ -921,6 +922,12 @@ public final class EventsRuntime {
                 LOGGER.log(Level.WARNING, "Purging the buffered events failed; the next purge"
                         + " tries again", e);
             }
+        }
+        try {
+            executions.purgeGenerations();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "Purging the replaced key generations failed; the next"
+                    + " purge tries again", e);
         }
         if (waits > 0 || buffered > 0) {
             int purgedWaits = waits;
@@ -1582,7 +1589,7 @@ public final class EventsRuntime {
                             case DROPPED -> {
                             }
                         }
-                    } else if (executions.start(trigger, event, true)) {
+                    } else if (executions.startLogged(trigger, event, logged.recordedAt())) {
                         started++;
                     } else {
                         repeated++;

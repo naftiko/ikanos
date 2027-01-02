@@ -348,6 +348,22 @@ class EventOperationsIntegrationTest {
     }
 
     @Test
+    void purgeShouldRemoveTheKeyGenerationsALaterOneReplaced() throws Exception {
+        start(false);
+        KeyGenerations generations = new KeyGenerations(
+                capability.getDurability().runner().inbox(), java.time.Clock.systemUTC());
+        generations.record("on:voyages.clear-ship:key", 2);
+        generations.record("on:voyages.clear-ship:key", 3);
+        // Purged when delivered before the purge, on the store's clock
+        Thread.sleep(20);
+
+        control("POST", "/events/purge");
+
+        assertEquals(0, generations.purge(Instant.now()), "the replaced one is gone already");
+        assertEquals(3, generations.latest("on:voyages.clear-ship:key"));
+    }
+
+    @Test
     void purgeShouldRemoveABufferNoTriggerKeepsAnyMore() throws Exception {
         start(true);
         assertEquals(204, deliver("d-1", "IMO9", "inspected").statusCode());

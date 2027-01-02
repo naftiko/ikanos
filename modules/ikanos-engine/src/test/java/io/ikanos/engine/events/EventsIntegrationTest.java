@@ -27,12 +27,14 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -51,11 +53,15 @@ import io.ikanos.Capability;
 import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionRequest;
+import io.ikanos.durable.Failure;
 import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.jdbc.H2StoreProvider;
 import io.ikanos.engine.execution.Durability;
+import io.ikanos.engine.execution.JsonPayloadCodec;
 import io.ikanos.durable.EventIds;
 import io.ikanos.durable.store.LoggedEvent;
 import io.ikanos.spec.IkanosSpec;
@@ -94,6 +100,11 @@ class EventsIntegrationTest {
     }
 
     private Capability load(String durability, int hookPort) throws Exception {
+        return load(durability, hookPort, yaml -> yaml);
+    }
+
+    private Capability load(String durability, int hookPort, UnaryOperator<String> edit)
+            throws Exception {
         Path secrets = folder.resolve("hooks.yaml");
         Files.writeString(secrets, "HOOK_SECRET: \"" + SECRET + "\"\n");
         String yaml = """
@@ -195,7 +206,8 @@ class EventsIntegrationTest {
                 %s
                 """.formatted(VersionHelper.getSchemaVersion(), secrets.toUri(), hookPort,
                 durability);
-        return new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
+        return new Capability(IkanosMappers.yaml().readValue(edit.apply(yaml),
+                IkanosSpec.class));
     }
 
     private static String durability(String mode, Path store) {
@@ -352,6 +364,52 @@ class EventsIntegrationTest {
     @Test
     void webhookShouldStartTheFlowChainOnceUnderLocal() throws Exception {
         runChain("local");
+    }
+
+    @Test
+    void theLogReadAgainShouldNotStartAFlowOnAnEventDroppedAsARepeat() throws Exception {
+        Path store = folder.resolve("store");
+        // An earlier process: the key started the flow 70 minutes ago, for an hour, and dropped
+        // an event as a repeat 30 minutes ago. Another came 5 minutes ago, the hour over
+        seed(store, Duration.ofMinutes(70), stores -> {
+            JournaledRunner runner = new JournaledRunner(stores, new JsonPayloadCodec(),
+                    Clock.offset(Clock.systemUTC(), Duration.ofMinutes(-70)), "earlier");
+            ExecutionId first = new ExecutionId(TriggeredExecutions.baseId(
+                    "voyages.clear-departure", "departures"));
+            assertTrue(runner.start(ExecutionRequest.of(first, Map.of()),
+                    "event:voyages.clear-departure",
+                    Map.of("trigger", "voyages.clear-departure")));
+            runner.fail(first, new Failure("ended", ""));
+        });
+        seed(store, Duration.ofMinutes(30), stores -> stores.events().append(
+                List.of(departed("dropped"))));
+        seed(store, Duration.ofMinutes(5), stores -> stores.events().append(
+                List.of(departed("new"))));
+
+        capability = load(durability("local", store), freePort(), yaml -> yaml.replace(
+                "event: voyages.ship-departed\n            with: { imo: \"$",
+                "event: voyages.ship-departed\n            key: \"'departures'\"\n"
+                        + "            keyTtlMs: 3600000\n            with: { imo: \"$"));
+        capability.start();
+
+        List<LoggedEvent> events = awaitEvents(found ->
+                count(found, "voyages.departure-cleared") > 0);
+        assertEquals(List.of("new"), events.stream()
+                .filter(e -> e.event().name().equals("voyages.departure-cleared"))
+                .map(e -> EventEnvelope.of(e).data().path("imo").asString()).toList());
+    }
+
+    /** Writes to the {@code local} store as a process did {@code ago}. */
+    private static void seed(Path store, Duration ago, java.util.function.Consumer<Stores> write) {
+        try (Stores stores = H2StoreProvider.openStores(store,
+                Clock.offset(Clock.systemUTC(), ago.negated()))) {
+            write.accept(stores);
+        }
+    }
+
+    private static EventRecord departed(String imo) {
+        return new EventEnvelope("e-" + imo, "voyages.ship-departed", Instant.now(),
+                IkanosMappers.json().createObjectNode().put("imo", imo), Map.of()).toRecord();
     }
 
     @Test
