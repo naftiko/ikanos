@@ -222,4 +222,17 @@ public class ToolHandlerTest {
         assertEquals("", echo(Map.of()).path("id").asString(),
                 "a default on a required input never applies");
     }
+
+    @Test
+    public void bodilessErrorTextShouldNameTheAdaptersReason() {
+        assertEquals("The database rejected an input value (HTTP 400)",
+                ToolHandler.bodilessErrorText(400, "Bad Request",
+                        "The database rejected an input value"));
+    }
+
+    @Test
+    public void bodilessErrorTextShouldFallBackToTheStatusLineWithoutAReason() {
+        assertEquals("No response entity received (HTTP 404 Not Found)",
+                ToolHandler.bodilessErrorText(404, "Not Found", null));
+    }
 }

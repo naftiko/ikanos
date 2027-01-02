@@ -66,8 +66,27 @@ class FlowConsumedResultTest {
         assertEquals("unreachable", StepOutcomes.of(result));
     }
 
+    @Test
+    void callerFacingShouldBeThatOfTheFailedCall() throws Exception {
+        FlowConsumedResult result = new FlowConsumedResult(null,
+                new FlowResult(new TimedOut(), null, null));
+
+        assertTrue(result.callerFacing());
+        assertEquals("The database call timed out", result.publicReason());
+    }
+
     /** A call whose adapter answered 504 and reports it as unreachable, as SQL does. */
     private static final class TimedOut implements ConsumedResult {
+
+        @Override
+        public boolean callerFacing() {
+            return true;
+        }
+
+        @Override
+        public String publicReason() {
+            return "The database call timed out";
+        }
 
         @Override
         public Outcome outcome() {

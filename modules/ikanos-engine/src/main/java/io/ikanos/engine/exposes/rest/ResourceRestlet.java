@@ -346,8 +346,7 @@ public class ResourceRestlet extends Restlet {
                     }
                     response.setStatus(statusOf(found));
                 } catch (OperationStepExecutor.StepFailedException e) {
-                    sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
-                            "An upstream call failed", "Call failed", e);
+                    sendStepFailed(response, e, "Call failed");
                     return true;
                 } catch (InputRequiredException e) {
                     // The target, a flow or a consumed MCP tool that may ask, asked the caller.
@@ -399,9 +398,7 @@ public class ResourceRestlet extends Restlet {
                     }
                 }
             } catch (OperationStepExecutor.StepFailedException e) {
-                sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
-                        "An upstream call failed",
-                        "Orchestrated step failed", e);
+                sendStepFailed(response, e, "Orchestrated step failed");
                 return true;
             } catch (IllegalArgumentException e) {
                 sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
@@ -537,8 +534,7 @@ public class ResourceRestlet extends Restlet {
                     "Error in aggregate function call", e);
             return true;
         } catch (OperationStepExecutor.StepFailedException e) {
-            sendError(response, Status.SERVER_ERROR_BAD_GATEWAY, "An upstream call failed",
-                    "Aggregate flow step failed", e);
+            sendStepFailed(response, e, "Aggregate flow step failed");
             return true;
         } catch (InputRequiredException e) {
             sendInputRequired(response, e);
@@ -674,12 +670,41 @@ public class ResourceRestlet extends Restlet {
     }
 
     /**
+     * Answers a failed step. A failure whose adapter chose its status as one the caller can act
+     * on, such as a SQL call that broke a constraint ({@code 409}) or timed out ({@code 504}),
+     * keeps that status, with the adapter's generic reason as the message (#1546); any other
+     * failure, an upstream HTTP error included, is {@code 502} (#879). Either way the body is the
+     * engine's error answer with a reference: never the upstream body or the driver message.
+     */
+    void sendStepFailed(Response response, OperationStepExecutor.StepFailedException e,
+            String logContext) {
+        if (e.isCallerFacing() && e.getPublicReason() != null && e.getStatusCode() >= 400
+                && e.getStatusCode() <= 599) {
+            Status status = Status.valueOf(e.getStatusCode());
+            sendError(response, status, e.getPublicReason(), logContext, e,
+                    status.isClientError() ? Level.INFO : Level.WARNING);
+            return;
+        }
+        sendError(response, Status.SERVER_ERROR_BAD_GATEWAY, "An upstream call failed",
+                logContext, e);
+    }
+
+    /**
      * Answer a failed request without disclosing internal detail: the caller receives a generic
      * message and a correlation identifier, the full exception goes to the log under the same
      * identifier. See {@link ErrorReference}. Package-private so it can be unit-tested directly.
      */
     void sendError(Response response, Status status, String publicMessage, String logContext,
             Throwable cause) {
+        sendError(response, status, publicMessage, logContext, cause, Level.WARNING);
+    }
+
+    /**
+     * Same as {@link #sendError(Response, Status, String, String, Throwable)}, logging the cause
+     * at {@code level}.
+     */
+    void sendError(Response response, Status status, String publicMessage, String logContext,
+            Throwable cause, Level level) {
         // A consumed oauth2 adapter could not get an access token (#260): the API was never
         // called, so it is an outage to retry later, not an upstream failure
         TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
@@ -707,7 +732,7 @@ public class ResourceRestlet extends Restlet {
                     MediaType.TEXT_PLAIN);
             return;
         }
-        String correlationId = ErrorReference.record(Level.WARNING, logContext, cause);
+        String correlationId = ErrorReference.record(level, logContext, cause);
         response.setStatus(status);
         response.setEntity(ErrorReference.withReference(publicMessage, correlationId),
                 MediaType.TEXT_PLAIN);

@@ -296,6 +296,62 @@ public class ResourceRestletTest {
   }
 
   @Test
+  public void sendStepFailedShouldAnswerTheStatusTheAdapterChoseForTheCaller() throws Exception {
+    Capability capability = capabilityFromYaml(minimalCapabilityYaml());
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+    Response response = new Response(new Request(Method.POST, "http://localhost/test"));
+
+    restlet.sendStepFailed(response,
+        io.ikanos.engine.util.OperationStepExecutor.StepFailedException.restored(
+            "Step 'add' failed with HTTP 409: The call conflicts with a database constraint"),
+        "Call failed");
+
+    assertEquals(Status.CLIENT_ERROR_CONFLICT, response.getStatus());
+    assertTrue(response.getEntity().getText()
+        .startsWith("The call conflicts with a database constraint (reference: "),
+        response.getEntity().getText());
+  }
+
+  @Test
+  public void sendStepFailedShouldAnswerATimeoutWithGatewayTimeout() throws Exception {
+    Capability capability = capabilityFromYaml(minimalCapabilityYaml());
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+    Response response = new Response(new Request(Method.GET, "http://localhost/test"));
+
+    restlet.sendStepFailed(response,
+        io.ikanos.engine.util.OperationStepExecutor.StepFailedException.restored(
+            "Step 'read' failed with HTTP 504: The database call timed out"),
+        "Call failed");
+
+    assertEquals(Status.SERVER_ERROR_GATEWAY_TIMEOUT, response.getStatus());
+    assertNull(response.getRetryAfter(), "No Retry-After the engine could not keep");
+  }
+
+  @Test
+  public void sendStepFailedShouldAnswerBadGatewayForAnUpstreamHttpError() throws Exception {
+    Capability capability = capabilityFromYaml(minimalCapabilityYaml());
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+    Response response = new Response(new Request(Method.GET, "http://localhost/test"));
+
+    restlet.sendStepFailed(response,
+        io.ikanos.engine.util.OperationStepExecutor.StepFailedException.restored(
+            "Step 'get' failed with HTTP 409"),
+        "Call failed");
+
+    assertEquals(Status.SERVER_ERROR_BAD_GATEWAY, response.getStatus());
+    assertTrue(response.getEntity().getText().startsWith("An upstream call failed"));
+  }
+
+  @Test
   public void canBuildMockResponseShouldCheckNestedConstValues() throws Exception {
     Capability capability = capabilityFromYaml(minimalCapabilityYaml());
     RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)

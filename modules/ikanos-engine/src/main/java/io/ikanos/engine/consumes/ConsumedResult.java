@@ -95,6 +95,33 @@ public interface ConsumedResult {
     }
 
     /**
+     * A generic reason for a failure, written by the adapter and safe to show a caller: it never
+     * quotes the upstream answer, SQL text, schema or constraint names, or bound values. Exposed
+     * adapters use it as the public message of an error answer when the failure has no body.
+     *
+     * @return the reason, or {@code null} when the adapter has none for this result (the
+     *         default), as for an HTTP call, whose reason phrase is the upstream's
+     */
+    default String publicReason() {
+        return null;
+    }
+
+    /**
+     * Whether the adapter chose the failure's {@link #status()} knowing its cause, as one the
+     * caller can act on: a value the caller sent (400), a constraint the caller's request breaks
+     * (409), a missing row (404), a database that is busy (503) or too slow (504). An exposed REST
+     * operation then answers that status, with {@link #publicReason()} as its message, rather
+     * than {@code 502} (#1546). An upstream HTTP error is never caller-facing: its {@code 400} is
+     * as often Ikanos's own request as the caller's, and its {@code 401} or {@code 403} names
+     * Ikanos's credential.
+     *
+     * @return {@code false} by default
+     */
+    default boolean callerFacing() {
+        return false;
+    }
+
+    /**
      * The protocol-neutral outcome of the call ({@code StepOutcomes}), when the adapter can tell
      * it better than its status, such as a SQL connection failure reported as 502; {@code null}
      * to derive it from the status.
