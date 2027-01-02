@@ -86,6 +86,9 @@ class CallToolInputSchemaIntegrationTest {
                               order:
                                 in: query
                                 type: string
+                              page:
+                                in: query
+                                type: integer
                   exposes:
                   - type: mcp
                     address: localhost
@@ -108,6 +111,10 @@ class CallToolInputSchemaIntegrationTest {
                             type: string
                             enum: [asc, desc]
                             description: Order of the messages.
+                          page:
+                            type: integer
+                            default: 1
+                            description: Page to return.
                         call: messages.list
                       list-recent:
                         description: List the most recent messages.
@@ -171,6 +178,31 @@ class CallToolInputSchemaIntegrationTest {
 
         assertTrue(result.path("isError").asBoolean(), result.toString());
         assertEquals(List.of(), RECEIVED);
+    }
+
+    /** A null for an optional input counts as left out, so its default applies (#1663). */
+    @Test
+    void nullForAnOptionalInputShouldCountAsLeftOut() throws Exception {
+        String arguments = "{\"limit\":10,\"order\":null,\"page\":null}";
+        ObjectNode batch = JSON.createObjectNode();
+        add(batch, "list-messages", arguments);
+
+        JsonNode direct = server.callTool(DEFERRED, "list-messages",
+                (ObjectNode) JSON.readTree(arguments));
+        JsonNode called = results(batch).get(0).path("result");
+
+        assertFalse(direct.path("isError").asBoolean(), direct.toString());
+        assertFalse(called.path("isError").asBoolean(), called.toString());
+        assertEquals(List.of("limit=10&page=1", "limit=10&page=1"), RECEIVED);
+    }
+
+    /** The meta-tools declare optional inputs of their own. */
+    @Test
+    void searchToolsShouldAcceptNullForAnOptionalInput() throws Exception {
+        JsonNode result = server.callTool(DEFERRED, "search-tools",
+                (ObjectNode) JSON.readTree("{\"query\":\"messages\",\"limit\":null}"));
+
+        assertFalse(result.path("isError").asBoolean(), result.toString());
     }
 
     @Test
