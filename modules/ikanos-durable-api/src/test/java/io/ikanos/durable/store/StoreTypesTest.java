@@ -23,6 +23,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import io.ikanos.durable.ExecutionId;
@@ -135,5 +136,55 @@ public class StoreTypesTest {
 
         assertFalse(index.deletes());
         assertFalse(index.delete(ID));
+    }
+
+    private static ExecutionRecord run(String id, String spec, long second, String flow) {
+        return new ExecutionRecord(new ExecutionId(id), spec, "e", ExecutionStatus.RUNNING,
+                Instant.ofEpochSecond(second), null, Map.of("flow", flow));
+    }
+
+    /** An index that lists {@code runs}, in no order, and {@code updated} as having updates. */
+    private static ExecutionIndex listing(List<ExecutionRecord> runs,
+            List<ExecutionRecord> updated) {
+        return (ExecutionIndex) Proxy.newProxyInstance(ExecutionIndex.class.getClassLoader(),
+                new Class<?>[] {ExecutionIndex.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("listLabelled")) {
+                        return runs;
+                    }
+                    if (method.getName().equals("listUnleasedWithUpdates")) {
+                        return updated;
+                    }
+                    return InvocationHandler.invokeDefault(proxy, method, args);
+                });
+    }
+
+    @Test
+    void indexDefaultShouldNarrowTheUnleasedExecutionsBeforeTheLimit() {
+        ExecutionRecord a = run("a", "v1", 1, "x");
+        ExecutionRecord b = run("b", "v2", 1, "y");
+        ExecutionRecord c = run("c", "v1", 2, "y");
+        ExecutionRecord d = run("d", "v3", 3, "x");
+        ExecutionIndex index = listing(List.of(d, b, c, a), List.of(c, b));
+        UnleasedQuery all = UnleasedQuery.of(ExecutionStatus.RUNNING, "flow");
+        Instant now = Instant.EPOCH;
+
+        assertEquals(List.of(a, b, c, d), index.listUnleased(all, now, 10));
+        assertEquals(List.of(a, b), index.listUnleased(all, now, 2));
+        assertEquals(List.of(a, c), index.listUnleased(all.ofSpec("v1"), now, 2));
+        assertEquals(List.of(b, d), index.listUnleased(all.ofOtherSpecs("v1"), now, 2));
+        assertEquals(List.of(b, c), index.listUnleased(all.labelled("y"), now, 2));
+        assertEquals(List.of(b, c, d), index.listUnleased(all.following(a), now, 10),
+                "b was created with a, and comes after it by its ID");
+        assertEquals(List.of(b, c), index.listUnleased(all.havingUpdates(), now, 10));
+        assertEquals(List.of(d), index.listUnleased(
+                all.labelled("x").ofOtherSpecs("v1").following(b), now, 10));
+    }
+
+    @Test
+    void unleasedQueryShouldRequireHowItsSpecCompares() {
+        assertThrows(NullPointerException.class, () -> new UnleasedQuery(ExecutionStatus.RUNNING,
+                "flow", null, "v1", null, false, null));
+        assertThrows(NullPointerException.class,
+                () -> UnleasedQuery.of(ExecutionStatus.RUNNING, null));
     }
 }

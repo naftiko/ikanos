@@ -1408,16 +1408,17 @@ public final class EventsRuntime {
             webSocketClients.forEach(WebSocketClient::stop);
             webSocketClients.clear();
         }
+        if (timers != null) {
+            // A timer being fired finishes; the next ones fire in the next process. Before the
+            // housekeeping is waited for, which may be firing some
+            timers.stop();
+        }
         if (keeping != null) {
             try {
                 keeping.awaitTermination(FOLLOW_RETRY.toMillis(), TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-        }
-        if (timers != null) {
-            // A timer being fired finishes; the next ones fire in the next process
-            timers.stop();
         }
         int cutShort = executions.drain(DRAIN_TIMEOUT);
         if (cutShort > 0) {
