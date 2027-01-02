@@ -15,9 +15,12 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -62,6 +65,45 @@ class McpToolInputSchemaTest {
                    "limit":{"type":"integer","description":"Limit."}},
                  "required":["id"]}
                 """), schema);
+    }
+
+    @Test
+    void withoutOptionalNullsShouldLeaveOutOnlyDeclaredOptionalInputs() throws Exception {
+        Map<String, Object> schema = McpToolInputSchema.forParameters(params("""
+                - name: id
+                  type: string
+                  required: true
+                  description: "Identifier."
+                - name: limit
+                  type: integer
+                  description: "Limit."
+                - name: filter
+                  type: object
+                  description: "Filter."
+                """));
+        Map<String, Object> filter = new HashMap<>();
+        filter.put("status", null);
+        Map<String, Object> arguments = new HashMap<>();
+        arguments.put("id", null);
+        arguments.put("limit", null);
+        arguments.put("filter", filter);
+        arguments.put("undeclared", null);
+
+        Map<String, Object> kept = McpToolInputSchema.withoutOptionalNulls(schema, arguments);
+
+        assertEquals(Set.of("id", "filter", "undeclared"), kept.keySet());
+        assertEquals(filter, kept.get("filter"));
+        assertEquals(4, arguments.size(), "the caller's map is not changed");
+    }
+
+    @Test
+    void withoutOptionalNullsShouldReturnTheSameMapWhenNothingIsLeftOut() {
+        Map<String, Object> arguments = Map.of("limit", 5);
+
+        assertSame(arguments, McpToolInputSchema.withoutOptionalNulls(
+                Map.of("type", "object"), arguments));
+        assertSame(arguments, McpToolInputSchema.withoutOptionalNulls(Map.of("type", "object",
+                "properties", Map.of("limit", Map.of("type", "integer"))), arguments));
     }
 
     @Test

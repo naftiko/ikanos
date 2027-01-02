@@ -916,6 +916,20 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
+     * The arguments of a call without the optional inputs passed as {@code null}, which count as
+     * left out (#1663), for a caller that runs a tool without going through the MCP server's
+     * {@code tools/call}.
+     *
+     * @param tool the tool, as advertised
+     * @param arguments the arguments, never {@code null}
+     * @return the arguments to check and run the tool with
+     */
+    public static Map<String, Object> withoutOptionalNulls(McpSchema.Tool tool,
+            Map<String, Object> arguments) {
+        return McpToolInputSchema.withoutOptionalNulls(tool.inputSchema(), arguments);
+    }
+
+    /**
      * Why a direct {@code tools/call} of the tool refuses these arguments: they break its
      * {@code inputSchema}, which the SDK checks before a handler runs. The call meta-tool asks
      * it for each tool it runs, since the SDK only sees the meta-tool's own arguments (#1651).

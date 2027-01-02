@@ -173,6 +173,8 @@ final class RestletMcpServer {
         // Restlet seals the requestState of input_required results again: under the capability's
         // key, as McpRequestState does, so a round can be answered by another replica
         server.setRequestStateKey(requestStateKey(adapter.getCapability().getSealingKey()));
+        // First, so the authorization check reads the arguments the tool runs with
+        server.getInterceptors().add(optionalNulls(registeredTools(adapter)));
         server.getInterceptors().add(authorization(dispatcher));
         // Ikanos never publishes resource updates: a listen stream doesn't offer them
         // (restlet-framework-java#1751), and server/discover says resources.subscribe false
@@ -191,14 +193,7 @@ final class RestletMcpServer {
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
         server.getToolFilters().add(filesFilter(adapter));
         McpCallHandler calls = dispatcher.getMethodHandler(ToolsCallHandler.METHOD_NAME);
-        // The meta-tools of deferred tool search come first, as tools/list writes them, and are
-        // listed only to a request in that mode (see toolFilter); the handler answers their calls
-        List<io.modelcontextprotocol.spec.McpSchema.Tool> registered = new ArrayList<>();
-        if (servesDeferred(catalog)) {
-            registered.addAll(catalog.metaTools());
-        }
-        registered.addAll(adapter.getTools());
-        for (io.modelcontextprotocol.spec.McpSchema.Tool tool : registered) {
+        for (io.modelcontextprotocol.spec.McpSchema.Tool tool : registeredTools(adapter)) {
             // Written by McpToolJson, the tool's title included
             McpSchema.Tool definition = mapper.convertValue(
                     McpToolJson.write(tool, adapter.getToolLabels(), JSON), McpSchema.Tool.class);
@@ -684,6 +679,51 @@ final class RestletMcpServer {
                                     io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS
                                             .getCode(),
                                     "Invalid params: " + e.getMessage(), null)));
+                }
+            }
+            return chain.proceed(message, context);
+        };
+    }
+
+    /**
+     * The tools Restlet's server serves. The meta-tools of deferred tool search come first, as
+     * {@code tools/list} writes them, and are listed only to a request in that mode (see
+     * {@link #toolFilter}); the handler answers their calls.
+     */
+    private static List<io.modelcontextprotocol.spec.McpSchema.Tool> registeredTools(
+            io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
+        ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
+        List<io.modelcontextprotocol.spec.McpSchema.Tool> registered = new ArrayList<>();
+        if (servesDeferred(catalog)) {
+            registered.addAll(catalog.metaTools());
+        }
+        registered.addAll(adapter.getTools());
+        return registered;
+    }
+
+    /**
+     * Leaves out of a {@code tools/call} the optional inputs passed as {@code null}, before the
+     * SDK checks the arguments against the tool's {@code inputSchema} and refuses them (#1663).
+     */
+    static McpInterceptor optionalNulls(
+            List<io.modelcontextprotocol.spec.McpSchema.Tool> tools) {
+        Map<String, Map<String, Object>> schemas = new java.util.HashMap<>();
+        tools.forEach(tool -> schemas.put(tool.name(), tool.inputSchema()));
+        return (message, context, chain) -> {
+            if (message instanceof JsonRpc.JSONRPCRequest request
+                    && ToolsCallHandler.METHOD_NAME.equals(request.method())
+                    && request.params() instanceof Map<?, ?> params
+                    && params.get("arguments") instanceof Map<?, ?> given
+                    && schemas.get(params.get("name")) != null) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> arguments = (Map<String, Object>) given;
+                Map<String, Object> kept = McpToolInputSchema.withoutOptionalNulls(
+                        schemas.get(params.get("name")), arguments);
+                if (kept != arguments) {
+                    Map<Object, Object> changed = new LinkedHashMap<>(params);
+                    changed.put("arguments", kept);
+                    return chain.proceed(new JsonRpc.JSONRPCRequest(request.jsonrpc(),
+                            request.method(), request.id(), changed), context);
                 }
             }
             return chain.proceed(message, context);

@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes.mcp;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +66,30 @@ final class McpToolInputSchema {
             inputSchema.put("required", required);
         }
         return inputSchema;
+    }
+
+    /**
+     * Leaves out the optional inputs a caller passed as {@code null}: an advertised input has one
+     * type, so the check against the schema would refuse a {@code null} that means "not given",
+     * before the input's {@code default} applies (#1663). A {@code null} for a required input, or
+     * for a property the schema does not declare, stays.
+     *
+     * @param inputSchema a tool's advertised {@code inputSchema}
+     * @param arguments the caller's arguments, never {@code null}
+     * @return {@code arguments} itself when nothing is left out, else a copy
+     */
+    static Map<String, Object> withoutOptionalNulls(Map<String, Object> inputSchema,
+            Map<String, Object> arguments) {
+        if (!(inputSchema.get("properties") instanceof Map<?, ?> properties)) {
+            return arguments;
+        }
+        Collection<?> required = inputSchema.get("required") instanceof Collection<?> names
+                ? names : List.of();
+        Map<String, Object> kept = new LinkedHashMap<>(arguments);
+        kept.entrySet().removeIf(argument -> argument.getValue() == null
+                && properties.containsKey(argument.getKey())
+                && !required.contains(argument.getKey()));
+        return kept.size() == arguments.size() ? arguments : kept;
     }
 
     static Map<String, Object> propertySchema(InputParameterSpec param) {
