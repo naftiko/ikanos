@@ -14,7 +14,10 @@
 package io.ikanos.spec;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.spec.util.BindingKeysSpec;
 import io.ikanos.spec.util.BindingSpec;
@@ -63,6 +66,74 @@ public class BindingSpecTest {
         assertNotNull(spec.getKeys());
         assertEquals("ENV_VAR_TOKEN", spec.getKeys().getKey("env_token"));
         assertEquals("PORT", spec.getKeys().getKey("port"));
+    }
+
+    /** An imported bind is deep-copied through the serializer, which must keep the default. */
+    @Test
+    public void keyWithDefaultShouldSurviveARoundTrip() throws Exception {
+        String yaml = """
+                namespace: env
+                keys:
+                  TOKEN: API_TOKEN
+                  API_URL: { key: FIRECRAWL_API_URL, default: "https://api.firecrawl.dev" }
+                  PORT: { key: PORT, default: 8080 }
+                """;
+        ObjectMapper mapper = IkanosMappers.yaml();
+
+        BindingSpec read = mapper.readValue(yaml, BindingSpec.class);
+        BindingKeysSpec keys = mapper.readValue(mapper.writeValueAsString(read),
+                BindingSpec.class).getKeys();
+
+        assertEquals("API_TOKEN", keys.getKey("TOKEN"));
+        assertNull(keys.getDefault("TOKEN"));
+        assertEquals("FIRECRAWL_API_URL", keys.getKey("API_URL"));
+        assertEquals("https://api.firecrawl.dev", keys.getDefault("API_URL"));
+        assertEquals("8080", keys.getDefault("PORT"));
+    }
+
+    /** The engine loads a file without its schema, so the model refuses these itself. */
+    @ParameterizedTest
+    @ValueSource(strings = {"1.10", "1.0", "[ s3cret ]", "{ value: s3cret }"})
+    public void defaultShouldBeRefusedWhenItsTextWouldNotBeTheOneWritten(String value) {
+        ObjectMapper mapper = IkanosMappers.lenientYaml();
+        String yaml = "namespace: env\nkeys:\n  VERSION: { key: VERSION, default: " + value + " }\n";
+
+        Exception error = assertThrows(Exception.class,
+                () -> mapper.readValue(yaml, BindingSpec.class));
+
+        assertTrue(error.getMessage().contains(
+                "The default of the bind variable 'VERSION' must be text"), error.getMessage());
+        assertFalse(error.getMessage().contains("s3cret"), error.getMessage());
+    }
+
+    @Test
+    public void setKeyShouldNameTheVariableWhenItsObjectHasNoKey() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new BindingKeysSpec().setKey("API_URL", Map.of("default", "s3cret")));
+
+        assertEquals("The bind variable 'API_URL' has no 'key': name the key it reads in the"
+                + " provider.", error.getMessage());
+    }
+
+    @Test
+    public void setKeyShouldDropTheDefaultWhenTheKeyIsSetWithoutOne() {
+        BindingKeysSpec keys = new BindingKeysSpec();
+        keys.setKey("API_URL", Map.of("key", "API_URL", "default", "https://api.example.com"));
+
+        keys.setKey("API_URL", "OTHER_URL");
+
+        assertEquals("OTHER_URL", keys.getKey("API_URL"));
+        assertNull(keys.getDefault("API_URL"));
+    }
+
+    @Test
+    public void setKeysShouldDropTheDefaultsOfTheKeysItReplaces() {
+        BindingKeysSpec keys = new BindingKeysSpec();
+        keys.setKey("API_URL", Map.of("key", "API_URL", "default", "https://api.example.com"));
+
+        keys.setKeys(Map.of("API_URL", "OTHER_URL"));
+
+        assertNull(keys.getDefault("API_URL"));
     }
 
     @Test

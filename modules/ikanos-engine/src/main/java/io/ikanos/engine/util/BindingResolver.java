@@ -123,6 +123,9 @@ public class BindingResolver {
      * Resolves a file-based binding by reading the specified file and extracting variables
      * according to the keys mapping. Supports JSON and YAML formats.
      * 
+     * <p>A key the file lacks, or holds as null, takes the variable's default (#1405). An empty
+     * text in the file is a value.</p>
+     *
      * @param binding The binding specification with a location URI
      * @return Map of variable name to resolved value
      * @throws IOException if file cannot be read or key is missing
@@ -148,6 +151,9 @@ public class BindingResolver {
 
             Object value = fileContent.get(fileKey);
             if (value == null) {
+                value = keysSpec.getDefault(variableName);
+            }
+            if (value == null) {
                 throw new IOException("Invalid bind: key '" + fileKey + "' not found in file");
             }
 
@@ -160,10 +166,14 @@ public class BindingResolver {
     /**
      * Resolves a runtime-based binding by extracting variables from an ExecutionContext.
      * 
+     * <p>A variable that is not set, or is empty, takes its default (#1405). Without one it fails
+     * the load: an empty variable is most often a deployment mistake. {@code default: ""} accepts
+     * it.</p>
+     *
      * @param binding The bind specification without a location (runtime injection)
      * @param context The execution context providing variable values
      * @return Map of variable name to resolved value
-     * @throws IOException if variable is missing
+     * @throws IOException if a variable without a default is missing or empty
      */
     public Map<String, String> resolveRuntimeBinding(BindingSpec binding, ExecutionContext context)
             throws IOException {
@@ -178,9 +188,15 @@ public class BindingResolver {
             String contextKey = mapping.getValue();
 
             String value = context.getVariable(contextKey);
-            if (value == null) {
-                throw new IOException(
-                        "Invalid bind: context variable '" + contextKey + "' not found");
+            if (value == null || value.isEmpty()) {
+                String fallback = keysSpec.getDefault(variableName);
+                if (fallback == null) {
+                    throw new IOException("Invalid bind: context variable '" + contextKey + "' "
+                            + (value == null ? "not found"
+                                    : "is empty. Set it, or give '" + variableName
+                                            + "' a default in the bind's keys"));
+                }
+                value = fallback;
             }
 
             resolved.put(variableName, value);

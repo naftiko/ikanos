@@ -222,11 +222,11 @@
         },
         "location": {
           "$ref": "#/$defs/UriLocation",
-          "description": "URI identifying the value provider. The URI scheme expresses the resolution strategy (file://, vault://, github-secrets://, k8s-secret://, etc.). When omitted, each value in `keys` names an environment variable of the Ikanos process, read when the capability loads; a missing variable stops it from loading."
+          "description": "URI identifying the value provider. The URI scheme expresses the resolution strategy (file://, vault://, github-secrets://, k8s-secret://, etc.). When omitted, each value in `keys` names an environment variable of the Ikanos process, read when the capability loads; a variable that is missing or empty stops it from loading, unless its key has a `default`."
         },
         "keys": {
           "$ref": "#/$defs/BindingKeys",
-          "description": "Map of variable names to keys in the resolved source. Each key is the variable name used for injection, each value is the corresponding key in the provider."
+          "description": "Map of variable names to keys in the resolved source. Each key is the variable name used for injection, each value is the corresponding key in the provider, alone or in an object with a `default`."
         }
       },
       "required": [
@@ -252,7 +252,34 @@
         "$ref": "#/$defs/BindingVariableName"
       },
       "additionalProperties": {
-        "$ref": "#/$defs/IdentifierExtended"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/IdentifierExtended"
+          },
+          {
+            "type": "object",
+            "description": "A source key with a default, for a variable that may be left out, such as `API_URL: {key: API_URL, default: \"https://api.example.com\"}`.",
+            "properties": {
+              "key": {
+                "$ref": "#/$defs/IdentifierExtended",
+                "description": "Key of the value in the provider."
+              },
+              "default": {
+                "type": [
+                  "string",
+                  "integer",
+                  "boolean"
+                ],
+                "description": "Value used when the provider has none: an environment variable that is not set or is empty, or a key that the file lacks or holds as null. Text, a whole number, `true` or `false`; quote any other number, since `1.10` would be read as `1.1`. Written in the capability file, so never a secret."
+              }
+            },
+            "required": [
+              "key",
+              "default"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "IdentifierKebab": {
