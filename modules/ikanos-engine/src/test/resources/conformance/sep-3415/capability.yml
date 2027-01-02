@@ -1,0 +1,90 @@
+# SEP-3415 (MCP Events) conformance fixture, served by the mcp-events-conformance workflow.
+# Run from the repository root: the event log is kept under target/, relative to the working
+# directory. The workflow feeds the registry webhook with signed deliveries, so the exposed
+# events have occurrences to poll, stream and deliver; CONFORMANCE_HOOK_SECRET is its whsec_
+# secret, from the environment.
+ikanos: "1.0.0-beta12"
+info:
+  title: "SEP-3415 conformance"
+  description: "Fixture for the MCP Events conformance suite"
+capability:
+  binds:
+    - namespace: "hooks"
+      keys:
+        HOOK_SECRET: "CONFORMANCE_HOOK_SECRET"
+  consumes:
+    - type: "http"
+      namespace: "registry"
+      description: "Ship registry API. Only its webhooks are used."
+      baseUri: "https://registry.invalid"
+      resources:
+        ships:
+          path: "/ships"
+          operations:
+            list-ships:
+              method: "GET"
+      webhooks:
+        port: 3105
+        path: "/registry"
+        verification:
+          secrets: ["{{HOOK_SECRET}}"]
+      events:
+        ship-status-changed:
+          description: "A ship's status changed"
+          delivery:
+            type: "webhook"
+          eventId: "$.body.delivery_id"
+          timestamp: "$.body.changed_at"
+          outputParameters:
+            imo: { type: "string", mapping: "$.body.imo_number" }
+            newStatus: { type: "string", mapping: "$.body.operational_status" }
+  aggregates:
+    - title: "Voyages"
+      namespace: "voyages"
+      events:
+        ship-departed:
+          description: "A ship left its berth"
+          outputParameters:
+            imo: { type: "string", required: true }
+      flows:
+        record-departure:
+          description: "Records a departure"
+          on:
+            event: "registry.ship-status-changed"
+            when: "data.newStatus == 'departed'"
+            with: { imo: "$.data.imo" }
+          inputParameters:
+            imo: { type: "string", description: "The ship", required: true }
+          steps:
+            - name: "publish"
+              type: "emit"
+              event: "voyages.ship-departed"
+              with: { imo: "{{imo}}" }
+  exposes:
+    - type: "mcp"
+      address: "localhost"
+      port: 3104
+      namespace: "conformance"
+      description: "MCP Events conformance fixture."
+      events:
+        departures:
+          ref: "voyages.ship-departed"
+          inputParameters:
+            imo: { type: "string", description: "Only this ship" }
+          filter: "!has(args.imo) || data.imo == args.imo"
+        status-changes:
+          description: "A ship's status changed, as the registry reports it"
+          source: "registry.ship-status-changed"
+          mappings:
+            - { target: "vessel", value: "$.data.imo" }
+            - { target: "status", value: "$.data.newStatus" }
+          outputParameters:
+            vessel: { type: "string" }
+            status: { type: "string" }
+    - type: "control"
+      address: "localhost"
+      port: 3106
+      durability:
+        mode: "local"
+        store:
+          path: "./target/conformance-events"

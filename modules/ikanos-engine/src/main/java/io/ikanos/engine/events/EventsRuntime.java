@@ -22,11 +22,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+
+import org.restlet.ext.mcp.McpEventMode;
+import org.restlet.ext.mcp.McpEventType;
+import org.restlet.ext.mcp.McpEvents;
 
 import io.ikanos.Capability;
 import io.ikanos.durable.core.JournaledRunner;
@@ -34,29 +40,37 @@ import io.ikanos.durable.store.EventLog;
 import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.store.LoggedEvent;
 import io.ikanos.durable.store.StoreProvider;
+import io.ikanos.durable.store.StoreFeature;
 import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.SubscriptionStore;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.exposes.ServerAdapter;
+import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.execution.Durability;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.Secrets;
+import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.events.EventContractSpec;
 import io.ikanos.spec.events.EventDeliverySpec;
+import io.ikanos.spec.events.EventPayloadParameterSpec;
 import io.ikanos.spec.events.EventSourceSpec;
 import io.ikanos.spec.events.McpExposedEventSpec;
 import io.ikanos.spec.events.WebhooksSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.ServerTlsSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The MCP Events a capability runs (phase 1 of the design): the event log, the {@code emit}
  * steps that write to it, the webhook endpoints of consumed adapters, the direct routes of
- * exposed events, and the flows that events start.
+ * exposed events, the flows that events start, and the serving of exposed events through the
+ * MCP Events extension of each MCP adapter that declares them, with the event log as their
+ * source.
  *
  * <p>Built when the capability loads, after durability is open and before the listeners are
  * shared out; started after the exposed adapters, so a resumed flow finds its upstreams and an
@@ -80,6 +94,33 @@ public final class EventsRuntime {
     /** Events the follower reads at once. */
     static final int FOLLOW_PAGE = 100;
 
+    /** How often the events retention no longer keeps are dropped. */
+    static final Duration PRUNE_INTERVAL = Duration.ofMinutes(1);
+
+    /**
+     * How long the events of a durable log are kept: a poll or webhook cursor older than that
+     * reads a gap ({@code truncated}).
+     */
+    static final Duration DURABLE_WINDOW = Duration.ofDays(7);
+
+    /** How long the events of the in-memory log of {@code none} are kept. */
+    static final Duration MEMORY_WINDOW = Duration.ofDays(1);
+
+    /** The most events of a name the in-memory log of {@code none} keeps. */
+    static final long MEMORY_MAX_EVENTS = 10_000;
+
+    /**
+     * No event recorded more recently is dropped, whatever the count: a client that polls within
+     * it misses nothing (the {@code maxAgeMs} floor of the design).
+     */
+    static final Duration RETENTION_FLOOR = Duration.ofHours(1);
+
+    /**
+     * The origins, comma-separated, whose webhook callback URLs need neither {@code https} nor a
+     * public address, such as a receiver on the same host: for development and tests only.
+     */
+    public static final String CALLBACK_ORIGINS_VARIABLE = "IKANOS_EVENTS_CALLBACK_ORIGINS";
+
     /** How long the flows in progress may take to stop when the capability stops. */
     static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(30);
 
@@ -98,6 +139,7 @@ public final class EventsRuntime {
     private final Map<String, List<FlowTrigger>> triggers;
     private final Set<String> contracts;
     private final Map<String, List<DirectRoute>> routes;
+    private final List<Served> served = new ArrayList<>();
     private final List<WebhookServerAdapter> webhooks = new ArrayList<>();
     private final List<WebhookRegistrar> registrars = new ArrayList<>();
     private final ReentrantLock appendLock = new ReentrantLock();
@@ -106,6 +148,14 @@ public final class EventsRuntime {
     private volatile Thread follower;
     private volatile Thread registering;
     private final AtomicBoolean storesClosed = new AtomicBoolean();
+    private final AtomicReference<Thread> watcher = new AtomicReference<>();
+    private final AtomicReference<SubscriptionStore> subscriptions = new AtomicReference<>();
+
+    /** The events an MCP adapter serves. */
+    private record Served(McpServerAdapter adapter, List<ServedEvent> events) {
+    }
+
+    private final List<EventAccess> accesses = new ArrayList<>();
 
     private EventsRuntime(JournaledRunner runner, EventLog log, Stores ownStores, Clock clock,
             Map<String, EventContractSpec> contractSpecs, Map<String, List<FlowTrigger>> triggers,
@@ -156,22 +206,22 @@ public final class EventsRuntime {
             }
         }
         Map<String, List<DirectRoute>> routes = new LinkedHashMap<>();
+        List<Served> served = new ArrayList<>();
+        OperationStepExecutor steps = new OperationStepExecutor(capability);
         for (ServerSpec server : spec.getCapability().getExposes()) {
-            if (server instanceof McpServerSpec mcp) {
+            if (server instanceof McpServerSpec mcp && !mcp.getEvents().isEmpty()) {
+                List<ServedEvent> events = new ArrayList<>();
                 for (Map.Entry<String, McpExposedEventSpec> event : mcp.getEvents().entrySet()) {
-                    if (event.getValue().getSource() != null) {
-                        DirectRoute route = new DirectRoute(mcp.getNamespace() + "."
-                                + event.getKey(), event.getValue(), limit);
-                        routes.computeIfAbsent(route.source(), s -> new ArrayList<>())
-                                .add(route);
-                    }
+                    events.add(serve(mcp.getNamespace(), event.getKey(), event.getValue(),
+                            contractSpecs, steps, routes, limit));
                 }
+                served.add(new Served(adapterOf(mcp, exposed), events));
             }
         }
         List<ClientSpec> withWebhooks = spec.getCapability().getConsumes().stream()
                 .filter(client -> client.getWebhooks() != null).toList();
         if (contractSpecs.isEmpty() && triggers.isEmpty() && routes.isEmpty()
-                && withWebhooks.isEmpty()) {
+                && withWebhooks.isEmpty() && served.isEmpty()) {
             return null;
         }
 
@@ -190,11 +240,140 @@ public final class EventsRuntime {
                 Clock.systemUTC(), contractSpecs, triggers, routes);
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
+            runtime.serve(capability, durability, served,
+                    callbackOrigins(System::getenv, System::getProperty));
         } catch (RuntimeException e) {
             runtime.closeStores();
             throw e;
         }
         return runtime;
+    }
+
+    /**
+     * One exposed event: its wire name {@code <namespace>.<key>}, read under its contract for
+     * {@code ref}, or under its own name for a direct route, which publishes under it.
+     */
+    private static ServedEvent serve(String namespace, String key, McpExposedEventSpec spec,
+            Map<String, EventContractSpec> contracts, OperationStepExecutor steps,
+            Map<String, List<DirectRoute>> routes, long limit) {
+        String name = namespace + "." + key;
+        String logName;
+        String description = spec.getDescription();
+        Map<String, EventPayloadParameterSpec> payload;
+        if (spec.getRef() != null) {
+            EventContractSpec contract = contracts.get(spec.getRef());
+            if (contract == null) {
+                throw new IllegalArgumentException("The ref of MCP event '" + name + "' is '"
+                        + spec.getRef() + "', which is not an event contract of an aggregate");
+            }
+            logName = spec.getRef();
+            payload = contract.getOutputParameters();
+            if (description == null) {
+                description = contract.getDescription();
+            }
+        } else {
+            DirectRoute route = new DirectRoute(name, spec, (enrichment, parameters) -> {
+                ObjectNode outputs = IkanosMappers.json().createObjectNode();
+                steps.executeSteps(enrichment, new LinkedHashMap<>(parameters), namespace)
+                        .stepContext.getAllStepOutputs().forEach(outputs::set);
+                return outputs;
+            }, limit);
+            routes.computeIfAbsent(route.source(), s -> new ArrayList<>()).add(route);
+            logName = name;
+            payload = spec.getOutputParameters();
+        }
+        return new ServedEvent(name, logName, description,
+                ServedEvent.named(spec.getInputParameters()), payload,
+                new SubscriberView(name, spec, payload, limit), spec.getScopes());
+    }
+
+    private static McpServerAdapter adapterOf(McpServerSpec spec, List<ServerAdapter> exposed) {
+        for (ServerAdapter adapter : exposed) {
+            if (adapter instanceof McpServerAdapter mcp && mcp.getMcpServerSpec() == spec) {
+                return mcp;
+            }
+        }
+        throw new IllegalStateException("No MCP adapter serves namespace '"
+                + spec.getNamespace() + "'");
+    }
+
+    /**
+     * Configures the MCP Events extension of each adapter that serves events, before it starts:
+     * the types {@code events/list} gives, the event log as their source, who may receive them,
+     * and where webhook subscriptions are kept. Webhook delivery is offered on a durable store
+     * only ({@code local} and {@code distributed}), which keeps the subscriptions and their
+     * delivery positions; poll and stream in every mode.
+     */
+    private void serve(Capability capability, Durability durability, List<Served> adapters,
+            Set<String> origins) {
+        boolean durable = isDurableLog();
+        Set<McpEventMode> modes = durable ? Set.of(McpEventMode.values())
+                : Set.of(McpEventMode.POLL, McpEventMode.PUSH);
+        SubscriptionStore store = durable ? durability.subscriptions() : null;
+        boolean keyed = capability.hasDeclaredSealingKey();
+        String owner = UUID.randomUUID().toString();
+        for (Served adapter : adapters) {
+            McpEvents events = adapter.adapter().getEvents();
+            for (ServedEvent event : adapter.events()) {
+                events.getTypes().add(McpEventType.of(event.name(), event.description(),
+                        McpServerAdapter.inputSchemaOf(event.inputParameters()),
+                        EventSchemas.payloadSchema(event.payload()), modes));
+            }
+            EventAccess access = new EventAccess(adapter.events(), clock);
+            accesses.add(access);
+            events.setSource(new EventLogSource(log, durable, adapter.events()));
+            events.setAuthorizer(access);
+            events.setPrincipalResolver(adapter.adapter()::eventPrincipal);
+            if (store != null) {
+                events.setSubscriptions(new StoredSubscriptions(store,
+                        capability.getSealingKey(), keyed, owner, access));
+            }
+            events.getAllowedCallbackOrigins().addAll(origins);
+            served.add(adapter);
+        }
+        subscriptions.set(store);
+    }
+
+    /**
+     * The callback origins the operator allows ({@value #CALLBACK_ORIGINS_VARIABLE}, or the
+     * system property {@code ikanos.events.callbackOrigins}), each as
+     * {@code scheme://host[:port]}.
+     */
+    static Set<String> callbackOrigins(java.util.function.Function<String, String> environment,
+            java.util.function.Function<String, String> properties) {
+        String value = environment.apply(CALLBACK_ORIGINS_VARIABLE);
+        if (value == null || value.isBlank()) {
+            value = properties.apply("ikanos.events.callbackOrigins");
+        }
+        Set<String> origins = new LinkedHashSet<>();
+        if (value != null) {
+            for (String origin : value.split(",")) {
+                String trimmed = origin.strip();
+                if (trimmed.endsWith("/")) {
+                    trimmed = trimmed.substring(0, trimmed.length() - 1);
+                }
+                if (!trimmed.isEmpty()) {
+                    origins.add(trimmed);
+                }
+            }
+        }
+        return origins;
+    }
+
+    /** Whether the log outlives the process, as under {@code local} and {@code distributed}. */
+    private boolean isDurableLog() {
+        return log.features().contains(StoreFeature.DURABLE);
+    }
+
+    /** How long the events of a name are kept: by age, and by count too in memory. */
+    EventLog.Retention retentionOf(String name) {
+        return retention(isDurableLog());
+    }
+
+    /** The retention of every name of a durable log, or of an in-memory one. */
+    static EventLog.Retention retention(boolean durable) {
+        return durable ? new EventLog.Retention(DURABLE_WINDOW, 0, RETENTION_FLOOR)
+                : new EventLog.Retention(MEMORY_WINDOW, MEMORY_MAX_EVENTS, RETENTION_FLOOR);
     }
 
     private void buildWebhooks(Capability capability, List<ClientSpec> clients,
@@ -278,9 +457,10 @@ public final class EventsRuntime {
     }
 
     /**
-     * Hands events of consumed sources over: appends what their direct routes publish, then
-     * starts the flows that pass their trigger's {@code when}. In a durable mode, both are
-     * committed when this returns.
+     * Hands events of consumed sources over: starts the flows that pass their trigger's
+     * {@code when}, then appends what their direct routes publish. In a durable mode, both are
+     * committed when this returns. A route whose enrichment steps fail throws once the flows
+     * are started, so the delivery is answered 500 and sent again.
      *
      * @param fromLog whether the events were read from the log
      * @return the executions started, and the starts dropped as repeats
@@ -289,16 +469,6 @@ public final class EventsRuntime {
      *         another starts or finds its flow
      */
     Delivery deliver(List<EventEnvelope> events, boolean fromLog) {
-        List<EventRecord> published = new ArrayList<>();
-        for (EventEnvelope event : events) {
-            for (DirectRoute route : routes.getOrDefault(event.name(), List.of())) {
-                route.route(event).ifPresent(published::add);
-            }
-        }
-        if (!published.isEmpty()) {
-            log.append(published);
-            signal();
-        }
         int started = 0;
         int repeated = 0;
         IllegalArgumentException refused = null;
@@ -322,6 +492,19 @@ public final class EventsRuntime {
                     refused = refused == null ? e : refused;
                 }
             }
+        }
+        // After the flows: a route whose steps fail answers the delivery 500, and its
+        // redelivery finds the flows started (a repeat) and publishes the routed events again,
+        // under the same event IDs
+        List<EventRecord> published = new ArrayList<>();
+        for (EventEnvelope event : events) {
+            for (DirectRoute route : routes.getOrDefault(event.name(), List.of())) {
+                route.route(event).ifPresent(published::add);
+            }
+        }
+        if (!published.isEmpty()) {
+            log.append(published);
+            signal();
         }
         if (refused != null && started == 0 && repeated == 0) {
             // No flow could start on the delivery: refused, so the upstream sees it
@@ -363,6 +546,10 @@ public final class EventsRuntime {
             follower = thread;
             thread.start();
         }
+        Thread watching = Thread.ofVirtual().name("ikanos-events-watcher")
+                .unstarted(this::watch);
+        watcher.set(watching);
+        watching.start();
         // A shared listener is started by the server host; an endpoint's own one here
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.start();
@@ -389,8 +576,8 @@ public final class EventsRuntime {
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.stop();
         }
-        // The follower and the registrar end before the flows drain and the stores close
-        for (Thread thread : new Thread[] {follower, registering}) {
+        // The follower, the registrar and the watcher end before the flows drain and the stores close
+        for (Thread thread : new Thread[] {follower, registering, watcher.get()}) {
             if (thread == null) {
                 continue;
             }
@@ -424,6 +611,65 @@ public final class EventsRuntime {
         } finally {
             appendLock.unlock();
         }
+    }
+
+    /**
+     * Tells the MCP adapters when the log has new events, at once after an append in this
+     * process, else at the next look at its head (another replica's append, or one committed
+     * through the journal's outbox), so their streams and webhook subscriptions read them; and
+     * drops, every {@link #PRUNE_INTERVAL}, the events retention no longer keeps and the
+     * webhook subscriptions that expired.
+     */
+    private void watch() {
+        long head = -1;
+        Instant nextPrune = clock.instant();
+        while (!stopping) {
+            try {
+                long now = log.head();
+                if (now != head) {
+                    if (head >= 0) {
+                        for (Served adapter : served) {
+                            for (ServedEvent event : adapter.events()) {
+                                adapter.adapter().getEvents().signal(event.name());
+                            }
+                        }
+                    }
+                    head = now;
+                }
+                if (!clock.instant().isBefore(nextPrune)) {
+                    nextPrune = clock.instant().plus(PRUNE_INTERVAL);
+                    prune();
+                }
+                await(FOLLOW_INTERVAL);
+            } catch (InterruptedException e) {
+                return;
+            } catch (RuntimeException e) {
+                if (stopping) {
+                    return;
+                }
+                LOGGER.log(Level.WARNING, "Watching the event log failed; retrying in "
+                        + FOLLOW_RETRY.toSeconds() + " s", e);
+                try {
+                    await(FOLLOW_RETRY);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Drops what retention no longer keeps: events, then expired webhook subscriptions. */
+    void prune() {
+        Instant now = clock.instant();
+        long dropped = log.prune(now, this::retentionOf);
+        if (dropped > 0) {
+            LOGGER.log(Level.FINE, () -> "Dropped " + dropped + " event(s) past retention");
+        }
+        SubscriptionStore store = subscriptions.get();
+        if (store != null) {
+            store.purgeExpired(now);
+        }
+        accesses.forEach(EventAccess::evictExpired);
     }
 
     /**

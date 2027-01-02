@@ -141,7 +141,9 @@
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <restlet.version>3.0.0-m4</restlet.version>
+        <!-- 3.0.0-SNAPSHOT until Restlet 3.0 M5 ships the MCP Events extension of ext.mcp
+             (restlet-framework-java #1876), which serves exposed MCP events (#1477) -->
+        <restlet.version>3.0.0-SNAPSHOT</restlet.version>
         <!-- smithy-java of Restlet 3.0.0-m4's org.restlet.ext.smithy: the ikanos-client-smithy runtime -->
         <smithy-java.version>1.9.1</smithy-java.version>
         <!-- Same Netty as Restlet 3.0.0-m4, whose connectors and extensions are built on it -->

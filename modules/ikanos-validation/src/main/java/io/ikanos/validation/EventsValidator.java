@@ -297,9 +297,9 @@ public final class EventsValidator {
 
     /**
      * The places of a capability that declare what the engine does not run yet: sources
-     * delivered by {@code poll} or by an upstream MCP server, {@code await} steps, ordered starts
-     * ({@code on.ordered}), and exposed MCP {@code events}. The engine runs the rest of phase 1:
-     * aggregate contracts and {@code emit} steps, webhook sources, and flow triggers.
+     * delivered by {@code poll} or by an upstream MCP server, {@code await} steps, and ordered
+     * starts ({@code on.ordered}). The engine runs the rest of phase 1: aggregate contracts and
+     * {@code emit} steps, webhook sources, flow triggers, and exposed MCP {@code events}.
      *
      * @return each place, such as {@code "step 'wait' (await) of flow 'voyages.clear'"}; empty
      *         when none
@@ -337,13 +337,6 @@ public final class EventsValidator {
                                     + ") of " + where);
                         }
                     }
-                }
-            }
-        }
-        if (spec.getCapability().getExposes() != null) {
-            for (ServerSpec server : spec.getCapability().getExposes()) {
-                if (server instanceof McpServerSpec mcp && !mcp.getEvents().isEmpty()) {
-                    places.add("the events of MCP adapter '" + mcp.getNamespace() + "'");
                 }
             }
         }

@@ -1,0 +1,150 @@
+name: MCP Events conformance
+
+# Runs the SEP-3415 (MCP Events) server scenarios of the MCP conformance suite against an Ikanos
+# MCP server serving the fixture in modules/ikanos-engine/src/test/resources/conformance/sep-3415/,
+# fed with webhook deliveries by .github/conformance/events-feeder.py so its events occur.
+#
+# The scenarios are not released yet: they come from the suite's pull request
+# modelcontextprotocol/conformance#521, pinned below to a commit of its branch, and built here.
+# A report, not a gate: the results go to the job summary and the job never fails on a check,
+# until the scenarios are released and a baseline of expected failures can be kept, as
+# mcp-conformance.yml does. Rows that need a fixture control tool (events_conformance_*), or a
+# caller with a principal (webhook subscriptions), report untestable or failed.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'modules/ikanos-engine/src/main/**'
+      - 'modules/ikanos-engine/src/test/resources/conformance/sep-3415/**'
+      - 'modules/ikanos-spec/src/main/**'
+      - 'modules/ikanos-validation/src/main/**'
+      - 'modules/ikanos-cli/src/main/**'
+      - 'modules/ikanos-durable-*/src/main/**'
+      - '**/pom.xml'
+      - '.github/conformance/events-feeder.py'
+      - '.github/workflows/mcp-events-conformance.yml'
+  pull_request:
+    paths:
+      - 'modules/ikanos-engine/src/main/**'
+      - 'modules/ikanos-engine/src/test/resources/conformance/sep-3415/**'
+      - 'modules/ikanos-spec/src/main/**'
+      - 'modules/ikanos-validation/src/main/**'
+      - 'modules/ikanos-cli/src/main/**'
+      - 'modules/ikanos-durable-*/src/main/**'
+      - '**/pom.xml'
+      - '.github/conformance/events-feeder.py'
+      - '.github/workflows/mcp-events-conformance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # modelcontextprotocol/conformance#521, from its fork, pinned: its checks change with each push
+  SUITE_REPOSITORY: panyam/mcpconformance
+  SUITE_COMMIT: 1279d831cf49abb3cf25ab68ae0591aa94dd7e29
+  FIXTURE: modules/ikanos-engine/src/test/resources/conformance/sep-3415/capability.yml
+  SERVER_URL: http://localhost:3104
+  WEBHOOK_URL: http://localhost:3105/registry
+
+jobs:
+  sep-3415:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Checkout the conformance suite
+      uses: actions/checkout@v7
+      with:
+        repository: ${{ env.SUITE_REPOSITORY }}
+        ref: ${{ env.SUITE_COMMIT }}
+        path: conformance-suite
+        persist-credentials: false
+
+    - name: Set up Java
+      uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: 25
+
+    - name: Set up Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: 22
+
+    - name: Build project
+      run: mvn package -DskipTests -q
+
+    - name: Build the conformance suite
+      working-directory: conformance-suite
+      run: |
+        npm ci --ignore-scripts
+        npm run build
+
+    - name: Start the fixture server and its event feed
+      id: server
+      run: |
+        # A throwaway secret for this run's deliveries, never a stored one
+        secret="whsec_$(head -c 32 /dev/urandom | base64)"
+        echo "::add-mask::$secret"
+        echo "CONFORMANCE_HOOK_SECRET=$secret" >> "$GITHUB_ENV"
+        export CONFORMANCE_HOOK_SECRET="$secret"
+        java -jar modules/ikanos-cli/target/ikanos.jar serve "$FIXTURE" > server.log 2>&1 &
+        pid=$!
+        for i in {1..60}; do
+          if grep -q "Capability started successfully" server.log; then
+            python3 .github/conformance/events-feeder.py "$WEBHOOK_URL" > feeder.log 2>&1 &
+            # A few occurrences before the first scenario
+            sleep 5
+            echo "Server is ready"
+            exit 0
+          fi
+          if ! kill -0 "$pid" 2>/dev/null; then
+            break
+          fi
+          sleep 1
+        done
+        echo "Server failed to start"
+        cat server.log
+        exit 1
+
+    - name: Run the SEP-3415 server scenarios
+      working-directory: conformance-suite
+      run: |
+        {
+          echo "## SEP-3415 server scenarios"
+          echo
+          echo "Suite: $SUITE_REPOSITORY@$SUITE_COMMIT (a report, not a gate)"
+          echo
+        } >> "$GITHUB_STEP_SUMMARY"
+        for scenario in discovery poll push webhook webhook-delivery; do
+          echo "::group::events-$scenario"
+          node dist/index.js server --url "$SERVER_URL" --scenario "events-$scenario" \
+            > "../events-$scenario.log" 2>&1 || true
+          cat "../events-$scenario.log"
+          echo "::endgroup::"
+          {
+            echo "### events-$scenario"
+            echo
+            echo '```'
+            # The scenario's summary, without color codes
+            sed -n '/=== SUMMARY ===/,$p' "../events-$scenario.log" | sed 's/\x1b\[[0-9;]*m//g'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        done
+
+    - name: Upload the scenario logs
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: mcp-events-conformance-results
+        path: events-*.log
+        if-no-files-found: ignore
+
+    - name: Server log
+      if: always()
+      run: |
+        cat server.log
+        cat feeder.log 2>/dev/null || true
