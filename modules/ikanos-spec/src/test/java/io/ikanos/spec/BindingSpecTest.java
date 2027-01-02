@@ -65,6 +65,29 @@ public class BindingSpecTest {
         assertEquals("PORT", spec.getKeys().getKey("port"));
     }
 
+    /** An imported bind is deep-copied through the serializer, which must keep the default. */
+    @Test
+    public void keyWithDefaultShouldSurviveARoundTrip() throws Exception {
+        String yaml = """
+                namespace: env
+                keys:
+                  TOKEN: API_TOKEN
+                  API_URL: { key: FIRECRAWL_API_URL, default: "https://api.firecrawl.dev" }
+                  PORT: { key: PORT, default: 8080 }
+                """;
+        var mapper = io.ikanos.spec.util.IkanosMappers.yaml();
+
+        BindingSpec read = mapper.readValue(yaml, BindingSpec.class);
+        BindingKeysSpec keys = mapper.readValue(mapper.writeValueAsString(read),
+                BindingSpec.class).getKeys();
+
+        assertEquals("API_TOKEN", keys.getKey("TOKEN"));
+        assertNull(keys.getDefault("TOKEN"));
+        assertEquals("FIRECRAWL_API_URL", keys.getKey("API_URL"));
+        assertEquals("https://api.firecrawl.dev", keys.getDefault("API_URL"));
+        assertEquals("8080", keys.getDefault("PORT"));
+    }
+
     @Test
     public void constructorWithLocationShouldSetAllFields() {
         BindingKeysSpec keys = new BindingKeysSpec();

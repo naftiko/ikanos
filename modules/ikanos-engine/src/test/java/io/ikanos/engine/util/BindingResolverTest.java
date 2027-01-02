@@ -222,6 +222,58 @@ public class BindingResolverTest {
         }
     }
 
+    // #1405: a variable may have a default, for when the provider has no value.
+
+    @Test
+    public void resolveRuntimeBindingShouldUseTheDefaultWhenTheVariableIsMissingOrEmpty()
+            throws Exception {
+        BindingSpec bind = runtimeBind(Map.of("API_URL", "API_URL"));
+        bind.getKeys().setDefault("API_URL", "https://api.example.com");
+        BindingResolver resolver = new BindingResolver();
+
+        assertEquals("https://api.example.com",
+                resolver.resolveRuntimeBinding(bind, key -> null).get("API_URL"));
+        assertEquals("https://api.example.com",
+                resolver.resolveRuntimeBinding(bind, key -> "").get("API_URL"));
+        assertEquals("http://localhost:9000",
+                resolver.resolveRuntimeBinding(bind, key -> "http://localhost:9000")
+                        .get("API_URL"));
+    }
+
+    @Test
+    public void resolveRuntimeBindingShouldFailWhenVariableIsEmpty() {
+        IOException error = assertThrows(IOException.class,
+                () -> new BindingResolver().resolveRuntimeBinding(
+                        runtimeBind(Map.of("TOKEN", "API_KEY")), key -> ""));
+
+        assertEquals("Invalid bind: context variable 'API_KEY' is empty. Set it, or give 'TOKEN'"
+                + " a default in the bind's keys", error.getMessage());
+    }
+
+    @Test
+    public void resolveRuntimeBindingShouldAcceptAnEmptyVariableWithAnEmptyDefault()
+            throws Exception {
+        BindingSpec bind = runtimeBind(Map.of("SUFFIX", "SUFFIX"));
+        bind.getKeys().setDefault("SUFFIX", "");
+
+        assertEquals("", new BindingResolver().resolveRuntimeBinding(bind, key -> "")
+                .get("SUFFIX"));
+    }
+
+    @Test
+    public void resolveFileBindingShouldUseTheDefaultWhenTheKeyIsMissingOrNull() throws Exception {
+        Path file = tempDir.resolve("config.yaml");
+        Files.writeString(file, "url: null\nsuffix: ''\n");
+        BindingSpec bind = fileBind(file, Map.of("URL", "url", "REGION", "region", "SUFFIX",
+                "suffix"));
+        bind.getKeys().setDefault("URL", "https://api.example.com");
+        bind.getKeys().setDefault("REGION", "eu");
+        bind.getKeys().setDefault("SUFFIX", "unused");
+
+        assertEquals(Map.of("URL", "https://api.example.com", "REGION", "eu", "SUFFIX", ""),
+                new BindingResolver().resolveFileBinding(bind));
+    }
+
     private static BindingSpec fileBind(Path path, Map<String, String> keys) {
         BindingSpec bind = new BindingSpec();
         bind.setLocation(toResolverFriendlyFileUri(path));
