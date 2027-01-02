@@ -91,7 +91,7 @@ public class McpUpstreamErrorBodyIntegrationTest {
 
     /** The mapping would find nothing in the error body, and answer nulls in its place (#1194). */
     @ParameterizedTest
-    @ValueSource(strings = {"query-mapped", "query-flow-mapped"})
+    @ValueSource(strings = {"query-mapped", "query-flow-mapped", "query-ref-mapped"})
     public void toolWithOutputParametersShouldAnswerTheUpstreamJsonErrorBody(String tool)
             throws Exception {
         String text = callFailingTool(tool, response -> {
@@ -104,7 +104,7 @@ public class McpUpstreamErrorBodyIntegrationTest {
 
     /** The mapping would fail to parse the page, and answer only a generic message (#1194). */
     @ParameterizedTest
-    @ValueSource(strings = {"query-mapped", "query-flow-mapped"})
+    @ValueSource(strings = {"query-mapped", "query-flow-mapped", "query-ref-mapped"})
     public void toolWithOutputParametersShouldAnswerTheUpstreamErrorBodyThatIsNotJson(String tool)
             throws Exception {
         String page = "<html><body>401 Unauthorized</body></html>";
@@ -195,6 +195,15 @@ public class McpUpstreamErrorBodyIntegrationTest {
                         query-flow-mapped:
                           description: "Query the upstream through a flow and map its answer"
                           ref: viewers.query
+                        query-ref-mapped:
+                          description: "Query the upstream through a flow, the tool mapping its answer"
+                          ref: viewers.query-raw
+                          outputParameters:
+                            - type: object
+                              properties:
+                                id:
+                                  type: string
+                                  mapping: "$.data.viewer.id"
                   aggregates:
                     - title: "Viewers"
                       namespace: viewers
@@ -208,6 +217,9 @@ public class McpUpstreamErrorBodyIntegrationTest {
                                 id:
                                   type: string
                                   mapping: "$.data.viewer.id"
+                        query-raw:
+                          description: "Query the upstream, its answer unmapped"
+                          call: upstream.query
                 """.formatted(schemaVersion, port);
     }
 
